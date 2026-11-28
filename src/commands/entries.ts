@@ -18,7 +18,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, StoreFileChangedError, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -82,7 +82,7 @@ export function warnUnresolvedReferences(stored: [string, string][], from: Entry
       // and every entry in the cycle then failed every read. A `:?` guard
       // fails the read on purpose, and a fault here must not fail a write
       // that succeeded: neither is reported.
-      if (err instanceof StrictInterpolationError && err.cycle) cycles.push(cycleWarning(key, err));
+      if (err instanceof StrictInterpolationError && err.cycle) cycles.push(cycleWarning(key, err, from));
     }
   }
   warnUnresolved(found);
@@ -1260,7 +1260,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
 
   // #305 L22: the entries stored under this one go with it, and the tree
   // cannot show them (#267): say so before and after.
-  const hidden = hiddenUnder(scope, key);
+  // An invalid file goes alone (#305 L17), so nothing under it goes with it.
+  const hidden = invalid ? [] : hiddenUnder(scope, key);
   const withHidden = hidden.length === 0 ? ''
     : `, with the ${hidden.length === 1 ? 'entry' : `${hidden.length} entries`} hidden under it: ${hidden.map(k => `'${k}'`).join(', ')}`;
 
@@ -1277,7 +1278,16 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   // refuse before the entry is gone rather than leave them dangling.
   assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
 
-  if (!removeValue(invalid?.key ?? key, scope, { invalidFile: invalid !== undefined })) {
+  let removed: boolean;
+  try {
+    removed = removeValue(invalid?.key ?? key, scope, { invalidFile: invalid !== undefined });
+  } catch (err) {
+    // #305 L17: the invalid file was repaired while the prompt waited.
+    if (!(err instanceof StoreFileChangedError)) throw err;
+    printError(err.message);
+    return;
+  }
+  if (!removed) {
     // The lookup above falls through from the project store to the global
     // one; the removal deliberately does not (#99). So a key that exists
     // only in the global store was found, not removed, and reported as

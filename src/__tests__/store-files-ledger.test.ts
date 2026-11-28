@@ -271,11 +271,15 @@ describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays 
     // As a merge leaves them: the broken leaf beside a valid entry under it.
     fs.writeFileSync(projectFile('bad.json'), TRUNCATED);
     fs.writeFileSync(projectFile('bad.sub.json'), JSON.stringify({ value: 's' }));
+    fs.writeFileSync(projectFile('bad.sub.x.json'), JSON.stringify({ value: 'x' }));
     fs.writeFileSync(projectFile('_aliases.json'), JSON.stringify({ b: 'bad', bs: 'bad.sub' }));
     const r = json(['rm', 'bad', '-f']);
     expect(r.ok, JSON.stringify(r)).toBe(true);
+    // Nothing under it goes, so nothing is named as gone (confirmation pass A).
+    expect(r.result).toEqual({ key: 'bad', removed: true });
     expect(exists(projectFile('bad.json'))).toBe(false);
     expect(JSON.parse(fs.readFileSync(projectFile('bad.sub.json'), 'utf8')).value).toBe('s');
+    expect(exists(projectFile('bad.sub.x.json'))).toBe(true);
     // The alias of the removed key goes; the one of the entry under it stays.
     expect(JSON.parse(fs.readFileSync(projectFile('_aliases.json'), 'utf8'))).toEqual({ bs: 'bad.sub' });
   });
@@ -465,6 +469,17 @@ describe('L26: a value that completes a reference cycle is stored with a warning
     const w = (r.warnings ?? []).find(x => x.code === 'INTERPOLATION_CYCLE');
     expect(w?.message).toMatch(/^'z' refers to a reference cycle \(x → y → x\)/);
     expect(w?.message).not.toContain('completes');
+  });
+
+  it('the same name in the other store is another entry: a project z referring to a global cycle through z (confirmation pass C)', () => {
+    ok(['set', '-G', 'z', '${y}']);
+    ok(['set', '-G', 'y', '${z}']);
+    const r = json(['set', 'z', '${y}']);
+    const w = (r.warnings ?? []).find(x => x.code === 'INTERPOLATION_CYCLE');
+    expect(w?.message).toMatch(/^'z' refers to a reference cycle \(y → z → y\)/);
+    // In its own store it does complete one.
+    const g = json(['set', '-G', 'z', '${y}']);
+    expect((g.warnings ?? []).find(x => x.code === 'INTERPOLATION_CYCLE')?.message).toMatch(/^'z' completes a reference cycle/);
   });
 
   it('a `:?` guard is not a cycle: no warning', () => {

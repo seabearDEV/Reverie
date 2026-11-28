@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-27 (late, 4) — PR 3 is #311 (L6–L14, plus L58 added from its review): one review, one fix round, a confirmation pass, CI green. Waiting on the owner's merge. Review B1 (fixed): scanAndSync set its fast-skip mark before listing the directory, so a store dir that could not be listed read as empty — now the mark is set only after a completed scan. Owner items in the PR body: L9 under -G, and MCP calls to a healthy store failing while the other store's dir is unlistable. PICK UP: if #311 is merged, tick L6–L14 and L58 on #305 with the merge commit, then PR 4 (store files and messages, L15–L27). At its start, ask the owner whether to keep `get --source --json` returning the stored text. One PR per session; end each with this note. Order and the rest: project.inFlight.",
+  "value": "2026-11-28 (late) — #312 (PR 4) merged as 05736ff before its owner-approved second fix round landed; that round (A–C) is the follow-up PR on fix/ledger-pr4-followup. L15, L16, L19–L25, L27 ticked on #305. PICK UP: if the follow-up is merged, tick L17 and L26 on #305 with its merge commit, then PR 5 (alias commands, L28–L41); at its start ask the owner L28. One PR per session; end each with this note. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795840113851
+    "updated": 1795907579808
   }
 }
