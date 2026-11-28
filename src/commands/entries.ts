@@ -82,7 +82,7 @@ export function warnUnresolvedReferences(stored: [string, string][], from: Entry
       // and every entry in the cycle then failed every read. A `:?` guard
       // fails the read on purpose, and a fault here must not fail a write
       // that succeeded: neither is reported.
-      if (err instanceof StrictInterpolationError && err.cycle) cycles.push(cycleWarning(key, err));
+      if (err instanceof StrictInterpolationError && err.cycle) cycles.push(cycleWarning(key, err, from));
     }
   }
   warnUnresolved(found);
@@ -1260,7 +1260,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
 
   // #305 L22: the entries stored under this one go with it, and the tree
   // cannot show them (#267): say so before and after.
-  const hidden = hiddenUnder(scope, key);
+  // An invalid file goes alone (#305 L17), so nothing under it goes with it.
+  const hidden = invalid ? [] : hiddenUnder(scope, key);
   const withHidden = hidden.length === 0 ? ''
     : `, with the ${hidden.length === 1 ? 'entry' : `${hidden.length} entries`} hidden under it: ${hidden.map(k => `'${k}'`).join(', ')}`;
 

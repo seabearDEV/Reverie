@@ -603,7 +603,7 @@ server.tool(
         } catch (err) {
           // #305 L26: a cycle this value completes is said; a `:?` guard is
           // the failure on read the author asked for.
-          if (err instanceof StrictInterpolationError && err.cycle) lines.push(`warning: ${cycleWarning(resolved, err)}`);
+          if (err instanceof StrictInterpolationError && err.cycle) lines.push(`warning: ${cycleWarning(resolved, err, wroteTo)}`);
         }
       }
 
@@ -826,8 +826,9 @@ server.tool(
       // #305 L22: the entries stored under this one, which the tree cannot show, go with it.
       let hidden: string[] = [];
       try {
+        // An invalid file goes alone (#305 L17), so nothing under it goes with it.
         const id = resolveScopeForWrite(scope);
-        hidden = hiddenKeysUnder(id, storedSpellingOf(id, resolvedKey) ?? resolvedKey);
+        if (invalid === undefined) hidden = hiddenKeysUnder(id, storedSpellingOf(id, resolvedKey) ?? resolvedKey);
       } catch { /* the removal reports an unresolved project */ }
       const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined });
       if (!removed) {

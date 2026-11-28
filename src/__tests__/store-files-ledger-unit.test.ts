@@ -110,6 +110,14 @@ describe('L17 (review): rm of an invalid file re-checks it under the store lock'
     expect(fs.readFileSync(file, 'utf8')).toBe(conflict);
   });
 
+  it('repaired since the caller looked: refused, and the entry and its alias kept (confirmation pass B)', () => {
+    seed({ entries: { keep: 'k', bad: 'repaired' }, aliases: { b: 'bad' }, confirm: {} });
+    expect(() => removeValue('bad', 'global', { invalidFile: true })).toThrow(/was repaired while the command waited/);
+    const d = onDisk();
+    expect(flattenObject(d.entries)).toEqual({ keep: 'k', bad: 'repaired' });
+    expect(d.aliases).toEqual({ b: 'bad' });
+  });
+
   it('still invalid: the file goes', () => {
     seed({ entries: { keep: 'k' }, aliases: {}, confirm: {} });
     const file = path.join(tmp.storeDir, 'bad.json');

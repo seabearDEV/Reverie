@@ -96,10 +96,13 @@ export function walkUnchecked(trace: ReferenceTrace): boolean {
 export class StrictInterpolationError extends Error {
   /** A cycle (`a → b → a`), not a `:?` guard (#305 L26: `set` warns of one). */
   readonly cycle: boolean;
-  constructor(message: string, cycle = false) {
+  /** For a cycle: the entries in it, as `<store>:<key>`, in the order met. */
+  readonly cycleIds: readonly string[];
+  constructor(message: string, cycleIds?: readonly string[]) {
     super(message);
     this.name = 'StrictInterpolationError';
-    this.cycle = cycle;
+    this.cycle = cycleIds !== undefined;
+    this.cycleIds = cycleIds ?? [];
   }
 }
 
@@ -249,9 +252,11 @@ export const CYCLE_WARNING_CODE = 'INTERPOLATION_CYCLE';
  * The write stands; every read of an entry in the cycle fails until one of
  * them changes. Names keys only, never a value.
  */
-export function cycleWarning(key: string, err: StrictInterpolationError): string {
+export function cycleWarning(key: string, err: StrictInterpolationError, written: EntryStore): string {
   const chain = err.message.replace(/^Circular interpolation detected: /, '');
-  if (chain.split(' → ').includes(key)) {
+  // In the cycle only as the entry this write made: the same name in the
+  // other store is another entry, and changing this one leaves that cycle.
+  if (err.cycleIds.includes(entryId(written, key))) {
     return `'${key}' completes a reference cycle (${chain}). The value is stored, and every read of an entry in the cycle fails until one of them changes.`;
   }
   // A value that refers to a cycle already stored: it did not make it.
@@ -319,7 +324,7 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
     const chain = [...[...seen].map(keyOfId), resolvedKey].join(' → ');
     // Strict: a cycle is a structural bug, not a "missing data" condition.
     // Subtree fallbacks would mask real misconfigurations.
-    throw new StrictInterpolationError(`Circular interpolation detected: ${chain}`, true);
+    throw new StrictInterpolationError(`Circular interpolation detected: ${chain}`, [...seen, id]);
   }
 
   if (resolved === undefined) {
@@ -389,7 +394,7 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
 
   if (seen.has(id)) {
     const chain = [...[...seen].map(keyOfId), resolvedKey].join(' → ');
-    throw new StrictInterpolationError(`Circular interpolation detected: ${chain}`, true);
+    throw new StrictInterpolationError(`Circular interpolation detected: ${chain}`, [...seen, id]);
   }
 
   // Return cached result if this entry already ran in this pass. Keyed by
