@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-28 — PR 4 is #312 (L15–L17, L19–L27; L18 already fixed by #278): one review, fix round, confirmation pass, second fix round on the owner's yes (A–C), its check; CI green. Waiting on the owner's merge. Decisions are on #305. PICK UP: if #312 is merged, tick L15–L17 and L19–L27 on #305 with the merge commit, then PR 5 (alias commands, L28–L41); at its start ask the owner L28. One PR per session; end each with this note. Order: project.inFlight.",
+  "value": "2026-11-28 (late) — #312 (PR 4) merged as 05736ff before its owner-approved second fix round landed; that round (A–C) is the follow-up PR on fix/ledger-pr4-followup. L15, L16, L19–L25, L27 ticked on #305. PICK UP: if the follow-up is merged, tick L17 and L26 on #305 with its merge commit, then PR 5 (alias commands, L28–L41); at its start ask the owner L28. One PR per session; end each with this note. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795906829161
+    "updated": 1795907579808
   }
 }
