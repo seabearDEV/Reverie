@@ -91,14 +91,19 @@ export function referenceContext(from: StoreName): NameContext {
 
 /**
  * The context of a member of a chain entry (`--chain`, `chain: true`) that
- * `chain` resolved and that was found in `chainStore`. A global chain's
- * members are global names, so a global chain runs global entries only
- * (#280). A project chain's members are not resolved as references: they
- * take the chain's own typed context — the default view, or for MCP scope
- * "project" the project's map alone.
+ * `chain` resolved and that was found in `chainStore`. The members are held
+ * in the entry, so they resolve as its references do, in its store (#280):
+ * a global chain's members are global names, and a global chain runs global
+ * entries only; a project chain's read the project, then global. What the
+ * call names follows its scope; what an entry holds follows the entry's
+ * store (#305 L35, owner decision 2026-11-28) — so in an MCP call with
+ * scope "project" a project chain's members read as `${…}` in it does, not
+ * the project's map alone. For a global chain the typed global context,
+ * which resolves the same and tells the CLI's runKeys to run with -G.
  */
 export function chainMemberContext(chain: NameContext, chainStore: StoreName | undefined): NameContext {
-  return chainStore === 'global' ? typedContext('global') : chain;
+  if (chainStore === 'global') return typedContext('global');
+  return chainStore === 'project' ? referenceContext('project') : chain;
 }
 
 /** How the stores of `ctx` combine: the alias map(s) a lookup reads, and the scope of the read. */
@@ -236,14 +241,13 @@ export function resolveName(view: NameView, ctx: NameContext, written: string, o
 // ── Alias commands ───────────────────────────────────────────────────────
 
 /**
- * Whether `name` is an alias in `map`, as the alias commands have always
- * asked it: with `in`, which is also true for a name every object inherits
- * (`toString`, `valueOf`). resolveName looks names up as own properties
- * only, so such a name is never an alias there. Kept as it is: see the
- * #260 notes.
+ * Whether `name` is an alias in `map`: an own property, as resolveName looks
+ * it up. A name every object inherits (`toString`, `__proto__`) is no alias
+ * (#305 L29): asked with `in`, the alias commands reported removing or
+ * renaming one while changing nothing.
  */
 export function aliasListedIn(map: AliasMap, name: string): boolean {
-  return name in map;
+  return Object.hasOwn(map, name);
 }
 
 /**
@@ -295,16 +299,15 @@ export function repointAliases(current: AliasMap, oldKey: string, newKey: string
 }
 
 /**
- * `aliases` with `alias` pointing at `key`, taking the place of the alias
- * `key` had — the last one listed, when several point at it. A rename's
- * --set-alias; `alias set` keeps the same rule (setAlias). `set <key> -a`
- * takes every other alias of `key` away instead (setValueWithMeta).
+ * `aliases` with `alias` pointing at `key`, taking the place of every other
+ * alias of `key`: one alias per entry. `alias set` (setAlias), a rename's
+ * --set-alias and `set <key> -a` (setValueWithMeta) keep the same rule
+ * (#305 L34, owner decision 2026-11-28: the first two used to take only the
+ * last alias listed away, where a key had several).
  */
 export function withAlias(aliases: AliasMap, alias: string, key: string): Record<string, string> {
   const next = { ...aliases };
-  let existing: string | undefined;
-  for (const [name, target] of Object.entries(next)) if (target === key) existing = name;
-  if (existing !== undefined && existing !== alias) delete next[existing];
+  for (const [name, target] of Object.entries(next)) if (target === key && name !== alias) delete next[name];
   next[alias] = key;
   return next;
 }

@@ -39,6 +39,12 @@ export interface EnvelopeError {
   message: string;
   /** For REQUIRES_CONFIRMATION / COMMAND_FAILED etc.: the resolved command. */
   preview?: string;
+  /**
+   * For a NOT_FOUND that names a global alias (#305 L39): an alias command
+   * in the default scope changes the project's list only (#260), and the
+   * alias asked for is a global one. Its name, its store and its target.
+   */
+  alias?: { name: string; scope: 'global'; target: string };
 }
 
 export interface EnvelopeWarning {
@@ -179,9 +185,10 @@ export function hasWarning(message: string, code = 'WARNING'): boolean {
  * envelope is emitted (ok:false) by the wrapper / finalize step. `preview`
  * carries the resolved command for REQUIRES_CONFIRMATION / COMMAND_FAILED.
  */
-export function failJson(code: ErrorCode, message: string, preview?: string): void {
+export function failJson(code: ErrorCode, message: string, preview?: string, alias?: EnvelopeError['alias']): void {
   const err: EnvelopeError = { code, message };
   if (preview !== undefined) err.preview = preview;
+  if (alias !== undefined) err.alias = alias;
   state.error = err;
   reportedErrorCode = code;
   process.exitCode = 1;

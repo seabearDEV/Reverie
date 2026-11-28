@@ -25,7 +25,10 @@ import {
   globalAliasLeft,
   globalAliasRemovalMessage,
   buildKeyToAliasMap,
-  renameAlias,
+  renameAliasAnswer,
+  globalAliasesLeftByRemoval,
+  removalNotes,
+  type AliasErrorDetail,
   nameView,
   resolveNameNow,
   unreadableAliasMapsFor,
@@ -84,6 +87,25 @@ const errorCodes = new WeakMap<object, ErrorCode>();
 function errorResponse(text: string, code?: ErrorCode) {
   const response = { content: [{ type: "text" as const, text }], isError: true };
   if (code !== undefined) errorCodes.set(response, code);
+  return response;
+}
+
+/**
+ * A NOT_FOUND that names a global alias (#305 L39): an alias command without
+ * a scope changes the project's list only (#260). The message, then a JSON
+ * block with the code and the alias — its name, store and target — so a
+ * client can tell it from "no such alias" without parsing prose.
+ */
+function globalAliasErrorResponse(text: string, alias: AliasErrorDetail) {
+  const structured = JSON.stringify({ code: 'NOT_FOUND', alias }, null, 2);
+  const response = {
+    content: [
+      { type: "text" as const, text },
+      { type: "text" as const, text: '```json\n' + structured + '\n```' },
+    ],
+    isError: true,
+  };
+  errorCodes.set(response, 'NOT_FOUND');
   return response;
 }
 
@@ -841,6 +863,9 @@ server.tool(
       const lines = [`Removed: ${resolvedKey}`];
       if (hidden.length > 0) lines.push(`Also removed, hidden under it: ${hidden.join(', ')}`);
       if (kept.length > 0) lines.push(`Confirmation flags kept (a flag gates its name in every project): ${kept.join(', ')}`);
+      // #305 L32: a global alias of what was removed from the project is left; say so.
+      const left = globalAliasesLeftByRemoval(resolvedKey, scope);
+      for (const note of removalNotes(left, scope === 'project' ? 'project' : 'auto', 'scope: "global"')) lines.push(`note: ${note}`);
       return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -931,12 +956,10 @@ server.tool(
 
       // Alias rename mode
       if (is_alias) {
-        const result = renameAlias(oldKey, newKey, scope);
-        if (!result) {
-          if (!aliasListed(oldKey, scope)) {
-            return errorResponse(`Alias '${oldKey}' not found.`, 'NOT_FOUND');
-          }
-          return errorResponse(`Alias '${newKey}' already exists.`, 'INVALID_INPUT');
+        // #305 L31: decided from the list the rename writes.
+        const refusal = renameAliasAnswer(oldKey, newKey, scope, 'scope: "global"');
+        if (refusal !== undefined) {
+          return refusal.alias ? globalAliasErrorResponse(refusal.message, refusal.alias) : errorResponse(refusal.message, refusal.code);
         }
         return textResponse(`Alias '${oldKey}' renamed to '${newKey}'.`);
       }
@@ -1083,7 +1106,8 @@ server.tool(
 function aliasRemovalResponse(name: string, scope: Scope, removed: boolean) {
   const global = globalAliasLeft(name, scope);
   if (!removed) {
-    return errorResponse(global === undefined ? `Alias '${name}' not found.` : globalAliasRemovalMessage(name, global, false, 'scope: "global"'), 'NOT_FOUND');
+    if (global === undefined) return errorResponse(`Alias '${name}' not found.`, 'NOT_FOUND');
+    return globalAliasErrorResponse(globalAliasRemovalMessage(name, global, false, 'scope: "global"'), { name, scope: 'global', target: global });
   }
   return textResponse(global === undefined ? `Alias removed: ${name}` : `Alias removed: ${name}\nnote: ${globalAliasRemovalMessage(name, global, true, 'scope: "global"')}`);
 }
@@ -1569,9 +1593,12 @@ server.tool(
           return result;
         };
 
+        // #305 L37: every section is diffed against the store the import
+        // writes, never the merged view (see the CLI's showImportPreview).
+        const previewed = getEffectiveScope(scope);
         if (entriesSection) {
           const importObj = expandFlatKeys(entriesSection);
-          const currentFlat = flattenObject(loadData(scope));
+          const currentFlat = flattenObject(loadData(previewed));
           const importFlat = flattenObject(importObj);
           lines.push(`Entries (${merge ? "merge" : "replace"}):`);
           const diff = diffEntries(currentFlat, importFlat, !!merge);
@@ -1589,7 +1616,7 @@ server.tool(
         }
 
         if (aliasesSection) {
-          const currentAliases = loadAliases(scope);
+          const currentAliases = loadAliases(previewed);
           const currentFlat: Record<string, string> = {};
           const importFlat: Record<string, string> = {};
           for (const [k, v] of Object.entries(currentAliases)) currentFlat[k] = v;
@@ -1600,7 +1627,7 @@ server.tool(
         }
 
         if (confirmSection) {
-          const currentConfirm = loadConfirmKeys(scope);
+          const currentConfirm = loadConfirmKeys(previewed);
           const currentFlat: Record<string, string> = {};
           const importFlat: Record<string, string> = {};
           for (const k of Object.keys(currentConfirm)) currentFlat[k] = "true";

@@ -507,8 +507,13 @@ function showImportPreview(sections: {
   const { entries: entriesSection, aliases: aliasesSection, confirm: confirmSection } = sections;
   let hasChanges = false;
 
+  // #305 L36/L37: every section is diffed against the store the import
+  // writes (-G / -P, else the project's when there is one), never the
+  // merged view: an import changes only that store's entries, aliases and
+  // flags, and the merged view showed the other store's as removed, or hid
+  // a name the import adds because the other store had it.
   if (entriesSection) {
-    const currentFlat = flattenObject(loadData());
+    const currentFlat = flattenObject(loadData(written));
     const importFlat = flattenObject(expandFlatKeys(entriesSection));
     const lines = computeDiff(currentFlat, importFlat, merge);
     if (!merge) {
@@ -531,7 +536,7 @@ function showImportPreview(sections: {
   }
 
   if (aliasesSection) {
-    const currentAliases = loadAliases();
+    const currentAliases = loadAliases(written);
     const currentFlat: Record<string, string> = {};
     const importFlat: Record<string, string> = {};
     for (const [k, v] of Object.entries(currentAliases)) currentFlat[k] = v;
@@ -547,7 +552,7 @@ function showImportPreview(sections: {
   }
 
   if (confirmSection) {
-    const currentConfirm = loadConfirmKeys();
+    const currentConfirm = loadConfirmKeys(written);
     const currentFlat: Record<string, string> = {};
     const importFlat: Record<string, string> = {};
     for (const k of Object.keys(currentConfirm)) currentFlat[k] = 'true';

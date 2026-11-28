@@ -28,12 +28,15 @@ import { type Scope, type LockedStore, updateUnderBothLocks } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
 import { KeyCollisionError, assertKeysWritable, renameDestinationProblem } from './utils/keyCollision';
-import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue } from './utils/objectPath';
+import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
 import { StoreUnreadableError } from './utils/unreadable';
 import { storedSpellingOf } from './utils/entryIdentity';
 import { isValidEntryKey } from './utils/directoryStore';
 import { assertAliasNamesFree } from './utils/aliasNames';
 import { aliasTarget, aliasesPointingAt, defaultScopeInProject, repointAliases, typedContext, withAlias } from './utils/nameResolver';
+import type { GlobalAliasLeft } from './alias';
+
+export type { GlobalAliasLeft } from './alias';
 
 /** A rename that cannot go ahead as asked. Nothing was written. */
 export class RenameRefusal extends Error {
@@ -52,11 +55,14 @@ export interface RenameResult {
   /** Of those, the ones a flag gated: each is now flagged under its new key as well. */
   flagged: [from: string, to: string][];
   /**
-   * #260: in the default scope inside a project, the global aliases that
-   * point at the source or a key under it. The rename re-points the
-   * project's aliases only; these still point where they did.
+   * #260: in the default scope inside a project — and (#305 L33) with an
+   * explicit project scope — the global aliases that point at the source or
+   * a key under it. The rename re-points the project's aliases only; these
+   * still point where they did.
    */
   globalAliasesLeft: GlobalAliasLeft[];
+  /** The scope the rename was asked in, which the notes name: 'project' for MCP scope "project". */
+  requested?: 'project' | undefined;
   /** The store the source was found in: a default-scope rename of a global entry copies it into the project. */
   sourceStore: 'project' | 'global';
   /**
@@ -65,16 +71,6 @@ export interface RenameResult {
    * name still means the alias's target there.
    */
   hiddenBy?: { store: 'project' | 'global'; target: string } | undefined;
-}
-
-/** A global alias a default-scope rename left pointing at a key it moved (#260). */
-export interface GlobalAliasLeft {
-  alias: string;
-  target: string;
-  /** The target of the project's alias of the same name, which this project reads instead. */
-  shadowedBy?: string | undefined;
-  /** The global store holds an entry at `target`: in this project the alias now reaches it. */
-  reachesGlobalEntry: boolean;
 }
 
 /**
@@ -217,7 +213,8 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       // the source is left alone (in another project it may mean that
       // project's entry) and reported.
       let aliases = repointAliases(target.data.aliases, source, newKey) ?? target.data.aliases;
-      const leftInGlobal = defaultScopeInProject(ctx, writeScope) && other ? aliasesPointingAt(other.data.aliases, source) : [];
+      // #305 L33: an explicit project scope leaves them too, and says so.
+      const leftInGlobal = writeScope === 'project' && other ? aliasesPointingAt(other.data.aliases, source) : [];
       if (newAlias) {
         // #279: not under a name that is an entry's key once the rename is
         // done, in either store — the old key is free if it moved away.
@@ -240,7 +237,8 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
         alias,
         target: pointsAt,
         shadowedBy: aliasTarget(aliases, alias),
-        reachesGlobalEntry: other !== undefined && (getNestedValue(other.data.entries, pointsAt) !== undefined || other.keys.includes(pointsAt)),
+        // #305 L38: an entry or a namespace — the note names which.
+        reaches: other === undefined ? undefined : storedKindAt(other.data.entries, pointsAt, other.keys),
       }));
       // An alias named like the new key hides the entry behind it (it is
       // looked up first). Not refused (see #300); said.
@@ -253,7 +251,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       const hiddenBy = ownHides !== undefined ? { store: writeScope, target: ownHides }
         : globalHides !== undefined ? { store: 'global' as const, target: globalHides } : undefined;
 
-      result = { moved, flagged, globalAliasesLeft, sourceStore: found.store.scope, hiddenBy };
+      result = { moved, flagged, globalAliasesLeft, sourceStore: found.store.scope, hiddenBy, ...(scope === 'project' ? { requested: 'project' as const } : {}) };
       return { ...target.data, entries, _meta: meta, aliases, confirm };
     });
   } catch (err) {
@@ -275,18 +273,20 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
  * this surface (-G, or scope: "global").
  */
 export function renameNotes(result: RenameResult, newKey: string, how: string): string[] {
-  const notes = result.globalAliasesLeft.map(({ alias, target, shadowedBy, reachesGlobalEntry }) => {
+  // #305 L33: a rename with scope "project" leaves them as one without a scope does.
+  const asked = result.requested === 'project' ? 'a rename with scope: "project"' : 'a rename without a scope';
+  const notes = result.globalAliasesLeft.map(({ alias, target, shadowedBy, reaches }) => {
     const head = `The global alias '${alias}' still points at '${target}'`;
     if (shadowedBy !== undefined) {
-      return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; a rename without a scope re-points only this project's aliases.`;
+      return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${asked} re-points only this project's aliases.`;
     }
     if (result.sourceStore === 'global') {
-      return `${head}, which stays in the global store: a rename without a scope copies a global entry into the project and re-points only this project's aliases.`;
+      return `${head}, which stays in the global store: ${asked} copies a global entry into the project and re-points only this project's aliases.`;
     }
-    if (reachesGlobalEntry) {
-      return `${head}, and in this project it now reaches the global entry '${target}': a rename without a scope re-points only this project's aliases.`;
+    if (reaches !== undefined) {
+      return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${asked} re-points only this project's aliases.`;
     }
-    return `${head}: a rename without a scope re-points only this project's aliases (in another project '${target}' may be that project's own entry).`;
+    return `${head}: ${asked} re-points only this project's aliases (in another project '${target}' may be that project's own entry).`;
   });
   if (result.hiddenBy !== undefined) {
     const { store, target } = result.hiddenBy;

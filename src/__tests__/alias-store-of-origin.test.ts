@@ -165,7 +165,8 @@ describe('#260: an alias command changes only the aliases of the store it writes
 
     it('rename --set-alias works on the project\'s list', () => {
       expect(json('rename', 'pk', 'pk2', '--set-alias', 'n').ok).toBe(true);
-      expect(projectAliases()).toEqual({ pa: 'pk2', n: 'pk2' });
+      // One alias per entry: `n` takes the place of every alias of pk2 (#305 L34).
+      expect(projectAliases()).toEqual({ n: 'pk2' });
       expect(globalAliases()).toEqual({ ga: 'gk', dup: 'gk', gp: 'pk' });
     }, SLOW_TEST_MS);
   });

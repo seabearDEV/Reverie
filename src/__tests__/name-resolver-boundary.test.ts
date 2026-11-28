@@ -133,18 +133,16 @@ describe('one name resolver', () => {
   });
 
   it('no file looks a name up in an alias map it loaded', () => {
-    expect(inlineLookups(files)).toEqual([
-      // aliasTargetListed: the audit row's before-value of an alias
-      // command, indexed as it always was (an inherited name included).
-      'alias.ts: direct index',
-    ]);
+    // aliasTargetListed, the last one, now asks aliasTarget, an own
+    // property only (#305 L40).
+    expect(inlineLookups(files)).toEqual([]);
   });
 
   it('loadAliases is read only to list a map: a display, a search, an export, an import diff or merge base', () => {
     expect(files.filter(f => /\bloadAliases\b/.test(f.code) && f.rel !== 'alias.ts').map(f => f.rel).sort()).toEqual([
       'commands/context.ts',          // the bootstrap's alias block
       'commands/data-management.ts',  // export payload; import preview diff; import's merge base (the written store's own map)
-      'commands/entries.ts',          // `get -a` and the --json alias listing
+      'commands/entries.ts',          // `get -a`, the --json alias listing, the labels a listing shows (-G: the global map, #305 L41)
       'commands/info.ts',             // the alias count
       'commands/search.ts',           // `find` over aliases
       'completions.ts',               // tab completion

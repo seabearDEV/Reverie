@@ -408,7 +408,8 @@ describe('L35 (#302): scope "project": a chain member resolves as a reference in
     const s = await server();
     const r = await s.call('reverie_run', { key: 'ch.ga', chain: true, scope: 'project' });
     expect(text(r)).toContain('requires confirmation');
-    expect(text(r)).not.toContain('G-FLAG\n');
+    expect(text(r)).toContain('$ echo P && echo G-FLAG');
+    expect(text(r)).not.toMatch(/^G-FLAG$/m); // shown, not run
   });
 
   it('the name the call gives still reads the project map only', async () => {

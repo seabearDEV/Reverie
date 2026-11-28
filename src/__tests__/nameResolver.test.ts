@@ -171,11 +171,13 @@ describe('contexts', () => {
     expect(typedContext('global')).toEqual({ kind: 'typed', scope: 'global' });
   });
 
-  it('a global chain runs its members as global names; any other chain as its own name resolved', () => {
+  it('a chain\'s members resolve as its references do, in its store (#305 L35)', () => {
     expect(chainMemberContext(AUTO, 'global')).toEqual(GLOBAL);
     expect(chainMemberContext(PROJECT, 'global')).toEqual(GLOBAL);
-    expect(chainMemberContext(AUTO, 'project')).toBe(AUTO);
-    expect(chainMemberContext(PROJECT, 'project')).toBe(PROJECT);
+    // A project chain's members read the project, then global — with MCP
+    // scope "project" too, as `${…}` in the chain does.
+    expect(chainMemberContext(AUTO, 'project')).toEqual({ kind: 'reference', from: 'project' });
+    expect(chainMemberContext(PROJECT, 'project')).toEqual({ kind: 'reference', from: 'project' });
     expect(chainMemberContext(GLOBAL, undefined)).toBe(GLOBAL);
   });
 
@@ -189,10 +191,10 @@ describe('contexts', () => {
 });
 
 describe('alias commands', () => {
-  it('ask `in`, which also finds a name every object inherits', () => {
+  it('ask for an own property: a name every object inherits is no alias (#305 L29)', () => {
     expect(aliasListedIn({ pa: 'k.p' }, 'pa')).toBe(true);
     expect(aliasListedIn({ pa: 'k.p' }, 'ga')).toBe(false);
-    expect(aliasListedIn({}, 'toString')).toBe(true);
+    expect(aliasListedIn({}, 'toString')).toBe(false);
   });
 
   it('a default-scope write in a project reads through to the global store; only there are global aliases left alone and reported (#260)', () => {
@@ -223,8 +225,8 @@ describe('alias commands', () => {
     expect(repointAliases({ a: 'k', old: 'n' }, 'k', 'n')).toEqual({ a: 'n' });
   });
 
-  it('--set-alias takes the place of the alias the key had (the last one listed)', () => {
-    expect(withAlias({ a: 'k', b: 'k', c: 'x' }, 'new', 'k')).toEqual({ a: 'k', new: 'k', c: 'x' });
+  it('--set-alias takes the place of every alias the key had (#305 L34)', () => {
+    expect(withAlias({ a: 'k', b: 'k', c: 'x' }, 'new', 'k')).toEqual({ new: 'k', c: 'x' });
     expect(withAlias({ a: 'k' }, 'a', 'k')).toEqual({ a: 'k' });
   });
 });
