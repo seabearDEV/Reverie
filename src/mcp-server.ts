@@ -9,7 +9,7 @@ import { execSync } from "child_process";
 import fs from "fs";
 import path from "path";
 
-import { loadData, saveData, getValue, getValueWithStore, setValue, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
+import { loadData, getValue, getValueWithStore, setValue, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
 import { isValidEntryKey } from "./utils/directoryStore";
 import {
   flattenObject,
@@ -18,7 +18,6 @@ import {
 } from "./utils/objectPath";
 import {
   loadAliases,
-  saveAliases,
   setAlias,
   removeAlias,
   resolveTypedName,
@@ -40,17 +39,19 @@ import {
 } from "./utils/paths";
 import { fileURLToPath } from "url";
 import { findProjectFile, hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
-import { hasConfirm, loadConfirmKeys, saveConfirmKeys, flagsListedUnder } from "./confirm";
+import { resetSections } from "./utils/resetSections";
+import { createAutoBackup } from "./utils/autoBackup";
+import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote } from "./utils/interpolate";
+import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
 import { logToolCall, computeStats, classifyOp, getTelemetryPath, getMissPathsPath, TelemetryExtras, MissWindowTracker, appendMissPath, getSessionId, extractNamespace, keyIsEntryKey } from "./utils/telemetry";
 import { resolveAgentIdentity } from "./utils/agentIdentity";
@@ -60,7 +61,7 @@ import type { ErrorCode } from "./utils/output";
 import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason } from "./projectResolution";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -561,6 +562,19 @@ server.tool(
       // #279: likewise an alias named after an entry, the one this call
       // writes included. setAlias checks again under the lock.
       if (alias) assertAliasNameFreeNow(alias, [resolved]);
+      // #305 L15: no entry under this name while an alias map the lookup
+      // read cannot be read: the name may be an alias there.
+      let exists = true;
+      try {
+        exists = getValue(resolved, scope) !== undefined;
+      } catch { /* an entry that cannot be read: setValue refuses it */ }
+      if (!exists) {
+        const maps = unreadableAliasMapsFor(scope);
+        if (maps.length > 0) {
+          resolveScopeForWrite(scope);   // an unresolved project stays the answer
+          throw unreadableAliasSetRefusal(resolved, maps);
+        }
+      }
       setValue(resolved, storedValue, scope);
       if (alias) {
         setAlias(alias, resolved, scope);
@@ -586,7 +600,11 @@ server.tool(
         try {
           const read = interpolateForRead(value, wroteTo);
           if (read.unresolved) lines.push(`warning: ${unresolvedWarning(resolved, read.unresolved)}`);
-        } catch { /* `:?` or a cycle: the author asked for that failure on read */ }
+        } catch (err) {
+          // #305 L26: a cycle this value completes is said; a `:?` guard is
+          // the failure on read the author asked for.
+          if (err instanceof StrictInterpolationError && err.cycle) lines.push(`warning: ${cycleWarning(resolved, err)}`);
+        }
       }
 
       // Write-amp guard (#101) — warn when the same key has been written
@@ -799,10 +817,19 @@ server.tool(
       // before the entry is gone. Nor may an unreadable entry UNDER this key
       // be left on disk while the cascade drops its alias and its flag.
       assertSubtreeReadable(() => resolveScopeForWrite(scope), resolvedKey, 'remove');
-      if (getValue(resolvedKey, scope) !== undefined) {
+      // #305 L17: an entry file that is simply not valid is removed; a
+      // conflict stays refused (getValue throws for it).
+      const invalid = invalidEntryFile(() => resolveScopeForWrite(scope), resolvedKey);
+      if (invalid !== undefined || getValue(resolvedKey, scope) !== undefined) {
         assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
       }
-      const removed = removeValue(resolvedKey, scope);
+      // #305 L22: the entries stored under this one, which the tree cannot show, go with it.
+      let hidden: string[] = [];
+      try {
+        const id = resolveScopeForWrite(scope);
+        hidden = hiddenKeysUnder(id, storedSpellingOf(id, resolvedKey) ?? resolvedKey);
+      } catch { /* the removal reports an unresolved project */ }
+      const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined });
       if (!removed) {
         return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
       }
@@ -810,9 +837,10 @@ server.tool(
       // store write (#268). The confirmation flags stay (#244): a flag gates
       // its name in every project, and only reverie's confirm removal clears one.
       const kept = flagsListedUnder(resolvedKey, scope);
-      return textResponse(kept.length > 0
-        ? `Removed: ${resolvedKey}\nConfirmation flags kept (a flag gates its name in every project): ${kept.join(', ')}`
-        : `Removed: ${resolvedKey}`);
+      const lines = [`Removed: ${resolvedKey}`];
+      if (hidden.length > 0) lines.push(`Also removed, hidden under it: ${hidden.join(', ')}`);
+      if (kept.length > 0) lines.push(`Confirmation flags kept (a flag gates its name in every project): ${kept.join(', ')}`);
+      return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error removing entry: ${String(err)}`);
@@ -1544,6 +1572,16 @@ server.tool(
           const importFlat = flattenObject(importObj);
           lines.push(`Entries (${merge ? "merge" : "replace"}):`);
           const diff = diffEntries(currentFlat, importFlat, !!merge);
+          if (!merge) {
+            // #305 L20: a replace also deletes each entry stored under
+            // another entry (#267) that the data does not hold, which the
+            // tree above cannot show. Read from the store the import writes.
+            const written = getEffectiveScope(scope);
+            loadData(written);
+            for (const [key, under] of [...entriesUnderEntries(storedKeysOf(written))].sort(([x], [y]) => x.localeCompare(y))) {
+              if (!Object.hasOwn(importFlat, key)) diff.push(`  [remove] ${key} (hidden under '${under}')`);
+            }
+          }
           lines.push(...(diff.length > 0 ? diff : ["  No changes"]));
         }
 
@@ -1604,7 +1642,9 @@ server.tool(
       // sections are never touched, including type:'all' replace), and
       // commit all sections in a single store write.
       const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
-      updateAll(current => computeImportSections(
+      let hiddenRemoved: string[] = [];
+      updateAll(current => {
+        const next = computeImportSections(
         {
           entries: entriesSection,
           aliases: aliasesSection as Record<string, string> | undefined,
@@ -1626,11 +1666,18 @@ server.tool(
           // the one written.
           otherEntryKeys: () => otherKeys,
         },
-      ), scope);
+        );
+        hiddenRemoved = next.removed ?? [];
+        return next;
+      }, scope);
 
       const warningPrefix = envelopeWarnings.length > 0 ? envelopeWarnings.map(w => `⚠ ${w}\n`).join('') : '';
+      // #305 L20: the entries hidden under another entry that the replace deleted.
+      const hiddenNote = hiddenRemoved.length > 0
+        ? `\nwarning: The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`
+        : '';
       return textResponse(
-        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.`
+        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.${hiddenNote}`
       );
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -1660,18 +1707,23 @@ server.tool(
       }
 
       const scope = toScope(scopeParam);
-      if (type === "entries" || type === "all") {
-        saveData({}, scope);
+      // #305 L16 (owner decision 2026-11-28): the CLI's reset — the same
+      // backup first, then the files the store cannot read go too. It
+      // reported a broken alias map or confirmation list reset and left it,
+      // and left invalid and conflicted entry files.
+      // Resolved first: a reset that is refused (no project for an
+      // unscoped write) writes no backup either.
+      const target = resolveScopeForWrite(scope);
+      try {
+        createAutoBackup('pre-reset', target);
+      } catch (err) {
+        if (err instanceof ProjectResolutionError) throw err;
+        return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
       }
-      if (type === "aliases" || type === "all") {
-        saveAliases({}, scope);
-      }
-      if (type === "confirm" || type === "all") {
-        saveConfirmKeys({}, scope);
-      }
-      return textResponse(
-        `${TYPE_LABELS[type]} reset to empty state.`
-      );
+      const { kept } = resetSections(type, target);
+      const lines = [`${TYPE_LABELS[type]} reset to empty state.`];
+      for (const p of kept) lines.push(`warning: ${p} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+      return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error resetting: ${String(err)}`);

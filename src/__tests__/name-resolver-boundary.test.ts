@@ -173,12 +173,12 @@ describe('one name resolver', () => {
       'mcp-server.ts: payload.aliases',                       // export: the section written
       'rename.ts: other.data.aliases ×2',                     // #260: the global aliases a default-scope rename leaves, to name them
       'rename.ts: target.data.aliases ×2',                    // the re-point, through repointAliases
-      'storage.ts: current.aliases ×2',                       // set -a: the alias written with the value; remove: the aliases dropped with the entry (#268)
+      'storage.ts: current.aliases ×3',                       // set -a: the alias written with the value; remove: the aliases dropped with the entry (#268), or naming an invalid file (#305 L17)
       'storage.ts: next.aliases',                             // the same
       'store.ts: current.aliases ×2',                         // the store
       'store.ts: parsed.aliases',                             // the store, loading a legacy file
       'store.ts: sections.aliases ×2',                        // the store, writing an import
-      'utils/directoryStore.ts: data.aliases ×4',             // the store's files
+      'utils/directoryStore.ts: data.aliases ×5',             // the store's files; the aliases a failed delete puts back (#305 L21)
       'utils/directoryStore.ts: parsed.aliases',              // the store's files, migrating
       'utils/importSections.ts: current.aliases ×2',          // import: the merge, and whether an imported alias is new
       'utils/importSections.ts: next.aliases',                // import: the merged section
