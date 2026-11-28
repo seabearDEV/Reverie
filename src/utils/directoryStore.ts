@@ -1108,6 +1108,12 @@ export function createDirectoryStore(
       // a directory in an entry's place, which stays and is still reported.
       for (const key of data.removeUnreadable ?? []) {
         if (entryCache.has(key) || !isValidEntryKey(key)) continue;
+        const only = data.removeUnreadableOnly;
+        if (only !== undefined) {
+          const u = unreadableEntries.get(key);
+          if (u === undefined) continue;   // gone, or no longer the file the caller checked
+          if (!only.includes(u.file.reason)) throw new StoreUnreadableError([u.file], 'write');
+        }
         // One the scan recorded, or a symbolic link it skips (#159).
         const p = unreadableEntries.get(key)?.file.path ?? entryFilePath(dir, key);
         try {

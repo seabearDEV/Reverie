@@ -215,6 +215,9 @@ vi.mock('../confirm', () => ({
   flagsListedUnder: vi.fn(() => []),
 }));
 
+// #305 L16: reverie_reset backs up first; this suite's fs is a mock.
+vi.mock('../utils/autoBackup', () => ({ createAutoBackup: vi.fn(() => null) }));
+
 vi.mock('../utils/paths', () => ({
   ensureDataDirectoryExists: vi.fn(),
   getAliasFilePath: vi.fn(() => '/mock/aliases.json'),
@@ -1121,14 +1124,14 @@ describe('MCP Server Tools', () => {
   describe('reverie_reset', () => {
     it('resets data', async () => {
       Object.assign(mockData, { a: '1' });
-      const result = await toolHandlers['reverie_reset']({ type: 'entries' });
+      const result = await toolHandlers['reverie_reset']({ type: 'entries' , scope: 'global' });
       expect(result.content[0].text).toContain('Entries reset to empty state');
       expect(mockData).toEqual({});
     });
 
     it('resets aliases', async () => {
       Object.assign(mockAliases, { srv: 'server.ip' });
-      const result = await toolHandlers['reverie_reset']({ type: 'aliases' });
+      const result = await toolHandlers['reverie_reset']({ type: 'aliases' , scope: 'global' });
       expect(result.content[0].text).toContain('Aliases reset to empty state');
       expect(mockAliases).toEqual({});
     });
@@ -1136,7 +1139,7 @@ describe('MCP Server Tools', () => {
     it('resets all', async () => {
       Object.assign(mockData, { a: '1' });
       Object.assign(mockAliases, { srv: 'server.ip' });
-      const result = await toolHandlers['reverie_reset']({ type: 'all' });
+      const result = await toolHandlers['reverie_reset']({ type: 'all' , scope: 'global' });
       expect(result.content[0].text).toContain('Entries, aliases, and confirm keys reset to empty state');
       expect(mockData).toEqual({});
       expect(mockAliases).toEqual({});

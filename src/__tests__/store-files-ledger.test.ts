@@ -195,6 +195,25 @@ describe('L16 (#270 item 2): data reset removes the files it cannot read', () =>
   });
 });
 
+describe('L16 over MCP: reverie_reset takes the backup, then does what data reset does (owner decision, review)', () => {
+  it('a broken alias map is replaced; an invalid entry file goes; the backup holds its bytes', async () => {
+    ok(['set', 'ok.one', 'v']);
+    fs.writeFileSync(projectFile('bad.one.json'), TRUNCATED);
+    fs.writeFileSync(projectFile('_aliases.json'), '{"a": "k');
+    const s = await server();
+    const aliases = await s.call('reverie_reset', { type: 'aliases' });
+    expect(aliases.isError, text(aliases)).toBeFalsy();
+    expect(JSON.parse(fs.readFileSync(projectFile('_aliases.json'), 'utf8'))).toEqual({});
+    const entries = await s.call('reverie_reset', { type: 'entries' });
+    expect(entries.isError, text(entries)).toBeFalsy();
+    expect(exists(projectFile('bad.one.json'))).toBe(false);
+    expect(exists(projectFile('ok.one.json'))).toBe(false);
+    const backups = path.join(proj, '.reverie.backups');
+    const copies = fs.readdirSync(backups).map(d => path.join(backups, d, '.reverie', 'bad.one.json')).filter(exists);
+    expect(copies.map(c => fs.readFileSync(c, 'utf8'))).toContain(TRUNCATED);
+  }, SLOW_TEST_MS);
+});
+
 describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays refused', () => {
   beforeEach(() => {
     ok(['set', 'keep', 'k']);
@@ -248,6 +267,29 @@ describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays 
     expect(exists(projectFile('bad.json'))).toBe(false);
   }, SLOW_TEST_MS);
 
+  it('only the invalid file goes: a valid entry under its key and that entry\'s alias stay (review)', () => {
+    // As a merge leaves them: the broken leaf beside a valid entry under it.
+    fs.writeFileSync(projectFile('bad.json'), TRUNCATED);
+    fs.writeFileSync(projectFile('bad.sub.json'), JSON.stringify({ value: 's' }));
+    fs.writeFileSync(projectFile('_aliases.json'), JSON.stringify({ b: 'bad', bs: 'bad.sub' }));
+    const r = json(['rm', 'bad', '-f']);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(exists(projectFile('bad.json'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(projectFile('bad.sub.json'), 'utf8')).value).toBe('s');
+    // The alias of the removed key goes; the one of the entry under it stays.
+    expect(JSON.parse(fs.readFileSync(projectFile('_aliases.json'), 'utf8'))).toEqual({ bs: 'bad.sub' });
+  });
+
+  it('another spelling of the invalid file: the hint\'s command works (review)', () => {
+    const probe = path.join(root, 'CaseProbe');
+    fs.writeFileSync(probe, '');
+    if (!exists(path.join(root, 'caseprobe'))) return;   // a case-sensitive filesystem: no other spelling opens it
+    fs.writeFileSync(projectFile('bad.json'), TRUNCATED);
+    const r = json(['rm', 'BAD', '-f']);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(exists(projectFile('bad.json'))).toBe(false);
+  });
+
   it('the store README no longer calls a hand delete the fix', () => {
     const readme = fs.readFileSync(projectFile('_README.md'), 'utf8');
     expect(readme).not.toContain('removing a file here by hand is the fix');
@@ -274,6 +316,18 @@ describe('L20 (#277 item 2): a replace import names the hidden keys it deletes',
     expect(applied.stdout + applied.stderr).toContain('ns.k.sub');
   });
 
+  it('reverie_import: the preview lists it; the apply deletes it and names it (review)', async () => {
+    const s = await server();
+    const data = JSON.stringify({ ns: { k: 'leaf' }, other: 'o' });
+    const preview = await s.call('reverie_import', { type: 'entries', data, merge: false, preview: true });
+    expect(text(preview)).toMatch(/\[remove\]\s+ns\.k\.sub/);
+    expect(exists(projectFile('ns.k.sub.json'))).toBe(true);
+    const applied = await s.call('reverie_import', { type: 'entries', data, merge: false });
+    expect(applied.isError, text(applied)).toBeFalsy();
+    expect(text(applied)).toContain('ns.k.sub');
+    expect(exists(projectFile('ns.k.sub.json'))).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('a merge keeps it, and the preview says nothing about it', () => {
     const preview = rvr(['data', 'import', 'entries', path.join(root, 'imp.json'), '-P', '--merge', '--preview']);
     expect(preview.stdout).not.toContain('ns.k.sub');
@@ -291,6 +345,12 @@ describe('L22 (#277 item 4): rm names the hidden keys it removes with the entry'
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('ns.k.sub');
     expect(exists(projectFile('ns.k.sub.json'))).toBe(false);
+  });
+
+  it('CLI --json: result.hidden names it', () => {
+    const r = json(['rm', 'ns.k', '-f']);
+    expect(r.ok).toBe(true);
+    expect(r.result).toEqual({ key: 'ns.k', removed: true, hidden: ['ns.k.sub'] });
   });
 
   it('reverie_remove: the reply names the hidden key', async () => {
@@ -398,6 +458,15 @@ describe('L26: a value that completes a reference cycle is stored with a warning
     expect(text(r)).toContain("'b' completes a reference cycle (a → b → a)");
   }, SLOW_TEST_MS);
 
+  it('a value that refers to a cycle already stored is not blamed for it (review)', () => {
+    ok(['set', 'x', '${y}']);
+    ok(['set', 'y', '${x}']);
+    const r = json(['set', 'z', '${x}']);
+    const w = (r.warnings ?? []).find(x => x.code === 'INTERPOLATION_CYCLE');
+    expect(w?.message).toMatch(/^'z' refers to a reference cycle \(x → y → x\)/);
+    expect(w?.message).not.toContain('completes');
+  });
+
   it('a `:?` guard is not a cycle: no warning', () => {
     const r = json(['set', 'g', '${x:?x must be set}']);
     expect((r.warnings ?? []).map(w => w.code)).not.toContain('INTERPOLATION_CYCLE');
@@ -423,6 +492,22 @@ describe('L27: get --json of a `:?` guard or a cycle fails, as plain get does', 
     const r = json(['get', 'a']);
     expect(r.ok).toBe(false);
     expect(r.error?.message).toContain('Circular interpolation detected');
+  });
+
+  it('a listing with -v --json fails as plain get -v does; without -v it keeps the raw value (owner decision, review)', () => {
+    ok(['set', 'ns.g', '${q:?q must be set}']);
+    ok(['set', 'ns.h', 'fine']);
+    expect(rvr(['get', 'ns', '-v']).status).toBe(1);
+    for (const args of [['get', 'ns', '-v'], ['get', '-v']]) {
+      const r = json(args);
+      expect(r.ok, args.join(' ')).toBe(false);
+      expect(r.error?.message).toBe('q must be set');
+    }
+    for (const args of [['get', 'ns'], ['get']]) {
+      const r = json(args);
+      expect(r.ok, args.join(' ')).toBe(true);
+      expect((r.result as Record<string, string>)['ns.g']).toBe('${q:?q must be set}');
+    }
   });
 
   it('--source --json still returns the stored text (owner decision 2026-11-28)', () => {

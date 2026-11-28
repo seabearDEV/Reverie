@@ -202,6 +202,9 @@ vi.mock('../confirm', () => ({
   flagsListedUnder: vi.fn(() => []),
 }));
 
+// #305 L16: reverie_reset backs up first; this suite's fs is a mock.
+vi.mock('../utils/autoBackup', () => ({ createAutoBackup: vi.fn(() => null) }));
+
 vi.mock('../utils/paths', () => ({
   ensureDataDirectoryExists: vi.fn(),
   getAliasFilePath: vi.fn(() => '/mock/aliases.json'),
@@ -756,7 +759,7 @@ describe('MCP Server - Advanced Tests', () => {
   describe('reverie_reset edge cases', () => {
     it('resets entries to empty', async () => {
       mockData.foo = 'bar';
-      const result = await toolHandlers['reverie_reset']({ type: 'entries' });
+      const result = await toolHandlers['reverie_reset']({ type: 'entries' , scope: 'global' });
       expect(result.content[0].text.toLowerCase()).toContain('reset');
     });
 
@@ -764,7 +767,7 @@ describe('MCP Server - Advanced Tests', () => {
       mockData.foo = 'bar';
       mockAliases.a = 'b';
       mockConfirmKeys.x = true;
-      const result = await toolHandlers['reverie_reset']({ type: 'all' });
+      const result = await toolHandlers['reverie_reset']({ type: 'all' , scope: 'global' });
       expect(result.content[0].text.toLowerCase()).toContain('reset');
     });
 

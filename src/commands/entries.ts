@@ -854,7 +854,7 @@ function displayFlatEntries(flat: Record<string, string>, aliasMap: Record<strin
   displayEntries(entries as Record<string, string>, aliasMap);
 }
 
-function jsonFlatEntries(data: Record<string, string> | Record<string, CodexValue>, source: boolean | undefined, from: EntryStore): Record<string, string> {
+function jsonFlatEntries(data: Record<string, string> | Record<string, CodexValue>, source: boolean | undefined, from: EntryStore, strict = false): Record<string, string> {
   const flat = flattenObject(data);
   const result: Record<string, string> = {};
   const unresolved: [string, UnresolvedOnRead][] = [];
@@ -866,12 +866,17 @@ function jsonFlatEntries(data: Record<string, string> | Record<string, CodexValu
       // the value anyway, so `get -s --json` warned where `get -s` did not.
       result[k] = v;
     } else {
-      // A `:?` or a cycle keeps the raw value here, as it always has.
       try {
         const read = interpolateForRead(v, from);
         result[k] = read.value;
         if (read.unresolved) unresolved.push([k, read.unresolved]);
-      } catch { result[k] = v; }
+      } catch (err) {
+        // #305 L27 (owner decision 2026-11-28): with -v a `:?` or a cycle
+        // fails the listing, as plain `get -v` does. Without -v the plain
+        // listing reads no value, and this keeps the raw value, as always.
+        if (strict && err instanceof StrictInterpolationError) throw err;
+        result[k] = v;
+      }
     }
   }
   warnUnresolved(unresolved);
@@ -952,13 +957,19 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
   // break). The instrumentation wrapper emits the single envelope. JSON mode
   // is global state set by the preAction hook from --json/RVR_OUTPUT.
   if (isJsonMode()) {
+    const strict = options.values === true;
     if (!key) {
-      if (options.all && hasProject) {
-        setResult({ project: jsonFlatEntries(loadData('project'), options.source, 'project'), global: jsonFlatEntries(loadData('global'), options.source, 'global') });
-      } else if (options.aliases) {
-        setResult({ aliases: loadAliases(listingScope) });
-      } else {
-        setResult(jsonFlatEntries(loadData(listingScope), options.source, listingStore));
+      try {
+        if (options.all && hasProject) {
+          setResult({ project: jsonFlatEntries(loadData('project'), options.source, 'project', strict), global: jsonFlatEntries(loadData('global'), options.source, 'global', strict) });
+        } else if (options.aliases) {
+          setResult({ aliases: loadAliases(listingScope) });
+        } else {
+          setResult(jsonFlatEntries(loadData(listingScope), options.source, listingStore, strict));
+        }
+      } catch (err) {
+        if (!(err instanceof StrictInterpolationError)) throw err;
+        printError(err.message);
       }
       return;
     }
@@ -973,7 +984,12 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       return;
     }
     if (typeof val === 'object' && val !== null) {
-      setResult(jsonFlatEntries(flattenObject({ [key]: val }), options.source, found.store));
+      try {
+        setResult(jsonFlatEntries(flattenObject({ [key]: val }), options.source, found.store, strict));
+      } catch (err) {
+        if (!(err instanceof StrictInterpolationError)) throw err;
+        printError(err.message);
+      }
     } else {
       const strVal = String(val);
       let displayVal: string;
@@ -1261,7 +1277,7 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   // refuse before the entry is gone rather than leave them dangling.
   assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
 
-  if (!removeValue(key, scope, { invalidFile: invalid !== undefined })) {
+  if (!removeValue(invalid?.key ?? key, scope, { invalidFile: invalid !== undefined })) {
     // The lookup above falls through from the project store to the global
     // one; the removal deliberately does not (#99). So a key that exists
     // only in the global store was found, not removed, and reported as

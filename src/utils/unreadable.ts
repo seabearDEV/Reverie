@@ -11,6 +11,7 @@
 // No store imports here: directoryStore.ts, store.ts and the commands all
 // depend on this file.
 
+import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
 
@@ -476,7 +477,20 @@ export function invalidEntryFile(target: () => string, key: string): UnreadableF
   const source = sources.get(sourceId);
   if (!source) return undefined;
   source.refresh?.();
-  return source.list().find(f => f.kind === 'entry' && f.key === key && f.reason === 'parse');
+  // The key as typed, or another spelling of it that opens the same file on
+  // a filesystem that folds names (#305 L23): the hint names the spelling
+  // the read was asked for.
+  const sameFile = (f: UnreadableFile): boolean => {
+    if (/[/\\]/.test(key)) return false;
+    try {
+      const a = fs.lstatSync(f.path, { bigint: true });
+      const b = fs.lstatSync(path.join(path.dirname(f.path), `${key}.json`), { bigint: true });
+      return a.dev === b.dev && a.ino === b.ino;
+    } catch {
+      return false;
+    }
+  };
+  return source.list().find(f => f.kind === 'entry' && f.reason === 'parse' && (f.key === key || sameFile(f)));
 }
 
 /**

@@ -251,7 +251,11 @@ export const CYCLE_WARNING_CODE = 'INTERPOLATION_CYCLE';
  */
 export function cycleWarning(key: string, err: StrictInterpolationError): string {
   const chain = err.message.replace(/^Circular interpolation detected: /, '');
-  return `'${key}' completes a reference cycle (${chain}). The value is stored, and every read of an entry in the cycle fails until one of them changes.`;
+  if (chain.split(' → ').includes(key)) {
+    return `'${key}' completes a reference cycle (${chain}). The value is stored, and every read of an entry in the cycle fails until one of them changes.`;
+  }
+  // A value that refers to a cycle already stored: it did not make it.
+  return `'${key}' refers to a reference cycle (${chain}). The value is stored, and a read of '${key}' fails until the cycle is broken.`;
 }
 
 /**

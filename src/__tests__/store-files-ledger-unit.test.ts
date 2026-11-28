@@ -18,6 +18,8 @@ import { createDirectoryStore } from '../utils/directoryStore';
 import { StoreWriteError } from '../utils/storeWriteError';
 import { flattenObject } from '../utils/objectPath';
 import { removeEntry } from '../commands/entries';
+import { removeValue } from '../storage';
+import { StoreUnreadableError } from '../utils/unreadable';
 import { useTempGlobalStore, onDisk, seed } from './helpers/interleave';
 
 afterEach(() => {
@@ -92,6 +94,29 @@ describe('L21 (#277 item 3): a partial namespace rm cascades the aliases of what
     const d = onDisk();
     expect(flattenObject(d.entries)).toEqual({ 'g.stuck': 's', other: 'o' });
     expect(d.aliases).toEqual({ gs: 'g.stuck', go: 'other' });
+  });
+});
+
+describe('L17 (review): rm of an invalid file re-checks it under the store lock', () => {
+  const tmp = useTempGlobalStore();
+
+  it('conflict markers written since the caller looked: refused, and the file kept', () => {
+    seed({ entries: { keep: 'k' }, aliases: {}, confirm: {} });
+    const file = path.join(tmp.storeDir, 'bad.json');
+    const conflict = '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> theirs\n';
+    fs.writeFileSync(file, conflict);
+    // The caller decided from a scan that saw an invalid file; the lock sees a conflict.
+    expect(() => removeValue('bad', 'global', { invalidFile: true })).toThrow(StoreUnreadableError);
+    expect(fs.readFileSync(file, 'utf8')).toBe(conflict);
+  });
+
+  it('still invalid: the file goes', () => {
+    seed({ entries: { keep: 'k' }, aliases: {}, confirm: {} });
+    const file = path.join(tmp.storeDir, 'bad.json');
+    fs.writeFileSync(file, '{"value": "trunc');
+    expect(removeValue('bad', 'global', { invalidFile: true })).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(flattenObject(onDisk().entries)).toEqual({ keep: 'k' });
   });
 });
 

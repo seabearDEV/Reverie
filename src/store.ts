@@ -51,6 +51,13 @@ export interface UnifiedData {
    */
   removeUnreadable?: string[] | undefined;
   /**
+   * #305 L17: with removeUnreadable, the only reasons a file may have to be
+   * deleted (`rm` of an invalid file: 'parse'). A file found otherwise under
+   * the lock — conflict markers written since the caller looked — refuses
+   * the write (STORE_UNREADABLE). Unset: any reason (`data reset`).
+   */
+  removeUnreadableOnly?: UnreadableFile['reason'][] | undefined;
+  /**
    * #305 L16: sidecars the write replaces although they cannot be read
    * (`data reset`). Any other write to an unreadable sidecar is refused.
    */
@@ -448,7 +455,7 @@ export interface StoreSections {
  * show (#267); a replace names the ones it drops in `removed`.
  */
 export function updateAll(
-  fn: (current: { entries: CodexData; aliases: Record<string, string>; confirm: Record<string, true>; hidden: string[]; unreadable: UnreadableFile[]; stray: { key: string; path: string; directory: boolean }[] }) => StoreSections,
+  fn: (current: { entries: CodexData; aliases: Record<string, string>; confirm: Record<string, true>; hidden: string[]; unreadable?: UnreadableFile[]; stray?: { key: string; path: string; directory: boolean }[] }) => StoreSections,
   scope?: Scope,
 ): void {
   // Bulk transactional write (#77): import handlers + reset paths route here.

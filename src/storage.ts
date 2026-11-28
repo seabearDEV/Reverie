@@ -375,10 +375,26 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
   // removal below compares names, found nothing, and the command said the
   // entry was in the other store.
   const key = storedSpellingOf(effectiveScope, typedKey) ?? typedKey;
+  if (options.invalidFile) {
+    // #305 L17 (review): only the invalid file itself, and the aliases that
+    // name it exactly. The tree cannot see that file, so a valid entry
+    // stored under its key (`bad.sub` beside an invalid `bad.json`) is an
+    // ordinary entry here, and taking the subtree deleted it, with its
+    // aliases, unnamed. The store refuses under its lock if the file is no
+    // longer simply invalid — a merge may have left conflict markers since
+    // the caller looked (removeUnreadableOnly).
+    updateStore(current => {
+      const meta = { ...(current._meta ?? {}) };
+      delete meta[key];
+      const aliases = Object.fromEntries(Object.entries(current.aliases).filter(([, target]) => target !== key));
+      return { ...current, _meta: meta, aliases, removeUnreadable: [key], removeUnreadableOnly: ['parse'] };
+    }, effectiveScope);
+    return true;
+  }
   // Nothing under this key: nothing to write. #267: an entry stored under
   // another entry (`ns.k.sub` beside `ns.k`) is not in the tree, but `get`
   // reads it from its file, and so does this check.
-  if (!options.invalidFile && !removeNestedValue(tree, key) && getEntryFast(key, effectiveScope) === undefined) return false;
+  if (!removeNestedValue(tree, key) && getEntryFast(key, effectiveScope) === undefined) return false;
   // #254: the removal itself, decided again under the lock — the tree
   // loaded above is already stale, and saving it would delete every entry
   // another process wrote since.
@@ -389,7 +405,7 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
     // it, the ones the tree cannot show included: `rm ns.k` takes a hidden
     // `ns.k.sub` along, and `rm ns.k.sub` removes that file alone.
     const hidden = (current.hidden ?? []).some(k => k === key || k.startsWith(`${key}.`));
-    removed = inTree || hidden || options.invalidFile === true;
+    removed = inTree || hidden;
     if (!removed) return null;
     const meta = { ...(current._meta ?? {}) };
     removeFlatKeysUnder(meta, key);
@@ -398,10 +414,7 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
     // another writer land between the two.
     const aliases = { ...current.aliases };
     for (const [alias] of aliasesPointingAt(aliases, key)) delete aliases[alias];
-    return {
-      ...current, _meta: meta, aliases, removed: [key],
-      ...(options.invalidFile && { removeUnreadable: [key] }),
-    };
+    return { ...current, _meta: meta, aliases, removed: [key] };
   }, effectiveScope);
   return removed;
 }

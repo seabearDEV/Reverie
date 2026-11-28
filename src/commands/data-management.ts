@@ -12,6 +12,7 @@ import { otherStoreEntryKeys } from '../utils/aliasNames';
 import { maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
+import { resetSections, type ResetSection } from '../utils/resetSections';
 import { assertNotTestCheckout } from '../utils/directoryStore';
 import { findProjectStoreDir } from '../utils/paths';
 import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
@@ -454,35 +455,13 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
       return;
     }
 
-    // #305 L16 (owner decision 2026-11-28): a reset empties each section it
-    // names, files the store cannot read included — the backup above holds
-    // their bytes. It left them: invalid and conflicted entry files stayed,
-    // and a broken alias map or confirmation list was reported reset and
-    // kept as it was. A directory in an entry's place stays, and is named.
-    const entries = type === 'entries' || type === 'all';
-    const aliases = type === 'aliases' || type === 'all';
-    const confirm = type === 'confirm' || type === 'all';
-    const kept: string[] = [];
-    updateAll(current => {
-      kept.length = 0;
-      kept.push(...current.stray.filter(s => s.directory).map(s => s.path));
-      const unreadable = [
-        ...current.unreadable.flatMap(f => (f.kind === 'entry' && f.key !== undefined ? [f.key] : [])),
-        ...current.stray.filter(s => !s.directory).map(s => s.key),
-      ];
-      return {
-        ...(entries && { entries: {}, removeUnreadable: unreadable }),
-        ...(aliases && { aliases: {} }),
-        ...(confirm && { confirm: {} }),
-        replaceUnreadable: [...(aliases ? ['aliases' as const] : []), ...(confirm ? ['confirm' as const] : [])],
-      };
-    }, scope);
-    if (entries) printSuccess('Entries have been reset to an empty state');
-    if (aliases) printSuccess('Aliases have been reset to an empty state');
-    if (confirm) printSuccess('Confirm keys have been reset to an empty state');
-    if (entries) {
-      for (const p of kept) printWarning(`${displayPath(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
-    }
+    // #305 L16 (owner decision 2026-11-28): see resetSections. The backup
+    // above holds the bytes of every file it removes.
+    const { kept } = resetSections(type as ResetSection, scope);
+    if (type === 'entries' || type === 'all') printSuccess('Entries have been reset to an empty state');
+    if (type === 'aliases' || type === 'all') printSuccess('Aliases have been reset to an empty state');
+    if (type === 'confirm' || type === 'all') printSuccess('Confirm keys have been reset to an empty state');
+    for (const p of kept) printWarning(`${displayPath(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
   } catch (error) {
     handleError('Error resetting data:', error);
   }
