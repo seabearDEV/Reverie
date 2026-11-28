@@ -30,7 +30,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 }
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
-import { StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
+import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
 import { KeyCollisionError, collidesWithAny, entriesUnderEntries } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
@@ -1112,7 +1112,7 @@ export function createDirectoryStore(
         // while `rm` waited): this write is not the one the caller decided,
         // and dropping the key's aliases would leave the entry without them.
         if (only !== undefined && entryCache.has(key)) {
-          throw new Error(`${displayPath(entryFilePath(dir, key))} was repaired while the command waited, and now reads: nothing was removed. Run the command again to remove the entry.`);
+          throw new StoreFileChangedError(`${displayPath(entryFilePath(dir, key))} was repaired while the command waited, and now reads: nothing was removed. Run the command again to remove the entry.`);
         }
         if (entryCache.has(key) || !isValidEntryKey(key)) continue;
         if (only !== undefined) {

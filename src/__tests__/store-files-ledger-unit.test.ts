@@ -118,6 +118,31 @@ describe('L17 (review): rm of an invalid file re-checks it under the store lock'
     expect(d.aliases).toEqual({ b: 'bad' });
   });
 
+  it('rm: the same refusal is one line, exit 1, not a stack trace', async () => {
+    seed({ entries: { keep: 'k' }, aliases: {}, confirm: {} });
+    const file = path.join(tmp.storeDir, 'bad.json');
+    fs.writeFileSync(file, '{"value": "trunc');
+    // The file is repaired just as the store takes its lock: after rm looked.
+    const open = fs.openSync.bind(fs);
+    let repaired = false;
+    vi.spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (!repaired && String(p) === `${tmp.storeDir}.lock`) {
+        repaired = true;
+        fs.writeFileSync(file, JSON.stringify({ value: 'repaired' }));
+      }
+      return (open as (p: fs.PathLike, ...r: unknown[]) => number)(p, ...rest);
+    }) as typeof fs.openSync);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')); });
+    await expect(removeEntry('bad', true, true)).resolves.toBeUndefined();
+    vi.restoreAllMocks();
+    expect(repaired).toBe(true);
+    expect(process.exitCode).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/bad\.json was repaired while the command waited, and now reads: nothing was removed\./);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).value).toBe('repaired');
+  });
+
   it('still invalid: the file goes', () => {
     seed({ entries: { keep: 'k' }, aliases: {}, confirm: {} });
     const file = path.join(tmp.storeDir, 'bad.json');

@@ -451,6 +451,18 @@ export function assertSubtreeReadable(target: () => string, key: string, verb: '
 }
 
 /**
+ * #305 L17: the invalid entry file `rm` decided to remove reads again by the
+ * time the store holds its lock (repaired while the prompt waited). The
+ * store writes nothing; the command reports this message as its refusal.
+ */
+export class StoreFileChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoreFileChangedError';
+  }
+}
+
+/**
  * #305 L15: a set of `key`, which names no entry, while the alias maps the
  * lookup read (`maps`) cannot be read. `key` may be an alias in one of them,
  * and the write would land under the alias's name: refused, as `get` of
