@@ -45,6 +45,7 @@ const README_AFTER = 'F 25a864f9dbaffcff';
 const GITIGNORE = hashOf('# Per-clone store state, managed by Reverie — not shared via git.\n_epoch.json\n');
 
 const parse = s => { try { return JSON.parse(s); } catch { return undefined; } };
+const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 const sortKeys = o => Object.fromEntries(Object.entries(o).sort(([x], [y]) => x.localeCompare(y)));
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -206,7 +207,7 @@ function l15(inv, a, b, files) {
   const map = maps[0];
   const fileName = map === 'global' ? 'data/store/_aliases.json' : '.reverie/_aliases.json';
   const text = inv.surface === 'cli' ? JSON.stringify(b.result.stdout) : b.result.text;
-  const m = text.match(new RegExp(`([^\\s"]*${fileName.replace(/[.]/g, '\\.')}) is not a valid store file`));
+  const m = text.match(new RegExp(`([^\\s"]*${escapeRegExp(fileName)}) is not a valid store file`));
   if (!m) return null;
   const p = m[1];
   const fix = newFix(inv.surface, p);
