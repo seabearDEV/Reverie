@@ -201,12 +201,12 @@ const MAX_LOAD_RETRIES = 3;
 const _loadRetrySleep = new Int32Array(new SharedArrayBuffer(4));
 
 /** True if a filename in the store directory represents an entry (not a sidecar). */
-function isEntryFilename(name: string): boolean {
+export function isEntryFilename(name: string): boolean {
   return name.endsWith(ENTRY_FILE_SUFFIX) && !name.startsWith('_');
 }
 
 /** Converts an entry filename (`arch.storage.json`) to its dotted key (`arch.storage`). */
-function keyFromFilename(name: string): string {
+export function keyFromFilename(name: string): string {
   return name.slice(0, -ENTRY_FILE_SUFFIX.length);
 }
 

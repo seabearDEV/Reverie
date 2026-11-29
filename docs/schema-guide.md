@@ -50,6 +50,8 @@ Keys keep the case you give them and compare case-insensitively. `arch.authFlow`
 
 The same refusals apply to `copy`, `rename`, `rvr data import --merge` and the MCP tools.
 
+An alias is looked up before an entry, so a name can't be both. Adding an alias named after an entry is refused, and so is writing a new entry under an alias's name (`rename`, `copy`, `set`, `edit`), in either store: remove the alias first. (An import of entries is not checked for this yet.)
+
 One file per entry is what makes a committed store workable for a team: two branches that add or change *different* entries merge without conflict. Two branches that write the *same* entry conflict in that entry's file. Reverie then refuses to read or overwrite the file until one side is chosen — see [When a store file cannot be read](#when-a-store-file-cannot-be-read-merge-conflicts).
 
 ### Timestamps
@@ -366,6 +368,13 @@ A file that is not a conflict but simply invalid — truncated, emptied — is r
 Any way of repairing the file works, including an editor save or `cp` over it; a running MCP server picks the repair up on its next call.
 
 Which side to keep is a human decision — an agent that picks one to unblock itself discards the other committer's entry. Combining the two sides by editing the JSON is not supported (see `_README.md` in the store). If you are an agent and hit `STORE_UNREADABLE`: do not write a replacement entry under another key and do not resolve the conflict yourself; report it.
+
+### What merges cleanly but still needs a look
+
+Two branches can each make a legal change that git merges without a conflict, into a store no single `rvr` command would write. `rvr lint` fails on both of these, and the bootstrap warns:
+
+- **An alias named after an entry**: one branch adds the alias `deploy`, the other the entry `deploy`. The alias wins, and the entry can't be reached by its name. `rvr alias remove deploy`, or give the alias another name with `rvr alias rename deploy <new name>` (`-G` for a global alias). Not `rvr rename deploy …`: it resolves the name through the alias and moves the alias's target.
+- **Two keys that differ only by case**: `Foo.x` on one branch, `foo.x` on the other. On a disk that folds names (default macOS, Windows), the checkout holds one file for both, with one side's value; the other value is only in git (`git show HEAD:.reverie/Foo.x.json`), and the next `git add -A` records the one over the other. Lint and the bootstrap ask git (`git ls-files`) for these. Keep the spelling the disk lists (`ls .reverie`): `git rm --cached .reverie/<the other spelling>.json`, commit, then set the value you want under the spelling you kept.
 
 ## Validation
 

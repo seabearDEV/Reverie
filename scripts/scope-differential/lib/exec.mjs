@@ -99,7 +99,7 @@ async function runMcp(dist, root, inv, cacheDir) {
  * scaffolding included: type, content (sha1) or link target. An entry
  * file's timestamps are the world's (1) or a write's; a write's become T.
  */
-function storeFiles(root) {
+export function storeFiles(root) {
   const files = {};
   const walk = (abs, rel) => {
     let st;
@@ -146,7 +146,7 @@ function cwdFiles(root, norm) {
 }
 
 /** A map file's content, for the record: what a store's alias or flag list holds after the invocation. */
-function sidecars(root) {
+export function sidecars(root) {
   const out = {};
   for (const [name, rel] of Object.entries(STORE_DIRS)) {
     for (const f of ['_aliases.json', '_confirm.json']) {

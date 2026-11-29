@@ -2,6 +2,7 @@ import { deepMerge } from './deepMerge';
 import { expandFlatKeys, flattenObject } from './objectPath';
 import { assertKeysWritable } from './keyCollision';
 import { assertAliasNamesFree, entryKeysIn } from './aliasNames';
+import { entryNamedBy } from './entryIdentity';
 import type { CodexData } from '../types';
 
 export interface ImportSections {
@@ -114,7 +115,20 @@ export function assertImportedAliasesFree(
   if (added.length === 0) return;
   const incoming = sections.entries ? Object.keys(flattenObject(expandFlatKeys(sections.entries))) : [];
   const kept = merge || !sections.entries ? entryKeysIn({ entries: current.entries(), hidden: current.hidden?.() }) : [];
-  assertAliasNamesFree(added, [...kept, ...incoming, ...(current.otherEntryKeys?.() ?? [])]);
+  const other = current.otherEntryKeys?.() ?? [];
+  // #305 L45 (#291 item 3): a file that brings both halves of a pair — an
+  // alias and the entry it is named after — into a store that does not
+  // hold that entry restores what a store held (1.3.0 allowed the pair; a
+  // merge can make one, #300): an export, reset and import of that store
+  // was refused. The pair goes back as it was, and the import says so. An
+  // alias in front of an entry the store already holds is still refused —
+  // the file bringing the same key again (a merge) is no restore — and so
+  // is one in front of an entry of the other store.
+  const brought = new Set(incoming);
+  const restored = added.filter(name => entryNamedBy(name, brought) !== undefined);
+  const rest = added.filter(name => !restored.includes(name));
+  assertAliasNamesFree(rest, [...kept, ...incoming, ...other]);
+  assertAliasNamesFree(restored, [...kept, ...other]);
 }
 
 /** A copy of `node` without groups that hold no entry at any depth. */

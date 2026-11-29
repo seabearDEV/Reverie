@@ -1,6 +1,10 @@
 import { getEntriesFlat, entryStoreOf, Scope } from '../storage';
 import { color } from '../formatting';
-import { findProjectFile } from '../store';
+import { findProjectFile, hasProjectStore } from '../store';
+import { aliasesOverEntriesIn } from '../alias';
+import type { AliasOverEntry } from '../utils/aliasNames';
+import { projectTrackedPairs, TRACKED_PAIR_FIX } from '../utils/trackedKeys';
+import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
 import { describeUnreadable, displayPath, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
@@ -151,6 +155,37 @@ function caseCheckedKeys(flat: Record<string, string>, global: boolean | undefin
   }
 }
 
+/**
+ * #305 L46: the entries lint checks. The default view in a project lays the
+ * project's namespaces over the global ones whole (loadEntriesMerged), so a
+ * global entry in a namespace the project also has was never linted. Here
+ * the project's keys stand in front of the global ones key by key, as a read
+ * by key falls through.
+ */
+function lintedEntries(scope: Scope | undefined): Record<string, string> {
+  if (scope === 'global' || !hasProjectStore()) return getEntriesFlat(scope);
+  return { ...getEntriesFlat('global'), ...getEntriesFlat('project') };
+}
+
+/**
+ * #305 L42: how to fix an alias in front of an entry: the alias goes, or
+ * takes another name. Not a rename of the entry: `rename` resolves its
+ * first argument through the alias, so it would move the alias's target.
+ */
+function aliasOverEntryFix(p: AliasOverEntry): string {
+  const bin = getBinaryName();
+  const g = p.aliasStore === 'global' ? ' -G' : '';
+  return `\`${bin} alias remove ${p.alias}${g}\`, or \`${bin} alias rename ${p.alias} <new name>${g}\`.`;
+}
+
+function aliasOverEntryHeadline(n: number): string {
+  return `${n} alias${n === 1 ? ' stands' : 'es stand'} in front of an entry, which cannot be reached by its name`;
+}
+
+function describeAliasOverEntry(p: AliasOverEntry): string {
+  return `the ${p.aliasStore} alias '${p.alias}' (-> ${p.target}) over the ${p.entryStore} entry '${p.entry}'`;
+}
+
 /** An entry with entries stored under it (#267), as lint reports it. */
 interface EntryNamespacePair {
   entry: string;
@@ -228,7 +263,7 @@ function findUnresolvedReferences(flat: Record<string, string>, storeOf: (key: s
 
 export function lintEntries(options: { json?: boolean; global?: boolean; seedQuality?: boolean } = {}): void {
   const scope: Scope | undefined = options.global ? 'global' : undefined;
-  const flat = getEntriesFlat(scope);
+  const flat = lintedEntries(scope);
   // #280: each entry's references resolve in its own store.
   const storeOf = entryStoreOf(scope);
 
@@ -282,6 +317,19 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // store, like the case pairs: it fails the command.
   const entryPairs = findEntryNamespacePairs(options.global);
 
+  // #305 L44 (#301): keys git tracks as two files that this disk keeps as
+  // one — a merge of two spellings, where the case check above sees one key.
+  // The project store's, when lint looks at it. Reported as a case pair.
+  const trackedPairs = options.global || !findProjectFile() ? [] : projectTrackedPairs();
+  const allCasePairs = [...caseCollisions, ...trackedPairs];
+  const caseFix = trackedPairs.length > 0 ? `${CASE_COLLISION_FIX} ${TRACKED_PAIR_FIX}` : CASE_COLLISION_FIX;
+
+  // #305 L42 (#300): an alias named after an entry, in either store — a
+  // merge, a hand edit or 1.3.0 put it there; #279 refuses to write one. The
+  // alias is looked up first, so the entry cannot be reached by its name.
+  // Fails the command, as the other pairs a write refuses do.
+  const overEntries = aliasesOverEntriesIn(scope);
+
   if (isJsonMode()) {
     const payload: Record<string, unknown> = {
       issues: namespaceIssues,
@@ -298,7 +346,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
         fix: resolutionHint(f),
       }));
     }
-    if (caseCollisions.length > 0) payload.caseCollisions = caseCollisions.map(keys => ({ keys }));
+    if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
+    if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -308,10 +357,12 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     setResult(payload);
     if (unreadable.length > 0) {
       failJson('STORE_UNREADABLE', `${unreadable.length} store file${unreadable.length === 1 ? '' : 's'} cannot be read: ${unreadable.map(describeUnreadable).join('; ')}.`);
-    } else if (caseCollisions.length > 0) {
-      failJson('INVALID_INPUT', `${caseCollisionHeadline(caseCollisions.length)}: ${caseCollisions.map(describePair).join('; ')}. ${CASE_COLLISION_FIX}`);
+    } else if (allCasePairs.length > 0) {
+      failJson('INVALID_INPUT', `${caseCollisionHeadline(allCasePairs.length)}: ${allCasePairs.map(describePair).join('; ')}. ${caseFix}`);
     } else if (entryPairs.length > 0) {
       failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
+    } else if (overEntries.length > 0) {
+      failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     }
     return;
   }
@@ -329,10 +380,10 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     process.exitCode = 1;
   }
 
-  if (caseCollisions.length > 0) {
-    console.log(color.red(color.bold(`\n${caseCollisionHeadline(caseCollisions.length)}:\n`)));
-    for (const pair of caseCollisions) console.log(`  ${color.red(describePair(pair))}`);
-    console.log(`    ${color.gray(CASE_COLLISION_FIX)}`);
+  if (allCasePairs.length > 0) {
+    console.log(color.red(color.bold(`\n${caseCollisionHeadline(allCasePairs.length)}:\n`)));
+    for (const pair of allCasePairs) console.log(`  ${color.red(describePair(pair))}`);
+    console.log(`    ${color.gray(caseFix)}`);
     console.log('');
     // The code the JSON branch reports (#203) — which, with both findings,
     // is the unreadable files': leave that one recorded.
@@ -345,7 +396,18 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     for (const pair of entryPairs) console.log(`  ${color.red(describeEntryNamespacePair(pair))}`);
     console.log(`    ${color.gray(entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined))}`);
     console.log('');
-    if (unreadable.length === 0 && caseCollisions.length === 0) recordErrorCode('INVALID_INPUT');
+    if (unreadable.length === 0 && allCasePairs.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (overEntries.length > 0) {
+    console.log(color.red(color.bold(`\n${aliasOverEntryHeadline(overEntries.length)}:\n`)));
+    for (const p of overEntries) {
+      console.log(`  ${color.red(describeAliasOverEntry(p))}`);
+      console.log(`    ${color.gray(`An alias is looked up before an entry, so '${p.alias}' means '${p.target}'. Fix: ${aliasOverEntryFix(p)}`)}`);
+    }
+    console.log('');
+    if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 

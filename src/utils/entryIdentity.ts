@@ -137,6 +137,15 @@ export function entryNamedBy(name: string, entryKeys: ReadonlySet<string>): stri
   if (entryKeys.has(name)) return name;
   const lower = name.toLowerCase();
   for (const key of entryKeys) if (key.toLowerCase() === lower) return key;
+  return entryOpenedBy(name, entryKeys);
+}
+
+/**
+ * entryNamedBy's last question alone: the one of `entryKeys` whose entry
+ * file `name` opens in either store, a spelling the volume folds onto it
+ * (#305 L42: for a caller that has asked the name and its case itself).
+ */
+export function entryOpenedBy(name: string, entryKeys: ReadonlySet<string>): string | undefined {
   for (const dir of storeDirs()) {
     const stored = storedSpellingOf(dir, name, entryKeys);
     if (stored !== undefined) return stored;

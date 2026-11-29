@@ -32,10 +32,10 @@ export function printError(message: string, code: ErrorCode = 'RUNTIME', alias?:
   process.exitCode = 1;
 }
 
-export function printWarning(message: string): void {
+export function printWarning(message: string, code?: string): void {
   // In JSON mode warnings accumulate into the envelope's `warnings[]`.
   if (isJsonMode()) {
-    addWarning(message);
+    addWarning(message, code);
     return;
   }
   console.log(color.yellow('⚠ ') + message);

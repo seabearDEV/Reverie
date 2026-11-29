@@ -145,6 +145,11 @@ vi.mock('../storage', () => {
 
 // Mock alias
 vi.mock('../alias', () => ({
+  // #305 L42/L43/L45: with the alias module mocked, no alias stands in front of an entry.
+  assertNoAliasHidesNow: (): void => undefined,
+  aliasOverEntryFor: (): undefined => undefined,
+  aliasesOverEntriesIn: (): never[] => [],
+  restoredAliasesOverEntries: (): never[] => [],
   loadAliases: vi.fn(() => ({ ...mockAliases })),
   saveAliases: vi.fn((a: any) => {
     Object.keys(mockAliases).forEach(k => delete mockAliases[k]);
@@ -326,6 +331,8 @@ vi.mock('../store', () => {
 
 // Which file a key opens is the filesystem's answer, and fs is mocked here.
 vi.mock('../utils/entryIdentity', () => ({
+  // #305 L42: the alias-over-entry scan's last question; this mock's filesystem folds nothing.
+  entryOpenedBy: vi.fn(() => undefined),
   entriesOpenedBy: vi.fn(() => new Map()),
   keysOpeningSameEntry: vi.fn(() => []),
   opensEntryFile: vi.fn(() => false),

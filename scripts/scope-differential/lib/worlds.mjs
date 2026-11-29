@@ -204,8 +204,8 @@ function mcpPerWorld(layout) {
 }
 
 /**
- * [source, alias name] for a rename onto an alias's name (#305 L4): the
- * alias still means its target, and the rename says the entry is hidden.
+ * [source, alias name] for a rename onto an alias's name (#305 L4). Since
+ * #305 L43 it is refused where that alias would hide the new entry.
  */
 function renamesOntoAliases(layout) {
   return aliasNames(layout).flatMap(a => ['k.p', 'k.g'].filter(src => src !== a).map(src => [src, a]));
