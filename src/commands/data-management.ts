@@ -1,14 +1,14 @@
 import { loadData, getValue, setValue, handleError, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from '../storage';
 import { color } from '../formatting';
 import fs from 'fs';
-import { loadAliases } from '../alias';
+import { loadAliases, restoredAliasesOverEntries } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
 import { computeImportSections, assertImportedAliasesFree } from '../utils/importSections';
-import { otherStoreEntryKeys } from '../utils/aliasNames';
+import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
@@ -413,6 +413,12 @@ export async function importData(type: string, file: string, options: ImportOpti
     }
     if (aliasesSection) printSuccess(`Aliases ${options.merge ? 'merged' : 'imported'} successfully`);
     if (confirmSection) printSuccess(`Confirm keys ${options.merge ? 'merged' : 'imported'} successfully`);
+    // #305 L45: a pair the file brought back is said, as lint reports it.
+    if (aliasesSection) {
+      for (const p of restoredAliasesOverEntries(Object.keys(aliasesSection), getEffectiveScope(scope))) {
+        printWarning(aliasOverEntryMessage(p), ALIAS_OVER_ENTRY);
+      }
+    }
   } catch (error) {
     handleError('Error importing data:', error);
   }

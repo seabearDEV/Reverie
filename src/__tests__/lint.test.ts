@@ -21,6 +21,16 @@ vi.mock('../store', () => ({
   clearProjectFileCache: vi.fn(),
 }));
 
+// #305 L42/L44: no alias in front of an entry, and no git, in this suite.
+vi.mock('../alias', () => ({
+  aliasesOverEntriesIn: vi.fn(() => []),
+}));
+
+vi.mock('../utils/trackedKeys', () => ({
+  projectTrackedPairs: vi.fn(() => []),
+  TRACKED_PAIR_FIX: 'Git tracks both files.',
+}));
+
 vi.mock('../formatting', () => ({
   color: {
     green: (s: string) => `[green]${s}[/green]`,

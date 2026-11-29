@@ -11,6 +11,11 @@ vi.mock('../storage', () => ({
   entryStoreOf: vi.fn(() => { throw new Error('entryStoreOf is not mocked in this suite'); }),
 }));
 vi.mock('../alias', () => ({
+  // #305 L42/L43/L45: with the alias module mocked, no alias stands in front of an entry.
+  assertNoAliasHidesNow: (): void => undefined,
+  aliasOverEntryFor: (): undefined => undefined,
+  aliasesOverEntriesIn: (): never[] => [],
+  restoredAliasesOverEntries: (): never[] => [],
   loadAliases: vi.fn(() => ({})),
 }));
 vi.mock('../store', () => ({

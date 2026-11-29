@@ -13,7 +13,7 @@ import { displayTree } from '../formatting';
 import { color } from '../formatting';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
-import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes } from '../alias';
+import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
@@ -28,7 +28,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult, failJson, addWarning, recordErrorCode, type ErrorCode } from '../utils/output';
 import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
-import { assertAliasNameFreeNow } from '../utils/aliasNames';
+import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 
 function toScope(global?: boolean  ): Scope | undefined {
   return global ? 'global' : undefined;
@@ -50,6 +50,20 @@ function warnUnresolved(found: [string, UnresolvedOnRead][]): void {
   for (const [key, unresolved] of found.slice(0, UNRESOLVED_WARNINGS_CAP)) emit(unresolvedWarning(key, unresolved));
   const rest = found.length - UNRESOLVED_WARNINGS_CAP;
   if (rest > 0) emit(`${unresolvedOverflowNote(rest)}; \`${getBinaryName()} lint\` lists them.`);
+}
+
+/**
+ * #305 L42 (#300): a name read through an alias that stands in front of an
+ * entry — a merge or a hand edit left the pair, and the entry cannot be
+ * reached by its name. warnings[] in JSON mode; stderr otherwise, so stdout
+ * stays the value (or, for `run --source`, the command).
+ */
+function warnAliasOverEntry(written: string, scope: Scope | undefined): void {
+  const pair = aliasOverEntryFor(written, scope);
+  if (!pair) return;
+  const message = aliasOverEntryMessage(pair);
+  if (isJsonMode()) addWarning(message, ALIAS_OVER_ENTRY);
+  else console.error(`warning: ${message}`);
 }
 
 /**
@@ -187,6 +201,8 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
           process.exitCode = 1;
           return;
         }
+        // A name typed here, not a chain's member read from its entry.
+        if (named.kind === 'typed') warnAliasOverEntry(segment, scope);
 
         if (typeof value !== 'string') {
           printError(`Entry '${segment}' is not a string command (got ${typeof value}).`, 'INVALID_INPUT');
@@ -1038,6 +1054,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       failJson('NOT_FOUND', `Entry '${key}' not found`);
       return;
     }
+    warnAliasOverEntry(options.typedName ?? key, lookupScope);
     if (typeof val === 'object' && val !== null) {
       try {
         setResult(jsonFlatEntries(flattenObject({ [key]: val }), options.source, found.store, strict));
@@ -1105,6 +1122,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     process.exitCode = 1;
     return;
   }
+  warnAliasOverEntry(options.typedName ?? key, lookupScope);
 
   if (typeof value === 'object' && value !== null) {
     if (options.copy) {
@@ -1431,6 +1449,8 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${JSON.stringify(destKey)}`);
       const leaves = Object.entries(flattenObject({ [sourceKey]: value }))
         .map(([flatKey, flatVal]): [string, string] => [destKey + flatKey.slice(sourceKey.length), String(flatVal)]);
+      // #305 L43: no leaf lands under an alias's name, in either store.
+      assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), effectiveScope);
       // #254: under the store lock, against the store as it stands there.
       updateEntries((entries, meta) => {
         // #216 / #224: every destination leaf is checked against the store
@@ -1514,6 +1534,6 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
 
   printSuccess(`Entry '${oldKey}' renamed to '${newKey}'.`);
   // #260: a global alias of what moved was left alone, or an alias hides the new key; say so.
-  for (const note of renameNotes(renamed, newKey, '-G')) printWarning(note);
+  for (const note of renameNotes(renamed)) printWarning(note);
   return { from: oldKey, to: newKey, kind: 'entry', ...(newAlias ? { alias: newAlias } : {}) };
 }

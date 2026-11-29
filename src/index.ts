@@ -263,7 +263,7 @@ reverie
     const resolvedKey = key ? resolveTyped(key, scope) : undefined;
     await withCliInstrumentation(
       { tool: 'reverie_get', key: resolvedKey, rawKey: key, scope, params: { key: key ?? '' } },
-      () => withPager(() => commands.getEntry(resolvedKey ?? key, options))
+      () => withPager(() => commands.getEntry(resolvedKey ?? key, { ...options, typedName: key }))
     );
   });
 

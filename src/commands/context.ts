@@ -1,6 +1,8 @@
 import { getEntriesFlat, Scope } from '../storage';
-import { loadAliases } from '../alias';
-import { loadMeta, loadMetaMerged, getStalenessTag } from '../store';
+import { loadAliases, aliasesOverEntriesIn } from '../alias';
+import { loadMeta, loadMetaMerged, getStalenessTag, hasProjectStore } from '../store';
+import { ALIAS_OVER_ENTRY, aliasOverEntryMessage } from '../utils/aliasNames';
+import { projectTrackedPairs, TRACKED_PAIR_FIX } from '../utils/trackedKeys';
 import { UnreadableFile, bootstrapListed, bootstrapUnreadableLines, displayPath, listUnreadableFiles, markUnreadableShown } from '../utils/unreadable';
 import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
@@ -520,6 +522,42 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
   return lines.join('\n');
 }
 
+// ── What a merge left in the store (#305 L42, L44) ───────────────────
+
+/** How many alias-over-entry pairs the bootstrap names before it counts the rest. */
+const STORE_PROBLEMS_CAP = 5;
+
+/**
+ * What a git merge (or a hand edit) left that the bootstrap names before
+ * anything else, as `rvr lint` reports it: an alias in front of an entry
+ * (#300), in the view `scope` reads; and keys git tracks as two files that
+ * this disk keeps as one (#301), when the view reads the project store.
+ * Never fails the bootstrap: a check that cannot run says nothing.
+ */
+export function storeProblemWarnings(scope: Scope | undefined): { code: string; message: string }[] {
+  const out: { code: string; message: string }[] = [];
+  const lint = `\`${getBinaryName()} lint\``;
+  try {
+    const pairs = aliasesOverEntriesIn(scope);
+    for (const p of pairs.slice(0, STORE_PROBLEMS_CAP)) out.push({ code: ALIAS_OVER_ENTRY, message: aliasOverEntryMessage(p) });
+    const rest = pairs.length - STORE_PROBLEMS_CAP;
+    if (rest > 0) out.push({ code: ALIAS_OVER_ENTRY, message: `… and ${rest} more alias${rest === 1 ? '' : 'es'} in front of an entry; ${lint} lists them.` });
+  } catch { /* the bootstrap goes on without it */ }
+  try {
+    if (scope !== 'global' && hasProjectStore()) {
+      const tracked = projectTrackedPairs();
+      if (tracked.length > 0) {
+        const named = tracked.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
+        out.push({
+          code: 'CASE_COLLISION',
+          message: `${tracked.length} pair${tracked.length === 1 ? '' : 's'} of keys cannot both be stored: ${named}. ${TRACKED_PAIR_FIX}`,
+        });
+      }
+    }
+  } catch { /* likewise */ }
+  return out;
+}
+
 // ── CLI context command ──────────────────────────────────────────────
 
 export interface ContextOptions {
@@ -579,12 +617,14 @@ export function showContext(options: ContextOptions = {}): void {
   recordSignals(contextSignals(payload));
 
   const notices = contextNotices(payload, hints);
+  const problems = storeProblemWarnings(scope);
 
   // JSON output — payload goes inside the WS1 envelope's `result`. The
   // notices are surfaced both in the result (degraded/shedNamespaces/
   // demotedNamespaces, for MCP parity) and in the envelope's warnings[] so
   // agents that only inspect warnings still see them.
   if (isJsonMode()) {
+    for (const p of problems) addWarning(p.message, p.code);
     if (payload.pinnedWarning) addWarning(payload.pinnedWarning, 'CONFIG');
     for (const n of notices) addWarning(n);
     setResult(contextJsonResult(payload));
@@ -606,6 +646,12 @@ export function showContext(options: ContextOptions = {}): void {
     // Only what the block named. Past its cap it says "… and N more"; the
     // wrapper names those on stderr.
     markUnreadableShown(bootstrapListed(payload.unreadable));
+  }
+
+  // #305 L42/L44: what a merge left, right after the unreadable files.
+  if (problems.length > 0) {
+    for (const p of problems) console.log(options.plain ? `warning: ${p.message}` : color.yellow(`warning: ${p.message}`));
+    console.log('');
   }
 
   // Handoff banner first (#212): when the harness persists a large result

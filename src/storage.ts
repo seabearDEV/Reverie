@@ -12,6 +12,7 @@ import { StoreUnreadableError, markUnreadableShown, noteWriteRefused, readForWri
 import { isJsonMode, failJson, recordErrorCode } from './utils/output';
 import { assertAliasNamesFree, entryKeysIn, otherStoreEntryKeys } from './utils/aliasNames';
 import { aliasesPointingAt } from './utils/nameResolver';
+import { assertNoAliasHidesNow } from './alias';
 
 export type { Scope } from './store';
 
@@ -239,6 +240,8 @@ export function setValue(key: string, value: string, scope?: Scope  ): void {
   // succeeds, auto collapses to 'project' here so downstream load/save get
   // an explicit scope instead of routing through 'auto' fallthrough.
   const effectiveScope = resolveScopeForWrite(scope);
+  // #305 L43: not a new entry under the name of an alias, in either store.
+  assertNoAliasHidesNow([key], effectiveScope);
   // Fast path: write a single entry file directly. Returns false if a parent
   // or child collision means we'd have to restructure multiple files — in
   // that case fall through to the full load + diff path which already
@@ -306,6 +309,8 @@ export function setValueWithMeta(
     throw new Error(`Invalid alias name: ${JSON.stringify(meta.alias)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
+  // #305 L43: the value is not a new entry under an alias's name.
+  if (value !== undefined) assertNoAliasHidesNow([key], effectiveScope);
   const otherKeys = meta.alias !== undefined ? otherStoreEntryKeys(effectiveScope) : [];
   let flagRemoved = false;
   updateStore(current => {

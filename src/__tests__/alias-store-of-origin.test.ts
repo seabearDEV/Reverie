@@ -126,20 +126,18 @@ describe('#260: an alias command changes only the aliases of the store it writes
       expect(rvr('get', 'gp', '-p').stdout.trim()).toBe('global pk');
     }, SLOW_TEST_MS);
 
-    it('CLI: a rename onto an alias\'s name says the new key is hidden behind that alias (not refused)', () => {
+    // #305 L43 (owner decision 2026-11-28): it said so; now it is refused.
+    it('CLI: a rename onto an alias\'s name is refused: the new key would be hidden behind that alias', () => {
       write(globalAliasFile(), { a: 'gk' });
       const env1 = json('rename', 'pk', 'a');
-      expect(env1.ok).toBe(true);
-      expect(env1.warnings?.map(w => w.message)).toEqual([
-        "'a' is also the name of the global alias 'a' (-> gk), and an alias is looked up before an entry, so 'a' still means 'gk'. To reach the renamed entry by its name, rename or remove that alias (pass -G), or give the entry an alias of its own.",
-      ]);
-      expect(rvr('get', 'a', '-p').stdout.trim()).toBe('global value');
-      // A project alias of the name hides it the same way, and needs no -G.
+      expect(env1.ok).toBe(false);
+      expect(env1.error?.code).toBe('INVALID_INPUT');
+      expect(env1.error?.message).toBe("Refusing to write 'a': it is the name of the global alias 'a' (-> gk), and an alias is looked up before an entry, so the entry would be hidden behind it. Remove that alias first, or pick another key.");
+      expect(fs.existsSync(path.join(project, '.reverie', 'pk.json'))).toBe(true);
+      // A project alias of the name, the same.
       write(projectAliasFile(), { b: 'gk' });
       expect(rvr('set', 'pz', 'project z').status).toBe(0);
-      expect(json('rename', 'pz', 'b').warnings?.map(w => w.message)).toEqual([
-        "'b' is also the name of the project alias 'b' (-> gk), and an alias is looked up before an entry, so 'b' still means 'gk'. To reach the renamed entry by its name, rename or remove that alias, or give the entry an alias of its own.",
-      ]);
+      expect(json('rename', 'pz', 'b').error?.message).toContain("the name of the project alias 'b' (-> gk)");
     }, SLOW_TEST_MS);
 
     it('CLI: a global entry renamed in the default scope is copied, and its global aliases are left alone', () => {
@@ -254,10 +252,11 @@ describe('#260: an alias command changes only the aliases of the store it writes
       expect(globalAliases()).toEqual({ pa: 'pk' });
     }, SLOW_TEST_MS);
 
-    it('rule 1: a rename onto an alias\'s name says the new key is hidden behind it', async () => {
+    it('rule 1: a rename onto an alias\'s name is refused (#305 L43)', async () => {
       write(globalAliasFile(), { a: 'gk' });
       const res = await mcp.call('reverie_rename', { oldKey: 'pk', newKey: 'a' });
-      expect(res.content[0].text).toBe("Renamed: pk -> a\nnote: 'a' is also the name of the global alias 'a' (-> gk), and an alias is looked up before an entry, so 'a' still means 'gk'. To reach the renamed entry by its name, rename or remove that alias (pass scope: \"global\"), or give the entry an alias of its own.");
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("Refusing to write 'a': it is the name of the global alias 'a' (-> gk)");
     }, SLOW_TEST_MS);
 
     it('rule 2: reverie_remove with is_alias leaves the copies a project list already holds', async () => {

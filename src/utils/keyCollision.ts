@@ -22,14 +22,16 @@
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
 
-export type KeyCollisionKind = 'case' | 'fold' | 'parent' | 'child' | 'alias';
+export type KeyCollisionKind = 'case' | 'fold' | 'parent' | 'child' | 'alias' | 'aliasName';
 
 export interface KeyCollision {
   kind: KeyCollisionKind;
   /** The key the caller tried to write (for 'alias', the alias name). */
   key: string;
-  /** The existing key(s) in the way, as they are spelled in the store. */
+  /** The existing key(s) in the way, as they are spelled in the store (for 'aliasName', the alias's target). */
   existing: string[];
+  /** For 'aliasName': the store whose alias map holds the alias. */
+  store?: 'project' | 'global' | undefined;
 }
 
 /** How many existing keys a refusal names before it summarizes the rest. */
@@ -46,6 +48,13 @@ function describeCollision(c: KeyCollision): string {
       : `it names the entry '${entry}' (they differ only by case, or are one file on this filesystem)`;
     return `Refusing to add the alias ${key}: ${names}, and an alias is looked up before an entry, so it would stand in `
       + `for that entry wherever the name is used. Pick another name for the alias.`;
+  }
+  if (c.kind === 'aliasName') {
+    // #305 L43 (#300): the mirror of 'alias' — an entry written under the
+    // name of an alias that stands in front of it.
+    return `Refusing to write ${key}: it is the name of the ${c.store ?? 'project'} alias ${key} (-> ${c.existing[0]}), `
+      + `and an alias is looked up before an entry, so the entry would be hidden behind it. `
+      + `Remove that alias first, or pick another key.`;
   }
   if (c.kind === 'case') {
     const other = `'${c.existing[0]}'`;

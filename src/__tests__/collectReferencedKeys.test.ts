@@ -24,6 +24,11 @@ vi.mock('../storage', () => {
 vi.mock('../alias', () => {
   const resolveKey = vi.fn((key: string) => key);
   return {
+    // #305 L42/L43/L45: with the alias module mocked, no alias stands in front of an entry.
+    assertNoAliasHidesNow: (): void => undefined,
+    aliasOverEntryFor: (): undefined => undefined,
+    aliasesOverEntriesIn: (): never[] => [],
+    restoredAliasesOverEntries: (): never[] => [],
     resolveKey,
     loadAliases: vi.fn(() => ({})),
     // The resolver's wrappers, over the resolveKey mock (helpers/resolverMocks).

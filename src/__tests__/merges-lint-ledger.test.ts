@@ -308,10 +308,12 @@ describe('L43 (#300 comment): a write that would put an entry under an alias nam
   });
 
   it('set with -a: the value is refused with the alias, nothing written', () => {
-    ok(['alias', 'set', '-G', 'ga', 'j']);
-    const r = json(['set', '-G', 'ga', 'echo v', '-a', 'other']);
+    ok(['alias', 'set', 'pa', 'j']);
+    const r = json(['set', '-G', 'pa', 'echo v', '-a', 'other']);
     expect(r.error?.code).toBe('INVALID_INPUT');
-    expect(fs.existsSync(globalFile('ga.json'))).toBe(false);
+    expect(fs.existsSync(globalFile('pa.json'))).toBe(false);
+    const aliasesFile = globalFile('_aliases.json');
+    if (fs.existsSync(aliasesFile)) expect(readJson(aliasesFile)).not.toHaveProperty('other');
   });
 
   it('MCP: reverie_set (scope "project"), reverie_copy and reverie_rename', async () => {

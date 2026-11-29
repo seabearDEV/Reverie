@@ -76,16 +76,21 @@ describe('#284: -G resolves a name through the global aliases only', () => {
   });
   afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-  it('set -G writes the name typed, not the global entry the project alias names', () => {
-    expect(rvr('set', '-G', 'notes', 'my note').status).toBe(0);
+  // #305 L43 (owner decision 2026-11-28): a global entry under the name
+  // would be hidden behind the project's alias here, so the write is
+  // refused. It still never reaches the global entry the alias names.
+  it('set -G of the name is refused (#305 L43), and the global entry the project alias names is untouched', () => {
+    const r = json('set', '-G', 'notes', 'my note');
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(r.error?.message).toContain("project alias 'notes'");
     expect(globalDeploy()).toBe('real deploy');
-    expect(valueIn(globalFile('notes'))).toBe('my note');
+    expect(fs.existsSync(globalFile('notes'))).toBe(false);
   }, SLOW_TEST_MS);
 
-  it('a batch set -G writes the name typed', () => {
-    expect(rvr('set', '-G', 'notes=batch note').status).toBe(0);
+  it('a batch set -G of the name likewise', () => {
+    expect(rvr('set', '-G', 'notes=batch note').status).not.toBe(0);
     expect(globalDeploy()).toBe('real deploy');
-    expect(valueIn(globalFile('notes'))).toBe('batch note');
+    expect(fs.existsSync(globalFile('notes'))).toBe(false);
   }, SLOW_TEST_MS);
 
   // One test per command: each is a call site of its own.
@@ -160,10 +165,10 @@ describe('#284: -G resolves a name through the global aliases only', () => {
     afterEach(() => { mcp.close(); });
 
     it('scope "global" (and "project") never act on the global entry a project alias names', async () => {
+      // #305 L43: refused, as on the CLI — and never written to commands.deploy.
       const set = await mcp.call('reverie_set', { key: 'notes', value: 'my note', scope: 'global' });
-      expect(set.isError).toBeUndefined();
-      expect(valueIn(globalFile('notes'))).toBe('my note');
-      fs.rmSync(globalFile('notes'));
+      expect(set.isError).toBe(true);
+      expect(fs.existsSync(globalFile('notes'))).toBe(false);
       for (const [tool, args] of [
         ['reverie_get', { key: 'notes', scope: 'global' }],
         ['reverie_remove', { key: 'notes', scope: 'global' }],

@@ -1,10 +1,10 @@
 import { debug } from './utils/debug';
 import { Scope, loadAliasMap, saveAliasMap, updateAliasMap, updateStore, loadAliasMapMerged, hasProjectStore, loadEntries } from './store';
-import { assertAliasNamesFree, entryKeysIn, otherStoreEntryKeys } from './utils/aliasNames';
+import { assertAliasNamesFree, assertNoAliasHides, aliasesOverEntries, entryKeysIn, otherStoreEntryKeys, type AliasOverEntry, type StoreAliases } from './utils/aliasNames';
 import { isValidEntryKey } from './utils/directoryStore';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
 import { assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
-import { storedKindAt } from './utils/objectPath';
+import { flattenObject, storedKindAt } from './utils/objectPath';
 import { type AliasMap, type NameContext, type NameView, type Resolution, type StoreName, aliasListedIn, aliasTarget, aliasStoresSeen, aliasesPointingAt, aliasesSeen, defaultScopeInProject, readsProjectAliases, referenceContext, resolveName, typedContext, withAlias } from './utils/nameResolver';
 
 /**
@@ -375,4 +375,69 @@ export function buildKeyToAliasMap(aliases?: Record<string, string>): Record<str
     keyToAliasMap[target] = alias;
   }
   return keyToAliasMap;
+}
+
+// ── #305 L42/L43 (#300): an alias in front of an entry ─────────────────
+
+/** The alias maps a name typed with `scope` reads, in lookup order (aliasStoresSeen). */
+function aliasMapsSeen(scope?: Scope): StoreAliases[] {
+  const view = nameView();
+  return aliasStoresSeen(view, typedContext(scope)).map(store => ({
+    store,
+    aliases: store === 'project' ? view.projectAliases : view.globalAliases,
+  }));
+}
+
+/** The stores whose entries a name typed with `scope` reads. */
+function entryStoresSeen(scope?: Scope): StoreName[] {
+  if (scope === 'global') return ['global'];
+  if (scope === 'project') return ['project'];
+  return hasProjectStore() ? ['project', 'global'] : ['global'];
+}
+
+function entryKeysOf(store: StoreName): ReadonlySet<string> {
+  return new Set(Object.keys(flattenObject(loadEntries(store))));
+}
+
+/**
+ * #305 L42: the aliases that stand in front of an entry, in the view `scope`
+ * reads: the default view in a project pairs either store's aliases with
+ * either store's entries, as a name typed there is looked up; -G the global
+ * store alone. A map that cannot be read holds nothing here.
+ */
+export function aliasesOverEntriesIn(scope?: Scope): AliasOverEntry[] {
+  return aliasesOverEntries(aliasMapsSeen(scope), entryStoresSeen(scope).map(store => ({ store, keys: entryKeysOf(store) })));
+}
+
+/** The pair `written`, typed with `scope`, reads through — the alias it resolved by stands in front of an entry — or undefined. */
+export function aliasOverEntryFor(written: string, scope?: Scope): AliasOverEntry | undefined {
+  const r = resolveTypedName(written, scope);
+  if (r.key === r.name) return undefined;
+  return aliasesOverEntriesIn(scope).find(p => p.alias === r.name && p.target === r.key);
+}
+
+/**
+ * #305 L43: refuse a write of `keys` to the store `written` that would put
+ * an entry under the name of an alias in either store (assertNoAliasHides).
+ * A key the store already holds is a write to that entry, not a new one.
+ * Read without the store lock, before the write — as the other store is
+ * read for #279.
+ */
+export function assertNoAliasHidesNow(keys: readonly string[], written: StoreName): void {
+  const stored = entryKeysOf(written);
+  const adding = keys.filter(k => !stored.has(k));
+  if (adding.length === 0) return;
+  const maps: StoreAliases[] = [];
+  if (hasProjectStore()) maps.push({ store: 'project', aliases: loadAliasMap('project') });
+  maps.push({ store: 'global', aliases: loadAliasMap('global') });
+  assertNoAliasHides(adding, maps);
+}
+
+/**
+ * #305 L45: of the aliases an import just wrote to `written`, those that
+ * stand in front of an entry of that store — a pair the file brought back.
+ */
+export function restoredAliasesOverEntries(imported: readonly string[], written: StoreName): AliasOverEntry[] {
+  const names = new Set(imported);
+  return aliasesOverEntriesIn(written).filter(p => names.has(p.alias));
 }

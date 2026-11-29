@@ -34,6 +34,9 @@ import {
   unreadableAliasMapsFor,
   unreadableGlobalAliasesFor,
   unreadableGlobalAliasesReason,
+  assertNoAliasHidesNow,
+  aliasOverEntryFor,
+  restoredAliasesOverEntries,
 } from "./alias";
 import { chainMemberContext, typedContext } from "./utils/nameResolver";
 import {
@@ -48,7 +51,7 @@ import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree } from "./utils/importSections";
-import { assertAliasNameFreeNow, otherStoreEntryKeys } from "./utils/aliasNames";
+import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
 import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
@@ -747,6 +750,9 @@ server.tool(
         if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
         return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
       }
+      // #305 L42 (#300): read through an alias that stands in front of an entry.
+      const overEntry = aliasOverEntryFor(key, lookupScope);
+      const overNote = overEntry ? `\nwarning: ${aliasOverEntryMessage(overEntry)}` : '';
 
       // Leaf value
       if (typeof value !== "object" || value === null) {
@@ -780,13 +786,13 @@ server.tool(
         }
         const getMeta = lookupScope === 'auto' ? loadMetaMerged() : loadMeta(lookupScope);
         const staleTag = getStalenessTag(resolvedKey, getMeta);
-        return textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}`);
+        return textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}`);
       }
 
       // Object subtree
       const showSubtreeValues = values ?? false;
       if (format === "tree") {
-        return textResponse(formatTree(value, keyToAliasMap, '', resolvedKey, false, false, undefined, false, !showSubtreeValues, depth, 1, found.store));
+        return textResponse(formatTree(value, keyToAliasMap, '', resolvedKey, false, false, undefined, false, !showSubtreeValues, depth, 1, found.store) + overNote);
       }
       const flat = flattenObject(value, resolvedKey, depth);
       if (showSubtreeValues) {
@@ -799,9 +805,9 @@ server.tool(
         // #202: name what came back as written; past ten, count the rest.
         for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
         if (unresolved.length > 10) lines.push(`warning: ${unresolvedOverflowNote(unresolved.length - 10)}.`);
-        return textResponse(lines.join("\n"));
+        return textResponse(lines.join("\n") + overNote);
       }
-      return textResponse(Object.keys(flat).join("\n"));
+      return textResponse(Object.keys(flat).join("\n") + overNote);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error retrieving entry: ${String(err)}`);
@@ -919,6 +925,8 @@ server.tool(
         if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${JSON.stringify(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
+        // #305 L43: no leaf lands under an alias's name, in either store.
+        assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), writeScope);
         // #254: under the store lock, against the store as it stands there.
         updateEntries((entries, meta) => {
           // #216 / #224: every destination leaf is checked against the
@@ -993,7 +1001,7 @@ server.tool(
       const renamed = renameKey(resolvedOld, newKey, scope, alias);
 
       // #260: a global alias of what moved was left alone, or an alias hides the new key; say so.
-      const notes = renameNotes(renamed, newKey, 'scope: "global"').map(n => `\nnote: ${n}`).join('');
+      const notes = renameNotes(renamed).map(n => `\nnote: ${n}`).join('');
       return textResponse(`Renamed: ${resolvedOld} -> ${newKey}${notes}`);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -1279,6 +1287,13 @@ server.tool(
     if (found === undefined || value === undefined) {
       return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
     }
+    // #305 L42 (#300): the name ran through an alias that stands in front
+    // of an entry. Said beside whatever the run answers.
+    const overEntry = aliasOverEntryFor(key, scope);
+    const warned = <R extends { content: { type: 'text'; text: string }[] }>(r: R): R => {
+      if (overEntry) r.content.push({ type: 'text', text: `warning: ${aliasOverEntryMessage(overEntry)}` });
+      return r;
+    };
     // #279: the key as typed is gated as well as the key its alias names.
     const gateNames = [...top.gateNames];
     // #303 item 1: decided for the call's own lookup, which a chain's
@@ -1317,14 +1332,14 @@ server.tool(
 
       // Confirm if ANY key on the chain — or the chain entry itself — is
       // confirm-flagged.
-      return runGated(key, runs, gateNames, { dry, force, confirm_token, aliasesUnread });
+      return warned(runGated(key, runs, gateNames, { dry, force, confirm_token, aliasesUnread }));
     }
 
     if (isEncrypted(value)) {
       return errorResponse(`Value at '${key}' is encrypted. Decryption is not supported via MCP.`);
     }
 
-    return runGated(key, [{ value, from: found.store }], gateNames, { dry, force, confirm_token, aliasesUnread });
+    return warned(runGated(key, [{ value, from: found.store }], gateNames, { dry, force, confirm_token, aliasesUnread }));
   }
 );
 
@@ -1707,8 +1722,12 @@ server.tool(
       const hiddenNote = hiddenRemoved.length > 0
         ? `\nwarning: The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`
         : '';
+      // #305 L45: a pair the file brought back is said, as lint reports it.
+      const restoredNote = aliasesSection
+        ? restoredAliasesOverEntries(Object.keys(aliasesSection), getEffectiveScope(scope)).map(p => `\nwarning: ${aliasOverEntryMessage(p)}`).join('')
+        : '';
       return textResponse(
-        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.${hiddenNote}`
+        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.${hiddenNote}${restoredNote}`
       );
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -1768,6 +1787,7 @@ import {
   composeContext,
   contextLines,
   contextNotices,
+  storeProblemWarnings,
   contextSignals,
   formatContextFooter,
   computeContextSizeReport,
@@ -1845,6 +1865,13 @@ server.tool(
       // itself, and what is said first is what survives a 2 KB preview.
       if (payload.unreadableLines.length > 0) {
         lines.push(...payload.unreadableLines, '');
+      }
+      // #305 L42/L44: what a merge left, right after the unreadable files —
+      // in the view a name typed with this call's scope reads (both stores
+      // when it is omitted), not only the store the listing shows.
+      const problems = storeProblemWarnings(scopeParam);
+      if (problems.length > 0) {
+        lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }
 
       // Banner first (#212): a persisted result reaches the agent as a 2 KB

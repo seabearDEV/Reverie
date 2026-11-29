@@ -228,9 +228,8 @@ describe('#279: an alias over a flagged name does not skip the confirmation gate
       expect(r.stderr).toContain("alias 'deploy.prod'");
     }, SLOW_TEST_MS);
 
-    it('import: an entry the file brings, another case, the other store\'s entry', () => {
+    it('import: another case of a stored entry, the other store\'s entry', () => {
       const cases: [string, unknown][] = [
-        ['an entry in the same file', { entries: { y: { run: 'echo y' } }, aliases: { 'y.run': 'deploy.stage' } }],
         ['another case of a stored entry', { aliases: { 'Deploy.Prod': 'deploy.stage' } }],
         ['an entry of the global store', { aliases: { 'cmd.danger': 'deploy.stage' } }],
       ];
@@ -239,6 +238,16 @@ describe('#279: an alias over a flagged name does not skip the confirmation gate
         expect(env.error?.code, label).toBe('INVALID_INPUT');
       }
       expect(readAliases(projectStore())).toEqual({});
+    }, SLOW_TEST_MS);
+
+    // #305 L45 (#291 item 3): a file that brings both halves of the pair
+    // restores what a store held (an export of 1.3.0 data, or of a merge).
+    // It goes in, with a warning; the gate still checks the name as typed.
+    it('import: an alias over an entry the same file brings is restored, and said', () => {
+      const env = json('data', 'import', 'all', importFile({ entries: { y: { run: 'echo y' } }, aliases: { 'y.run': 'deploy.stage' } }), '--merge', '--force') as { ok: boolean; warnings?: { code: string }[] };
+      expect(env.ok).toBe(true);
+      expect(readAliases(projectStore())).toEqual({ 'y.run': 'deploy.stage' });
+      expect(env.warnings?.map(w => w.code)).toContain('ALIAS_OVER_ENTRY');
     }, SLOW_TEST_MS);
 
     it('import: a spelling the filesystem folds onto the entry is refused where it folds', () => {

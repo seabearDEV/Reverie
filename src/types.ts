@@ -15,6 +15,8 @@ export interface GetOptions {
   global?: boolean | undefined;
   all?: boolean | undefined;
   passwordFile?: string | undefined;
+  /** The name as typed, when the caller resolved its alias already (#305 L42). */
+  typedName?: string | undefined;
 }
 
 export interface SearchOptions {

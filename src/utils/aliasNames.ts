@@ -21,6 +21,7 @@ import { flattenObject } from './objectPath';
 import { KeyCollisionError } from './keyCollision';
 import { entryNamedBy } from './entryIdentity';
 import { listUnreadableFiles } from './unreadable';
+import { aliasTarget } from './nameResolver';
 
 /** The entry keys of the store a write does not write; none outside a project when the global store is written. */
 export function otherStoreEntryKeys(written: 'project' | 'global'): string[] {
@@ -62,3 +63,85 @@ export function assertAliasNameFreeNow(name: string, alsoKeys: readonly string[]
   if (hasProjectStore()) keys.push(...Object.keys(flattenObject(loadEntries('project'))));
   assertAliasNamesFree([name], keys);
 }
+
+// ── #305 L42/L43 (#300): an alias in front of an entry ─────────────────
+
+/** One store's alias map, as a lookup reads it. */
+export interface StoreAliases {
+  store: 'project' | 'global';
+  aliases: Readonly<Record<string, string>>;
+}
+
+/**
+ * The alias of `maps` that would stand in front of an entry stored as
+ * `key`: one named exactly `key` (an alias is looked up by its own name),
+ * pointing somewhere else. An alias to its own name hides nothing. `maps`
+ * in lookup order (project, then global), so the first is the one a
+ * default-scope name reads.
+ */
+export function aliasHiding(key: string, maps: readonly StoreAliases[]): { store: 'project' | 'global'; target: string } | undefined {
+  for (const { store, aliases } of maps) {
+    const target = aliasTarget(aliases, key);
+    if (target !== undefined && target !== key) return { store, target };
+  }
+  return undefined;
+}
+
+/**
+ * #305 L43 (owner decision 2026-11-28): refuse (INVALID_INPUT) a write that
+ * would store an entry under an alias's name, in either store — the mirror
+ * of #279. The alias is looked up first, so the entry could not be reached
+ * by its name. `keys`: the entries the write adds; a write to an entry
+ * already stored adds no hiding and is not asked about.
+ */
+export function assertNoAliasHides(keys: Iterable<string>, maps: readonly StoreAliases[]): void {
+  for (const key of keys) {
+    const hiding = aliasHiding(key, maps);
+    if (hiding) throw new KeyCollisionError({ kind: 'aliasName', key, existing: [hiding.target], store: hiding.store });
+  }
+}
+
+/** An alias that stands in front of an entry (#300): a merge, a hand edit or 1.3.0 left one. */
+export interface AliasOverEntry {
+  alias: string;
+  aliasStore: 'project' | 'global';
+  target: string;
+  entry: string;
+  entryStore: 'project' | 'global';
+}
+
+/**
+ * #305 L42: every alias of `maps` named after an entry of `stores`, as #279
+ * refuses to add one — under the entry's name, another case, or a spelling
+ * the filesystem opens its file under (entryNamedBy). An alias to its own
+ * name, or to the entry it is named after, hides nothing. Each store's keys
+ * are asked separately, so the pair names the store the entry is in.
+ */
+export function aliasesOverEntries(
+  maps: readonly StoreAliases[],
+  stores: readonly { store: 'project' | 'global'; keys: ReadonlySet<string> }[],
+): AliasOverEntry[] {
+  const out: AliasOverEntry[] = [];
+  for (const { store: aliasStore, aliases } of maps) {
+    for (const alias of Object.keys(aliases).sort()) {
+      const target = aliases[alias];
+      if (target === alias) continue;
+      for (const { store: entryStore, keys } of stores) {
+        const entry = entryNamedBy(alias, keys);
+        if (entry !== undefined && entry !== target) out.push({ alias, aliasStore, target, entry, entryStore });
+      }
+    }
+  }
+  return out;
+}
+
+/** What `get`, `run`, the bootstrap and an import say about such a pair. */
+export function aliasOverEntryMessage(p: AliasOverEntry): string {
+  const entry = p.entry === p.alias ? 'an entry' : `the entry '${p.entry}'`;
+  return `'${p.alias}' is a ${p.aliasStore} alias (-> ${p.target}) and also names ${entry} in the ${p.entryStore} store. `
+    + `An alias is looked up before an entry, so '${p.alias}' means '${p.target}', and that entry cannot be reached by this name. `
+    + `Remove the alias, or rename the entry.`;
+}
+
+/** The warning code for such a pair, on every surface. */
+export const ALIAS_OVER_ENTRY = 'ALIAS_OVER_ENTRY';
