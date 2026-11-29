@@ -13,6 +13,7 @@ let tmpDir: string;
 vi.mock('../utils/paths', () => ({
   getDataDirectory: () => tmpDir,
   findProjectFile: () => null,
+  projectStoreInUse: () => null,
 }));
 
 import { computeStats, loadTelemetry, TelemetryEntry, EXPLORATION_COST, MissPath } from '../utils/telemetry';

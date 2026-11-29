@@ -1,5 +1,5 @@
 import path from 'path';
-import { getDataDirectory, findProjectFile } from './paths';
+import { getDataDirectory, projectStoreInUse } from './paths';
 import { isEncrypted } from './crypto';
 import { getSessionId, isSessionDetected } from './session';
 import { createJsonlLog } from './jsonl';
@@ -110,7 +110,8 @@ export function sanitizeParams(params: Record<string, unknown>): Record<string, 
 }
 
 export function logAudit(partial: Omit<AuditEntry, 'ts' | 'session' | 'agent' | 'project'>, sync = false): Promise<void> {
-  const projectFile = findProjectFile();
+  // #305 L49: the project store the store layer uses, not what a lookup finds.
+  const projectFile = projectStoreInUse();
   const projectDir = projectFile ? path.dirname(projectFile) : undefined;
   const identity = resolveAgentIdentity();
   const entry: AuditEntry = {

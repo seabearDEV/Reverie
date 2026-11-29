@@ -9,9 +9,9 @@ import {
   getGlobalStoreDirPath,
   ensureDataDirectoryExists,
   findProjectFile,
-  findProjectStoreDir,
   findProjectFileWithDiagnostic,
   clearProjectFileCache,
+  projectStoreInUse,
 } from './utils/paths';
 
 export { findProjectFile, clearProjectFileCache } from './utils/paths';
@@ -215,6 +215,11 @@ function getGlobalStore(): ScopedStore {
 
 let projectStore: ScopedStore | null = null;
 let projectStoreDirPath: string | null = null;
+// #305 L50: a legacy `.codexcli.json` whose migration failed, not tried again
+// within this command or MCP call (cleared by rescanStores and
+// clearStoreCaches). Every default-scope read used to try it again: the
+// lock, the read and the parse.
+let legacyMigrationFailed: string | null = null;
 
 function getProjectStore(): ScopedStore | null {
   // v1.10.0 on-demand migration: if no `.reverie/` directory is found but a
@@ -223,13 +228,14 @@ function getProjectStore(): ScopedStore | null {
   // are auto-migrated to `.reverie/` inline by paths.ts walk-up resolution,
   // so by the time we get here, the only legacy form left is the pre-v1.10
   // single-file `.codexcli.json`.)
-  let projectDir = findProjectStoreDir();
+  // #305 L47: a store directory removed since it was found is no project store.
+  let projectDir = projectStoreInUse();
 
   if (!projectDir) {
     const legacyPath = findProjectFile();
     // findProjectFile may return either a file or a directory. We only want to
     // trigger migration if it's specifically a legacy `.codexcli.json` file.
-    if (legacyPath && path.basename(legacyPath) === '.codexcli.json') {
+    if (legacyPath && path.basename(legacyPath) === '.codexcli.json' && legacyPath !== legacyMigrationFailed) {
       // Migrate directly to the canonical `.reverie/` layout (skipping the
       // intermediate `.codexcli/` directory format that v1.10–v1.0.0-beta.0 used).
       const newDir = path.join(path.dirname(legacyPath), '.reverie');
@@ -239,10 +245,11 @@ function getProjectStore(): ScopedStore | null {
           debug(`Migrated project store: ${legacyPath} -> ${newDir}`);
         }
         clearProjectFileCache();
-        projectDir = findProjectStoreDir();
+        projectDir = projectStoreInUse();
       } catch (err) {
         debug(`Project store migration failed for ${legacyPath}: ${String(err)}`);
       }
+      if (!projectDir) legacyMigrationFailed = legacyPath;
     }
   }
 
@@ -258,9 +265,10 @@ function getProjectStore(): ScopedStore | null {
     projectStore = createDirectoryStore(
       () => resolved,
       () => {
-        if (!fs.existsSync(resolved)) {
-          fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
-        }
+        // #305 L47: the directory existed when it was found. Gone since (a
+        // project removed under a running server), the write is refused:
+        // it used to recreate a bare `.reverie/`.
+        if (!fs.existsSync(resolved)) throw projectStoreRefusal();
       }
     );
     projectStoreDirPath = resolved;
@@ -288,7 +296,9 @@ export function hasProjectStore(): boolean {
   return getProjectStore() !== null;
 }
 
-registerProjectStoreLookup(hasProjectStore);
+// The directory, so a write can tell a project the store is not using from
+// the one it is (#305 L48).
+registerProjectStoreLookup(() => (getProjectStore() !== null ? projectStoreDirPath : null));
 
 /**
  * The project store for a caller that named project scope, or a refusal:
@@ -306,11 +316,17 @@ registerProjectStoreLookup(hasProjectStore);
 function requireProjectStore(): ScopedStore {
   const ps = getProjectStore();
   if (ps) return ps;
-  // A project the resolver finds that the store is not using (it appeared
-  // after the cached lookup, or is a legacy file that could not be
-  // migrated) is named in the refusal.
+  throw projectStoreRefusal();
+}
+
+/**
+ * Project scope with no project store. A project the resolver finds that the
+ * store is not using (it appeared after the cached lookup, or is a legacy
+ * file that could not be migrated) is named in the refusal.
+ */
+function projectStoreRefusal(): ProjectResolutionError {
   const { path: found, diagnostic } = findProjectFileWithDiagnostic();
-  throw new ProjectResolutionError(diagnostic, 'project', found ?? undefined);
+  return new ProjectResolutionError(diagnostic, 'project', found ?? undefined);
 }
 
 /**
@@ -696,6 +712,7 @@ export function clearStoreCaches(): void {
   globalStore = null;
   projectStore = null;
   projectStoreDirPath = null;
+  legacyMigrationFailed = null;
   migrationDone = false;
   clearProjectFileCache();
 }
@@ -715,6 +732,7 @@ export function clearStoreCaches(): void {
  * Within a call the caches work as before.
  */
 export function rescanStores(): void {
+  legacyMigrationFailed = null;   // #305 L50: one try per call
   for (const store of [globalStore, projectStore]) {
     if (!store) continue;
     store.clear();

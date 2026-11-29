@@ -14,9 +14,9 @@ import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
 import { assertNotTestCheckout } from '../utils/directoryStore';
-import { findProjectStoreDir } from '../utils/paths';
+import { findProjectStoreDir, getDataDirectory } from '../utils/paths';
 import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
-import { ProjectResolutionError } from '../projectResolution';
+import { ProjectResolutionError, resolveScopeForWrite } from '../projectResolution';
 import { wrapExport, tryUnwrapImport } from '../utils/envelope';
 import { version as pkgVersion } from '../../package.json';
 import { getConfigSetting } from '../config';
@@ -451,10 +451,15 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
       return;
     }
 
+    // #305 L51: the store the reset writes, resolved before its backup, as
+    // reverie_reset does. An unscoped reset that refused (no project, or one
+    // this process is not using) wrote a global backup first.
+    const target = resolveScopeForWrite(scope);
+
     // Auto-backup before reset. Abort if the backup can't be written —
     // see #74.
     try {
-      createAutoBackup('pre-reset', scope);
+      createAutoBackup('pre-reset', target);
     } catch (err) {
       if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
       printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`);
@@ -463,7 +468,7 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
 
     // #305 L16 (owner decision 2026-11-28): see resetSections. The backup
     // above holds the bytes of every file it removes.
-    const { kept } = resetSections(type as ResetSection, scope);
+    const { kept } = resetSections(type as ResetSection, target);
     if (type === 'entries' || type === 'all') printSuccess('Entries have been reset to an empty state');
     if (type === 'aliases' || type === 'all') printSuccess('Aliases have been reset to an empty state');
     if (type === 'confirm' || type === 'all') printSuccess('Confirm keys have been reset to an empty state');
@@ -804,11 +809,36 @@ function initTargetUnused(cwd: string, target: string): string | undefined {
   const envPath = process.env.RVR_PROJECT;
   if (envPath) {
     const resolved = path.resolve(envPath);
-    if (resolved !== target && resolved !== cwd && !findProjectStoreDir()) {
-      return `Cannot initialize: RVR_PROJECT is set to ${envPath}, which holds no project store, so the one init would create in ${cwd} would not be used. Unset RVR_PROJECT, or point it at ${target}, and retry. Nothing was created.`;
+    if (resolved !== target && resolved !== cwd) {
+      const found = findProjectStoreDir();
+      if (!found) {
+        return `Cannot initialize: RVR_PROJECT is set to ${envPath}, which holds no project store, so the one init would create in ${cwd} would not be used. Unset RVR_PROJECT, or point it at ${target}, and retry. Nothing was created.`;
+      }
+      // #305 L53: another project's store. Init made an empty one here and
+      // seeded that one. The same store by another spelling (a symlink, a
+      // legacy .codexcli/ just migrated) is this one.
+      if (realPath(found) !== path.join(realPath(cwd), '.reverie')) {
+        return `Cannot initialize: RVR_PROJECT is set to ${envPath}, which names the project store at ${found}, so a store in ${cwd} would not be used and init would seed that one. Unset RVR_PROJECT, or point it at ${target}, and retry. Nothing was created.`;
+      }
     }
+    return undefined;
+  }
+  // #305 L52: the walk-up stops at the global data directory before it
+  // looks for a store there (paths.ts), so the one init would create would
+  // not be used. It was created, and then the seeds refused.
+  if (path.resolve(cwd) === path.resolve(getDataDirectory())) {
+    return `Cannot initialize: ${cwd} is the global data directory, where no project store is looked for, so the one init would create here would not be used. Run init in a project directory. Nothing was created.`;
   }
   return undefined;
+}
+
+/** `p` with its links resolved, or as given when it cannot be. */
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
 }
 
 function scaffoldProject(): void {

@@ -8,7 +8,7 @@ let mockProjectFile: string | null = null;
 
 vi.mock('../utils/paths', () => ({
   getDataDirectory: () => tmpDir,
-  findProjectFile: () => mockProjectFile,
+  projectStoreInUse: () => mockProjectFile,
 }));
 
 vi.mock('../utils/crypto', () => ({
@@ -154,8 +154,9 @@ describe('logAudit', () => {
     expect(entries.some(e => e.session === 'explicit')).toBe(true);
   });
 
-  it('records project directory from findProjectFile', async () => {
-    mockProjectFile = '/home/user/myproject/.codexcli.json';
+  // #305 L49: the project store the store layer uses, not what a lookup finds.
+  it("records the project directory of the store's project store", async () => {
+    mockProjectFile = '/home/user/myproject/.reverie';
     await logAudit({
       src: 'mcp',
       tool: 'reverie_set',
@@ -166,7 +167,7 @@ describe('logAudit', () => {
     expect(entries[0].project).toBe('/home/user/myproject');
   });
 
-  it('leaves project undefined when no project file found', async () => {
+  it('leaves project undefined when the store has no project store', async () => {
     mockProjectFile = null;
     await logAudit({
       src: 'cli',

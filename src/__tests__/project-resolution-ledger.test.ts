@@ -1,0 +1,438 @@
+// #305 PR 7, project resolution (all from #297): the items checked through
+// the built CLI and a running MCP server.
+//
+// - L47: a project removed under a running server: a write, scope "project"
+//   included, refuses; it used to recreate a bare `.reverie/`.
+// - L48: a nearer project appearing under a server cached on another: the
+//   rule for a cached lookup and a fresh one that disagree (owner decision
+//   2026-11-28): an unscoped write refuses and every run asks; reads and
+//   scope "project" stay on the first project.
+// - L49: the labels (the reverie_context header, the audit and telemetry
+//   `project` field, rescuedByExplicitGlobal) follow the store, not the
+//   resolver.
+// - L50: a legacy `.codexcli.json` that cannot be migrated is tried once,
+//   not on every read, until it changes.
+// - L51: an unscoped `data reset` that cannot resolve a store refuses before
+//   its backup.
+// - L52: `rvr init` in the global data directory refuses before creating
+//   anything.
+// - L53: `rvr init` with RVR_PROJECT naming another project refuses before
+//   creating anything, and seeds nothing there.
+//
+// Spawns the built dist (assumes `bun run build` has run) with a private
+// HOME, RVR_DATA_DIR and working directory.
+
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { assertDistHonorsDataDir } from './helpers/spawnGuard';
+import { openMcpSession, type McpSession, type McpToolResult } from './helpers/mcpSession';
+
+interface Envelope {
+  ok: boolean;
+  result?: unknown;
+  error?: { code: string; message: string };
+}
+
+const CLI = path.resolve('dist/index.js');
+
+let root: string;
+let home: string;
+let dataDir: string;
+let cwd: string;
+let runLog: string;
+
+function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = { ...process.env, HOME: home, RVR_DATA_DIR: dataDir, ...extra };
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'DEBUG']) {
+    if (!(name in extra)) delete e[name];
+  }
+  return e as NodeJS.ProcessEnv;
+}
+
+function rvr(args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd: opts.cwd ?? cwd, env: env(opts.env), input: '' });
+  return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
+}
+
+function json(args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}): { envelope: Envelope; status: number | null } {
+  const r = rvr(['--json', ...args], opts);
+  return { envelope: JSON.parse(r.stdout) as Envelope, status: r.status };
+}
+
+function init(dir: string): void {
+  const r = rvr(['init', '--no-scan', '--no-claude', '--no-agents'], { cwd: dir });
+  expect(r.status, r.stderr).toBe(0);
+}
+
+/** Every file under `dir`, byte for byte (base64), and every directory. */
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (d: string, rel: string) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const full = path.join(d, name);
+      const r = rel ? `${rel}/${name}` : name;
+      if (fs.lstatSync(full).isDirectory()) {
+        out[`${r}/`] = '';
+        walk(full, r);
+      } else {
+        out[r] = fs.readFileSync(full).toString('base64');
+      }
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir, '');
+  return out;
+}
+
+/** The global store, and what sits beside it — a backup included. The logs are left out. */
+function globalState(): { store: Record<string, string>; dataDir: string[] } {
+  const logs = new Set(['audit.jsonl', 'telemetry.jsonl', 'miss-paths.jsonl', 'sessions']);
+  return {
+    store: snapshot(path.join(dataDir, 'store')),
+    dataDir: fs.readdirSync(dataDir).filter(n => !logs.has(n)).sort(),
+  };
+}
+
+interface McpRefusal { code?: string; requested?: string; unusable?: string }
+
+function mcpBlock(r: McpToolResult): McpRefusal {
+  const block = r.content[1]?.text;
+  if (!block) return {};
+  return JSON.parse(block.replace(/^```json\n/, '').replace(/\n```$/, '')) as McpRefusal;
+}
+
+type Row = Record<string, unknown>;
+
+function rows(file: 'audit.jsonl' | 'telemetry.jsonl'): Row[] {
+  const p = path.join(dataDir, file);
+  if (!fs.existsSync(p)) return [];
+  return fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Row);
+}
+
+/** The newest row of `file` for `tool` from `src`, waiting for the MCP server's async append. */
+async function lastRow(file: 'audit.jsonl' | 'telemetry.jsonl', tool: string, src: 'cli' | 'mcp', after: number): Promise<Row> {
+  for (let i = 0; i < 50; i++) {
+    const found = rows(file).filter(r => r.tool === tool && r.src === src).slice(after);
+    if (found.length > 0) return found[found.length - 1];
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(`no ${file} row for ${src} ${tool}`);
+}
+
+function countRows(file: 'audit.jsonl' | 'telemetry.jsonl', tool: string, src: 'cli' | 'mcp'): number {
+  return rows(file).filter(r => r.tool === tool && r.src === src).length;
+}
+
+beforeAll(() => { assertDistHonorsDataDir(); });
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-project-resolution-')));
+  home = path.join(root, 'home');
+  dataDir = path.join(root, 'data');
+  cwd = path.join(root, 'cwd');
+  runLog = path.join(root, 'ran.log');
+  for (const d of [home, dataDir, cwd]) fs.mkdirSync(d);
+  expect(rvr(['set', '-G', 'ent.a', 'hello']).status).toBe(0);
+  expect(rvr(['set', '-G', 'commands.log', `echo global >> ${runLog}`]).status).toBe(0);
+});
+
+afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+describe('L47: a project removed under a running MCP server', () => {
+  let session: McpSession | undefined;
+  afterEach(() => { session?.close(); session = undefined; });
+
+  it('every write refuses, scope "project" included, and no bare .reverie/ is created', async () => {
+    init(cwd);
+    expect(rvr(['set', 'p.x', 'one']).status).toBe(0);
+    session = await openMcpSession({ cwd, env: env() });
+    expect((await session.call('reverie_get', { key: 'p.x' })).content[0].text).toBe('p.x: one');
+
+    expect(rvr(['init', '--remove']).status).toBe(0);
+    const store = path.join(cwd, '.reverie');
+    expect(fs.existsSync(store)).toBe(false);
+    const before = globalState();
+
+    const writes: [string, Record<string, unknown>][] = [
+      ['reverie_set', { key: 'n.x', value: 'v', scope: 'project' }],
+      ['reverie_set', { key: 'n.y', value: 'v', alias: 'zz', scope: 'project' }],
+      ['reverie_alias_set', { alias: 'q', key: 'ent.a', scope: 'project' }],
+      ['reverie_copy', { source: 'ent.a', dest: 'n.c', scope: 'project' }],
+      ['reverie_import', { data: { 'n.i': 'v' }, type: 'entries', scope: 'project', merge: true }],
+      ['reverie_set', { key: 'n.z', value: 'v' }],
+    ];
+    const answers: Record<string, { code: string | undefined; recreated: boolean }> = {};
+    for (const [tool, args] of writes) {
+      const r = await session.call(tool, args);
+      answers[`${tool} ${JSON.stringify(args)}`] = { code: r.isError ? mcpBlock(r).code : 'OK', recreated: fs.existsSync(store) };
+      fs.rmSync(store, { recursive: true, force: true });
+    }
+    expect(answers).toEqual(Object.fromEntries(writes.map(([tool, args]) =>
+      [`${tool} ${JSON.stringify(args)}`, { code: 'PROJECT_UNRESOLVED', recreated: false }])));
+    expect(fs.readdirSync(cwd)).toEqual([]);
+    expect(globalState()).toEqual(before);
+
+    // scope "global" is untouched by it.
+    const g = await session.call('reverie_set', { key: 'n.g', value: 'v', scope: 'global' });
+    expect(g.isError, g.content[0].text).toBeFalsy();
+    expect(fs.existsSync(path.join(dataDir, 'store', 'n.g.json'))).toBe(true);
+    expect(fs.existsSync(store)).toBe(false);
+  });
+});
+
+describe('L48: a nearer project appears under a server cached on another (owner decision 2026-11-28)', () => {
+  let session: McpSession | undefined;
+  afterEach(() => { session?.close(); session = undefined; });
+
+  it('unscoped writes refuse naming the nearer store; every run asks; reads and scope "project" stay on the first', async () => {
+    const p1 = path.join(root, 'p1');
+    const sub = path.join(p1, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    init(p1);
+    expect(rvr(['set', 'p1.x', 'first'], { cwd: p1 }).status).toBe(0);
+    expect(rvr(['set', 'commands.p1', `echo p1 >> ${runLog}`], { cwd: p1 }).status).toBe(0);
+    session = await openMcpSession({ cwd: sub, env: env() });
+    expect((await session.call('reverie_get', { key: 'p1.x' })).content[0].text).toBe('p1.x: first');
+
+    // From a shell: a nearer project, which flags its own build.
+    init(sub);
+    expect(rvr(['set', 'commands.p1', `echo p2 >> ${runLog}`], { cwd: sub }).status).toBe(0);
+    expect(rvr(['confirm', 'set', 'commands.p1'], { cwd: sub }).status).toBe(0);
+    const p1Store = path.join(p1, '.reverie');
+    const p2Store = path.join(sub, '.reverie');
+    const before = { global: globalState(), p1: snapshot(p1Store), p2: snapshot(p2Store) };
+
+    const unscoped: [string, Record<string, unknown>][] = [
+      ['reverie_set', { key: 'n.x', value: 'v' }],
+      ['reverie_alias_set', { alias: 'q', key: 'p1.x' }],
+      ['reverie_remove', { key: 'p1.x' }],
+      ['reverie_import', { data: { 'n.i': 'v' }, type: 'entries', merge: true }],
+      ['reverie_reset', { type: 'entries' }],
+    ];
+    const answers: Record<string, McpRefusal & { restart: boolean }> = {};
+    for (const [tool, args] of unscoped) {
+      const r = await session.call(tool, args);
+      const { code, requested, unusable } = r.isError ? mcpBlock(r) : { code: 'OK', requested: undefined, unusable: undefined };
+      answers[`${tool} ${JSON.stringify(args)}`] = { code, requested, unusable, restart: r.content[0].text.includes('restart the server') };
+    }
+    expect(answers).toEqual(Object.fromEntries(unscoped.map(([tool, args]) =>
+      [`${tool} ${JSON.stringify(args)}`, { code: 'PROJECT_UNRESOLVED', requested: 'auto', unusable: p2Store, restart: true }])));
+    expect({ global: globalState(), p1: snapshot(p1Store), p2: snapshot(p2Store) }).toEqual(before);
+
+    // Every run asks: the nearer project's flags were never read.
+    const ran = await session.call('reverie_run', { key: 'commands.p1' });
+    expect(ran.content[0].text).toContain('requires confirmation before execution');
+    expect(ran.content[0].text).toContain(`A project store was found at ${p2Store} that this process is not using`);
+    expect(fs.existsSync(runLog)).toBe(false);
+
+    // Reads, and scope "project", stay on the first project.
+    expect((await session.call('reverie_get', { key: 'p1.x' })).content[0].text).toBe('p1.x: first');
+    const explicit = await session.call('reverie_set', { key: 'n.p', value: 'v', scope: 'project' });
+    expect(explicit.isError, explicit.content[0].text).toBeFalsy();
+    expect(explicit.content[0].text).toContain(`→ project (${p1Store})`);
+    expect(fs.existsSync(path.join(p1Store, 'n.p.json'))).toBe(true);
+    expect(snapshot(p2Store)).toEqual(before.p2);
+  });
+});
+
+describe('L49: the labels follow the store, not the resolver', () => {
+  beforeEach(() => { fs.writeFileSync(path.join(cwd, '.codexcli.json'), '{bad'); });
+
+  it('CLI: next to an unmigratable legacy file, rows carry no project; a -G write is rescued', () => {
+    expect(json(['get', 'ent.a']).envelope.ok).toBe(true);
+    const audit = rows('audit.jsonl').filter(r => r.src === 'cli' && r.tool === 'reverie_get').pop();
+    const telemetry = rows('telemetry.jsonl').filter(r => r.src === 'cli' && r.tool === 'reverie_get').pop();
+    expect(audit?.project).toBeUndefined();
+    expect(telemetry?.project).toBeUndefined();
+    expect(telemetry?.scope).toBe('global');
+
+    const g = json(['set', '-G', 'k.v', 'val']);
+    expect(g.envelope.ok, JSON.stringify(g.envelope.error)).toBe(true);
+    const set = rows('audit.jsonl').filter(r => r.src === 'cli' && r.tool === 'reverie_set').pop();
+    expect(set?.project).toBeUndefined();
+    expect(set?.rescuedByExplicitGlobal).toBe(true);
+  });
+
+  it('MCP: the bootstrap header says no project; rows carry none; a scope "global" write is rescued', async () => {
+    const session = await openMcpSession({ cwd, env: env() });
+    try {
+      const ctx = await session.call('reverie_context', {});
+      expect(ctx.isError, ctx.content[0].text).toBeFalsy();
+      expect(ctx.content[0].text).toContain('[project: NONE');
+      expect(ctx.content[0].text).not.toContain('.codexcli.json');
+      const sized = await session.call('reverie_context', { sizeOnly: true });
+      expect(sized.content[0].text.split('\n')[0]).toBe('[project: NONE]');
+
+      const n = countRows('audit.jsonl', 'reverie_get', 'mcp');
+      expect((await session.call('reverie_get', { key: 'ent.a' })).content[0].text).toBe('ent.a: hello');
+      expect((await lastRow('audit.jsonl', 'reverie_get', 'mcp', n)).project).toBeUndefined();
+      expect((await lastRow('telemetry.jsonl', 'reverie_get', 'mcp', 0)).project).toBeUndefined();
+
+      const s = countRows('audit.jsonl', 'reverie_set', 'mcp');
+      const g = await session.call('reverie_set', { key: 'n.g', value: 'v', scope: 'global' });
+      expect(g.isError, g.content[0].text).toBeFalsy();
+      const row = await lastRow('audit.jsonl', 'reverie_set', 'mcp', s);
+      expect(row.rescuedByExplicitGlobal).toBe(true);
+      expect(row.project).toBeUndefined();
+    } finally {
+      session.close();
+    }
+  });
+});
+
+describe('L50: a legacy .codexcli.json that cannot be migrated', () => {
+  it('is tried once per command, not on every read', () => {
+    fs.writeFileSync(path.join(cwd, '.codexcli.json'), '{bad');
+    const r = rvr(['get', 'ent.a'], { env: { DEBUG: 'true' } });
+    expect(r.status, r.stderr).toBe(0);
+    const tries = r.stdout.split('\n').filter(l => l.includes('Project store migration failed')).length;
+    expect(tries).toBe(1);
+  });
+
+  it('a running server migrates it once it has been fixed', async () => {
+    const legacy = path.join(cwd, '.codexcli.json');
+    fs.writeFileSync(legacy, '{bad');
+    const session = await openMcpSession({ cwd, env: env() });
+    try {
+      expect(mcpBlock(await session.call('reverie_set', { key: 'm.x', value: 'v' })).code).toBe('PROJECT_UNRESOLVED');
+      expect(mcpBlock(await session.call('reverie_set', { key: 'm.x', value: 'v' })).code).toBe('PROJECT_UNRESOLVED');
+      fs.writeFileSync(legacy, JSON.stringify({ entries: { old: { k: 'kept' } } }));
+      const r = await session.call('reverie_set', { key: 'm.y', value: 'v' });
+      expect(r.isError, r.content[0].text).toBeFalsy();
+      expect(fs.existsSync(path.join(cwd, '.reverie', 'm.y.json'))).toBe(true);
+      expect((await session.call('reverie_get', { key: 'old.k' })).content[0].text).toMatch(/^old\.k: kept\b/);
+    } finally {
+      session.close();
+    }
+  });
+});
+
+describe('L51: an unscoped data reset that cannot resolve a store', () => {
+  const cases: [string, () => void][] = [
+    ['next to an unmigratable legacy file', () => { fs.writeFileSync(path.join(cwd, '.codexcli.json'), '{bad'); }],
+    ['with no project at all', () => {}],
+  ];
+  for (const [label, setup] of cases) {
+    it(`${label}: refuses before its backup`, () => {
+      setup();
+      const before = globalState();
+      const { envelope, status } = json(['data', 'reset', 'entries', '--force']);
+      expect(envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+      expect(status).toBe(1);
+      expect(globalState()).toEqual(before);
+      expect(fs.existsSync(path.join(dataDir, '.backups'))).toBe(false);
+    });
+  }
+
+  it('-G still backs up and resets the global store', () => {
+    fs.writeFileSync(path.join(cwd, '.codexcli.json'), '{bad');
+    const { envelope } = json(['data', 'reset', 'entries', '-G', '--force']);
+    expect(envelope.ok, JSON.stringify(envelope.error)).toBe(true);
+    expect(fs.readdirSync(path.join(dataDir, '.backups')).some(n => n.startsWith('pre-reset-'))).toBe(true);
+  });
+});
+
+describe('L52: rvr init in the global data directory', () => {
+  it('refuses before anything is created', () => {
+    const before = globalState();
+    const { envelope, status } = json(['init'], { cwd: dataDir });
+    expect(envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+    expect(envelope.error?.message).toContain('Nothing was created');
+    expect(status).toBe(1);
+    expect(fs.existsSync(path.join(dataDir, '.reverie'))).toBe(false);
+    expect(globalState()).toEqual(before);
+  });
+});
+
+describe('L53: rvr init with RVR_PROJECT naming another project', () => {
+  let other: string;
+  beforeEach(() => {
+    other = path.join(root, 'other');
+    fs.mkdirSync(other);
+    init(other);
+    expect(rvr(['set', 'o.x', 'theirs'], { cwd: other }).status).toBe(0);
+  });
+
+  for (const form of ['the directory', 'its .reverie'] as const) {
+    it(`(${form}) refuses before anything is created, and seeds nothing there`, () => {
+      const named = form === 'the directory' ? other : path.join(other, '.reverie');
+      const before = { global: globalState(), other: snapshot(path.join(other, '.reverie')) };
+      const { envelope, status } = json(['init'], { env: { RVR_PROJECT: named } });
+      expect(envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+      expect(envelope.error?.message).toContain('Nothing was created');
+      expect(status).toBe(1);
+      expect(fs.readdirSync(cwd)).toEqual([]);
+      expect({ global: globalState(), other: snapshot(path.join(other, '.reverie')) }).toEqual(before);
+    });
+  }
+
+  it('an existing ./.reverie is not seeded into the other project either', () => {
+    init(cwd);
+    const before = { here: snapshot(path.join(cwd, '.reverie')), other: snapshot(path.join(other, '.reverie')) };
+    const { envelope } = json(['init'], { env: { RVR_PROJECT: other } });
+    expect(envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+    expect({ here: snapshot(path.join(cwd, '.reverie')), other: snapshot(path.join(other, '.reverie')) }).toEqual(before);
+  });
+
+  it('RVR_PROJECT naming this project by a symlink still initializes it', () => {
+    init(cwd);
+    const link = path.join(root, 'link');
+    fs.symlinkSync(cwd, link);
+    const { envelope } = json(['init', '--no-claude', '--no-agents'], { env: { RVR_PROJECT: link } });
+    expect(envelope.ok, JSON.stringify(envelope.error)).toBe(true);
+    expect(fs.existsSync(path.join(cwd, '.reverie', 'context.initialized.json'))).toBe(true);
+    expect(snapshot(path.join(other, '.reverie'))).not.toHaveProperty(['context.initialized.json']);
+  });
+});
+
+// What PR 7 must leave as it was.
+describe('unchanged by PR 7', () => {
+  it('in a normal project: an unscoped set, an unflagged run and a reset work', () => {
+    init(cwd);
+    const set = json(['set', 'x.y', 'v']);
+    expect(set.envelope.ok, JSON.stringify(set.envelope.error)).toBe(true);
+    expect(fs.existsSync(path.join(cwd, '.reverie', 'x.y.json'))).toBe(true);
+    expect(rvr(['set', 'commands.p', `echo p >> ${runLog}`]).status).toBe(0);
+    expect(json(['run', 'commands.p']).envelope.ok).toBe(true);
+    expect(fs.readFileSync(runLog, 'utf8')).toBe('p\n');
+    const reset = json(['data', 'reset', 'entries', '--force']);
+    expect(reset.envelope.ok, JSON.stringify(reset.envelope.error)).toBe(true);
+    expect(fs.readdirSync(path.join(cwd, '.reverie.backups')).some(n => n.startsWith('pre-reset-'))).toBe(true);
+    expect(fs.existsSync(path.join(cwd, '.reverie', 'x.y.json'))).toBe(false);
+  });
+
+  it('a legacy .codexcli.json nearer than a .reverie/: writes and runs use the .reverie/, as before', () => {
+    const far = path.join(root, 'far');
+    const sub = path.join(far, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    init(far);
+    fs.writeFileSync(path.join(sub, '.codexcli.json'), '{bad');
+    const set = json(['set', 'x.y', 'v'], { cwd: sub });
+    expect(set.envelope.ok, JSON.stringify(set.envelope.error)).toBe(true);
+    expect(fs.existsSync(path.join(far, '.reverie', 'x.y.json'))).toBe(true);
+    expect(rvr(['set', 'commands.p', `echo p >> ${runLog}`], { cwd: sub }).status).toBe(0);
+    expect(json(['run', 'commands.p'], { cwd: sub }).envelope.ok).toBe(true);
+    expect(fs.readFileSync(runLog, 'utf8')).toBe('p\n');
+    expect(fs.readFileSync(path.join(sub, '.codexcli.json'), 'utf8')).toBe('{bad');
+  });
+
+  it('MCP in a normal project: unscoped writes and runs work call after call', async () => {
+    init(cwd);
+    const session = await openMcpSession({ cwd, env: env() });
+    try {
+      for (const k of ['a', 'b']) {
+        const r = await session.call('reverie_set', { key: `m.${k}`, value: 'v' });
+        expect(r.isError, r.content[0].text).toBeFalsy();
+        expect(r.content[0].text).toContain(`→ project (${path.join(cwd, '.reverie')})`);
+      }
+      expect(rvr(['set', 'commands.p', `echo p >> ${runLog}`]).status).toBe(0);
+      const ran = await session.call('reverie_run', { key: 'commands.p' });
+      expect(ran.isError, ran.content[0].text).toBeFalsy();
+      expect(fs.readFileSync(runLog, 'utf8')).toBe('p\n');
+      expect((await session.call('reverie_context', {})).content[0].text.split('\n')[0]).toBe(`[project: ${path.join(cwd, '.reverie')}]`);
+    } finally {
+      session.close();
+    }
+  });
+});

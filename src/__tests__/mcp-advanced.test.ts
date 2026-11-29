@@ -234,6 +234,7 @@ vi.mock('../utils/paths', () => ({
   findProjectFile: vi.fn(() => null),
   findProjectFileWithDiagnostic: vi.fn(() => ({ path: null, diagnostic: { reason: 'no_project', searchedFrom: '/mock' } })),
   findProjectStoreDir: vi.fn(() => null),
+  projectStoreInUse: vi.fn(() => null),
   clearProjectFileCache: vi.fn(),
   clearDataDirectoryCache: vi.fn(),
   isDataDirectoryFromEnv: vi.fn(() => false),

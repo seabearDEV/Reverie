@@ -628,3 +628,18 @@ export function findProjectStoreDir(): string | null {
     dir = parent;
   }
 }
+
+/**
+ * The project store the store layer uses: findProjectStoreDir(), except that
+ * a directory removed since it was found is none (#305 L47). A long-lived
+ * MCP server kept writing to the cached directory, which recreated a bare
+ * `.reverie/` after `init --remove`. Nothing is looked up again, so the
+ * process never moves to another project the walk would find now: that is a
+ * disagreement with a fresh lookup, which refuses (projectResolution.ts).
+ * Also what the labels say (#305 L49): the audit and telemetry `project`,
+ * the MCP bootstrap header, reverie_set's target. It loads no store.
+ */
+export function projectStoreInUse(): string | null {
+  const dir = findProjectStoreDir();
+  return dir !== null && isRealDirectory(dir) ? dir : null;
+}

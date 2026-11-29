@@ -157,7 +157,7 @@ describe('ProjectResolutionError shape', () => {
   it('auto refuses, naming it, a project the store has no store for; resolves when it has one', () => {
     process.env.RVR_PROJECT = storeTmpDir;
     try {
-      registerProjectStoreLookup(() => false);
+      registerProjectStoreLookup(() => null);
       let thrown: unknown;
       try { resolveScopeForWrite(undefined); } catch (err) { thrown = err; }
       expect(thrown).toBeInstanceOf(ProjectResolutionError);
@@ -168,10 +168,27 @@ describe('ProjectResolutionError shape', () => {
       expect(e.message).toContain('restart the server');
       expect(e.message).not.toContain('requested explicitly');
       expect(() => resolveScopeForWrite('global')).not.toThrow();
-      registerProjectStoreLookup(() => true);
+      registerProjectStoreLookup(() => path.join(storeTmpDir, '.reverie'));
       expect(resolveScopeForWrite(undefined)).toBe('project');
     } finally {
-      registerProjectStoreLookup(() => true);
+      registerProjectStoreLookup(() => findProjectStoreDir());
+    }
+  });
+
+  // #305 L48 (owner decision 2026-11-28): a store directory the fresh lookup
+  // finds that is not the one the store uses (a nearer project that appeared
+  // under a long-lived server) is refused the same way.
+  it('auto refuses a project store other than the one the store uses', () => {
+    process.env.RVR_PROJECT = storeTmpDir;
+    try {
+      registerProjectStoreLookup(() => path.join(tmpDir, '.reverie'));
+      let thrown: unknown;
+      try { resolveScopeForWrite(undefined); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(ProjectResolutionError);
+      expect((thrown as ProjectResolutionError).unusable).toBe(path.join(storeTmpDir, '.reverie'));
+      expect(resolveScopeForWrite('project')).toBe('project');
+    } finally {
+      registerProjectStoreLookup(() => findProjectStoreDir());
     }
   });
 
