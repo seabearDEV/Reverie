@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-28 (late) — #312 (PR 4) merged as 05736ff before its owner-approved second fix round landed; that round (A–C) is the follow-up PR on fix/ledger-pr4-followup. L15, L16, L19–L25, L27 ticked on #305. PICK UP: if the follow-up is merged, tick L17 and L26 on #305 with its merge commit, then PR 5 (alias commands, L28–L41); at its start ask the owner L28. One PR per session; end each with this note. Order: project.inFlight.",
+  "value": "2026-11-28 (late, 2) — PR 5 is #314 (L28–L41), a DRAFT: review + one fix round done (f679fdd), differential 312/0 unexpected. PICK UP: run the confirmation pass on the review's six findings only (rule 4; L35 + L28 touch the gate), then mark #314 ready and say so in its body. Check `gh pr view 314 --json state` before any push. After the merge, tick L28–L41 on #305 with the merge commit, then PR 6 (merges and lint, L42–). One PR per session; end each with this note. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795907579808
+    "updated": 1795913670364
   }
 }
