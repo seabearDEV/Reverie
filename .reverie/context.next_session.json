@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-28 (late, 3) — PR 5 is #314 (L28–L41): review, one fix round (f679fdd), confirmation pass (all six fixed, nothing new), CI green, ready; waiting on the owner's merge. Decisions L28/L34/L35/L37 and F7 are on #305. PICK UP: if #314 is merged, tick L28–L41 on #305 with the merge commit, then PR 6 (merges and lint, L42–); at its start ask the owner L43 and L44. One PR per session; end each with this note. Order: project.inFlight.",
+  "value": "2026-11-28 (late, 4) — PR 6 is #315 (L42–L46): review, fix round (eb2c75f), confirmation pass (8/8 fixed; it found D1 in the fix), second fix round on the owner's yes (47b637a), CI green, ready; waiting on the owner's merge. Decisions L43/L44 and F8 are on #305. PICK UP: if #315 is merged, tick L42–L46 on #305 with the merge commit, then PR 7 (project resolution, L47–L53; review + confirmation pass). One PR per session; end each with this note. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795914241751
+    "updated": 1795925123128
   }
 }
