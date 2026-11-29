@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-28 (late, 4) — PR 6 is #315 (L42–L46): review, fix round (eb2c75f), confirmation pass (8/8 fixed; it found D1 in the fix), second fix round on the owner's yes (47b637a), CI green, ready; waiting on the owner's merge. Decisions L43/L44 and F8 are on #305. PICK UP: if #315 is merged, tick L42–L46 on #305 with the merge commit, then PR 7 (project resolution, L47–L53; review + confirmation pass). One PR per session; end each with this note. Order: project.inFlight.",
+  "value": "2026-11-29 — PR 7 is #316 (L47–L53 + L59): review (nothing from the diff; found L59, older data loss: ~/.reverie taken as a project store under $HOME), fix round 5598150, confirmation pass (L59 fixed, a test gap), second fix round on the owner's yes, CI to watch, then ready; waiting on the owner's merge. Decisions L48 (2026-11-28) and L59 (2026-11-29) and F9–F11 are on #305. PICK UP: if #316 is merged, tick L47–L53 and L59 on #305 with the merge commit, then PR 8 (wrapper and backups, L54–L57; review + confirmation pass); at its start ask the owner L57. One PR per session; end each with this note. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795925123128
+    "updated": 1795982443185
   }
 }
