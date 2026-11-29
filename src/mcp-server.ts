@@ -865,7 +865,8 @@ server.tool(
       if (kept.length > 0) lines.push(`Confirmation flags kept (a flag gates its name in every project): ${kept.join(', ')}`);
       // #305 L32: a global alias of what was removed from the project is left; say so.
       const left = globalAliasesLeftByRemoval(resolvedKey, scope);
-      for (const note of removalNotes(left, scope === 'project' ? 'project' : 'auto', 'scope: "global"')) lines.push(`note: ${note}`);
+      const removeGlobalAlias = (alias: string) => `reverie_alias_remove with alias "${alias}" and scope: "global"`;
+      for (const note of removalNotes(left, scope === 'project' ? 'project' : 'auto', removeGlobalAlias)) lines.push(`note: ${note}`);
       return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;

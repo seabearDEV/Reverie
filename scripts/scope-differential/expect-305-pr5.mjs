@@ -255,8 +255,10 @@ function removalNotesFor(inv, key) {
   if (global.$irregular || project.$irregular) return [];
   const projectAfter = Object.fromEntries(Object.entries(project).filter(([, t]) => t !== key && !t.startsWith(`${key}.`)));
   const asked = scopeOf(inv) === 'project' ? 'a removal with scope: "project"' : 'a removal without a scope';
-  const tail = `${asked} removes only this project's aliases. To remove it too, pass ${how(inv)}.`;
+  // The alias command that removes it (the CLI names itself index.js here).
+  const remove = alias => (inv.surface === 'cli' ? `\`index.js alias remove -G ${alias}\`` : `reverie_alias_remove with alias "${alias}" and scope: "global"`);
   return pointingAt(global, key).map(([alias, target]) => {
+    const tail = `${asked} removes only this project's aliases. To remove it too: ${remove(alias)}.`;
     const head = `The global alias '${alias}' still points at '${target}'`;
     if (own(projectAfter, alias)) return `${head}. In this project the project's alias '${alias}' (-> ${projectAfter[alias]}) is read instead; ${tail}`;
     const reaches = globalKind(target);

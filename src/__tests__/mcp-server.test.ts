@@ -191,16 +191,18 @@ vi.mock('../alias', () => ({
   unreadableGlobalAliasesFor: vi.fn(() => undefined),
   unreadableGlobalAliasesReason: vi.fn(() => ''),
   // #305 L31: the rename's answer, over this suite's one map — no global alias.
-  renameAliasAnswer: vi.fn((oldName: string, newName: string) => {
+  // Plain functions, not vi.fn: a reset of every mock would wipe an
+  // implementation (Bun 1.4), and undefined reads as "renamed".
+  renameAliasAnswer: (oldName: string, newName: string) => {
     if (!Object.hasOwn(mockAliases, oldName)) return { message: `Alias '${oldName}' not found.`, code: 'NOT_FOUND' };
     if (Object.hasOwn(mockAliases, newName)) return { message: `Alias '${newName}' already exists.`, code: 'INVALID_INPUT' };
     mockAliases[newName] = mockAliases[oldName];
     delete mockAliases[oldName];
     return undefined;
-  }),
+  },
   // #305 L32: one alias map here, so a removal leaves no global alias.
-  globalAliasesLeftByRemoval: vi.fn(() => []),
-  removalNotes: vi.fn(() => []),
+  globalAliasesLeftByRemoval: () => [],
+  removalNotes: () => [],
   renameAlias: vi.fn((oldName: string, newName: string) => {
     if (!(oldName in mockAliases)) return false;
     if (newName in mockAliases) return false;

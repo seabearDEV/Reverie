@@ -151,6 +151,13 @@ describe('L28 (#291 item 1): set --confirm -a <entry> flags the key and refuses 
     expect(Object.hasOwn(projectAliases(), 'b')).toBe(false);
   });
 
+  it('with a value: the stored value is still checked for an unresolved reference (#202)', () => {
+    const r = json(['set', 'a', 'echo ${nope}', '--confirm', '-a', 'b']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(valueOf(projectFile('a.json'))).toBe('echo ${nope}');
+    expect(warningText(r)).toContain('nope');
+  });
+
   it('text mode: the flag line, then the refusal on stderr', () => {
     const r = rvr(['set', 'a', '--confirm', '-a', 'b']);
     expect(r.status).toBe(1);
@@ -346,11 +353,22 @@ describe('L32 (#302): rm of a project entry names the global aliases it leaves',
     expect(warningText(r)).toContain("The global alias 'gk' still points at 'k.p', and in this project it now reaches the global entry 'k.p'");
   });
 
+  it("CLI: the note's remedy removes the global alias, and only it", () => {
+    ok(['set', '-G', 'k.p', 'gv']);
+    const r = json(['rm', 'k.p', '-f']);
+    const m = /To remove it too: `\S+ (alias remove -G gk)`\./.exec(warningText(r));
+    expect(m).not.toBeNull();
+    ok(m![1].split(' '));
+    expect(readJson(globalFile('_aliases.json'))).toEqual({});
+    expect(valueOf(globalFile('k.p.json'))).toBe('gv');
+  });
+
   it('MCP: reverie_remove adds a note', async () => {
     const s = await server();
     const r = await s.call('reverie_remove', { key: 'k.p' });
     expect(r.isError).toBeFalsy();
     expect(text(r)).toContain("note: The global alias 'gk' still points at 'k.p'");
+    expect(text(r)).toContain('To remove it too: reverie_alias_remove with alias "gk" and scope: "global".');
   });
 
   it('rm -G says nothing of it: the global store was written, its aliases with it', () => {

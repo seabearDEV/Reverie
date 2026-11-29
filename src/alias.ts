@@ -219,13 +219,15 @@ export function globalAliasesLeftByRemoval(key: string, scope?: Scope): GlobalAl
 /**
  * What a removal from the project store says of each global alias it left
  * (#305 L32), as a rename says it (renameNotes). `requested`: the scope the
- * removal was asked in — without one, or MCP scope "project"; `how`: the
- * global scope option on this surface.
+ * removal was asked in — without one, or MCP scope "project";
+ * `removeAlias`: how this surface removes that global alias. Not the
+ * removal again with the global scope: that removes the global *entry*
+ * of the key, when there is one, and leaves the alias.
  */
-export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'project', how: string): string[] {
+export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'project', removeAlias: (alias: string) => string): string[] {
   const asked = requested === 'project' ? 'a removal with scope: "project"' : 'a removal without a scope';
-  const tail = `${asked} removes only this project's aliases. To remove it too, pass ${how}.`;
   return left.map(({ alias, target, shadowedBy, reaches }) => {
+    const tail = `${asked} removes only this project's aliases. To remove it too: ${removeAlias(alias)}.`;
     const head = `The global alias '${alias}' still points at '${target}'`;
     if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${tail}`;
     if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${tail}`;

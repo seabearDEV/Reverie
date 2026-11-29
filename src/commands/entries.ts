@@ -733,7 +733,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
           }
           if (refused) {
             refuseAliasOnly(refused, `Only the alias was refused: ${flagged.message}`, flagged.result);
-            return;
+            return flagged.result;
           }
           return { ...flagged.result, ...(alias ? { alias } : {}) };
         }
@@ -841,8 +841,10 @@ export async function setEntry(key: string, value: string | undefined, force = f
     markValueStored();
     if (aliasWritten) console.log(`Alias '${aliasWritten}' added successfully.`);
     if (aliasRefused) {
+      // A result: the value was stored, and the caller's checks of a stored
+      // value (an unresolved reference, #202) still run.
       refuseAliasOnly(aliasRefused, `Only the alias was refused: the value was stored, and '${key}' now requires confirmation to run.`, { key, confirm: true });
-      return;
+      return { key, confirm: true };
     }
 
     if (confirm === false) {
@@ -1369,7 +1371,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
   }
   // #305 L32: a global alias of what was removed from the project is left; say so.
-  for (const note of removalNotes(globalAliasesLeftByRemoval(key, scope), 'auto', '-G')) printWarning(note);
+  const removeGlobalAlias = (alias: string) => `\`${getBinaryName()} alias remove -G ${alias}\``;
+  for (const note of removalNotes(globalAliasesLeftByRemoval(key, scope), 'auto', removeGlobalAlias)) printWarning(note);
   return { key, removed: true, ...(hidden.length > 0 && { hidden }) };
 }
 
