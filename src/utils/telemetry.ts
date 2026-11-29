@@ -1,5 +1,5 @@
 import path from 'path';
-import { getDataDirectory, findProjectFile } from './paths';
+import { getDataDirectory, projectStoreInUse } from './paths';
 import { getSessionId, isSessionDetected } from './session';
 import { createJsonlLog } from './jsonl';
 import { isTestRun } from './testTraffic';
@@ -409,7 +409,7 @@ export function logToolCall(tool: string, key?: string, source: 'mcp' | 'cli' = 
   let project = extras?.project;
   if (project === undefined) {
     try {
-      const pf = findProjectFile();
+      const pf = projectStoreInUse();   // #305 L49: the store's, as logAudit does
       project = pf ? path.dirname(pf) : undefined;
     } catch { /* best-effort */ }
   }

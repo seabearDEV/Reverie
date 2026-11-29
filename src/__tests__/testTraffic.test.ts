@@ -9,6 +9,7 @@ let tmpDir: string;
 vi.mock('../utils/paths', () => ({
   getDataDirectory: () => tmpDir,
   findProjectFile: () => null,
+  projectStoreInUse: () => null,
 }));
 
 import { isTestRun } from '../utils/testTraffic';

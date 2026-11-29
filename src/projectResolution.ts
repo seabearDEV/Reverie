@@ -17,6 +17,7 @@
  * See `docs/design-99-project-resolution-refusal.md` for the full design.
  */
 
+import path from 'path';
 import {
   findProjectFileWithDiagnostic,
   ResolverDiagnostic,
@@ -52,15 +53,30 @@ export class ProjectResolutionError extends Error {
 }
 
 /**
- * Whether the store has a project store — its own lookup, the one every
- * load and save uses. Registered by store.ts (this module cannot import it:
- * store.ts imports this one). Unset — a test that mocks the store — the
- * write resolves as before.
+ * The store's project store directory, or null for none — its own lookup,
+ * the one every load and save uses. Registered by store.ts (this module
+ * cannot import it: store.ts imports this one). Unset — a test that mocks
+ * the store — the write resolves as before.
  */
-let storeHasProject: (() => boolean) | undefined;
+let storeProjectDir: (() => string | null) | undefined;
 
-export function registerProjectStoreLookup(lookup: () => boolean): void {
-  storeHasProject = lookup;
+export function registerProjectStoreLookup(lookup: () => string | null): void {
+  storeProjectDir = lookup;
+}
+
+/**
+ * Is `found`, what a fresh lookup finds, a project the store is not using?
+ * Yes when the store has no project store, or (#305 L48, owner decision
+ * 2026-11-28) when the fresh lookup finds another store directory: a nearer
+ * project that appeared under a long-lived server. A legacy `.codexcli.json`
+ * the store's walk passes over for a farther `.reverie/` is not one: the
+ * store has always used that `.reverie/`.
+ */
+function storeNotUsing(found: string): boolean {
+  if (storeProjectDir === undefined) return false;
+  const dir = storeProjectDir();
+  if (dir === null) return true;
+  return path.basename(found) === '.reverie' && path.resolve(found) !== path.resolve(dir);
 }
 
 /**
@@ -76,10 +92,10 @@ export function registerProjectStoreLookup(lookup: () => boolean): void {
  * checked by `resolveStore` on every load and save), so a project write
  * never lands in the global store (#294, #296).
  *
- * Auto resolves to `'project'` only when the store has a project store too.
+ * Auto resolves to `'project'` only when the store uses the project found.
  * This lookup is uncached and the store's is cached, so they can disagree:
- * an MCP server that started outside a project does not see one created
- * since, and a legacy `.codexcli.json` that cannot be migrated is found
+ * an MCP server does not see a project created since it started, or a
+ * nearer one (#305 L48), and a legacy `.codexcli.json` that cannot be migrated is found
  * here but gives the store nothing. The write used to resolve to 'project'
  * here and land in the global store there, its checks looking at one store
  * and its saves at another — the #294 class. It refuses now and changes
@@ -90,14 +106,26 @@ export function resolveScopeForWrite(scope: Scope | undefined): Exclude<Scope, '
   // scope is undefined or 'auto'
   const { path: projectPath, diagnostic } = findProjectFileWithDiagnostic();
   if (!projectPath) throw new ProjectResolutionError(diagnostic);
-  if (storeHasProject !== undefined && !storeHasProject()) {
-    throw new ProjectResolutionError(diagnostic, 'auto', projectPath);
-  }
+  if (storeNotUsing(projectPath)) throw new ProjectResolutionError(diagnostic, 'auto', projectPath);
   return 'project';
 }
 
 /**
- * A project the resolver finds (uncached) that the store has no store for —
+ * Would a write in the default scope refuse here? `rescuedByExplicitGlobal`
+ * (#99) records a scope:"global" / -G write that would have: the same
+ * answer resolveScopeForWrite gives, not a third lookup (#305 L49).
+ */
+export function autoWriteRefused(): boolean {
+  try {
+    resolveScopeForWrite(undefined);
+    return false;
+  } catch (err) {
+    return err instanceof ProjectResolutionError;   // a label: it never fails the call
+  }
+}
+
+/**
+ * A project the resolver finds (uncached) that the store is not using —
  * the case resolveScopeForWrite refuses an auto write for — or undefined.
  * The run gates fail closed on it: that project's confirmation list was
  * never read, so "no flag" proves nothing (an MCP server that started
@@ -105,9 +133,9 @@ export function resolveScopeForWrite(scope: Scope | undefined): Exclude<Scope, '
  * created since gates).
  */
 export function unusedProjectStore(): string | undefined {
-  if (storeHasProject === undefined) return undefined;
+  if (storeProjectDir === undefined) return undefined;
   const { path: found } = findProjectFileWithDiagnostic();
-  return found && !storeHasProject() ? found : undefined;
+  return found && storeNotUsing(found) ? found : undefined;
 }
 
 /** Why a run is gated while unusedProjectStore() names `found`. */
@@ -175,6 +203,9 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
     lines.push(`  4. Walk up from ${d.startedFrom}${tail}`);
   } else {
     lines.push('  4. Walk up: skipped (earlier resolver branch short-circuited)');
+  }
+  if (d.passedGlobalDataDir !== undefined) {
+    lines.push(`  (passed over ${d.passedGlobalDataDir}: the global data directory is never a project store)`);
   }
 
   lines.push('');

@@ -7,10 +7,10 @@ import { sanitizeValue, sanitizeParams, logAudit } from './audit';
 import { logToolCall, classifyOp, TelemetryEntry, TelemetryExtras, extractNamespace, keyIsEntryKey, appendMissPath } from './telemetry';
 import { recordCliWrite, trackCliMissPath } from './sessionState';
 import { formatWriteAmpWarning, takeValueStored, writeAmpStore, WriteAmpResult } from './writeAmp';
-import { findProjectFile } from '../store';
 import { startResponseMeasure, addResponseBytes, endResponseMeasure } from './responseMeasure';
 import { resolveAgentIdentity } from './agentIdentity';
-import { ProjectResolutionError } from '../projectResolution';
+import { ProjectResolutionError, autoWriteRefused } from '../projectResolution';
+import { projectStoreInUse } from './paths';
 import { isStoreIoError } from './storeWriteError';
 import { KeyCollisionError } from './keyCollision';
 import { loadConfig } from '../config';
@@ -440,7 +440,7 @@ export async function withCliInstrumentation<T>(
       try {
         // Counted per store: the same key in another project, or in the
         // global store, is another entry.
-        writeAmp = recordCliWrite(ctx.key, Date.now(), writeAmpStore(scope, findProjectFile()));
+        writeAmp = recordCliWrite(ctx.key, Date.now(), writeAmpStore(scope, projectStoreInUse()));
       } catch { /* guardrail bookkeeping must not break a set */ }
       if (writeAmp) {
         const message = formatWriteAmpWarning(writeAmp);
@@ -485,15 +485,16 @@ export async function withCliInstrumentation<T>(
       }
     }
 
-    // Telemetry
-    const projectFile = findProjectFile();
+    // Telemetry. #305 L49: the project store the store uses, not what a
+    // lookup finds (a legacy file that could not be migrated is none).
+    const projectFile = projectStoreInUse();
     const resolvedScope: 'project' | 'global' | undefined = scope === 'auto'
       ? (projectFile ? 'project' : 'global')
       : scope;
     // #99: rescuedByExplicitGlobal — the call succeeded with explicit
-    // scope:'global' but would have refused under scope:'auto' because
-    // project resolution failed. Mirrors the MCP-side telemetry signal.
-    const rescuedByExplicitGlobal = isWrite && scope === 'global' && !projectFile ? true : undefined;
+    // scope:'global' but would have refused under scope:'auto': the same
+    // answer resolveScopeForWrite gives. Mirrors the MCP-side telemetry signal.
+    const rescuedByExplicitGlobal = isWrite && scope === 'global' && autoWriteRefused() ? true : undefined;
     // Shape/degradation signals recorded by the command (#188): the same
     // fields the MCP wrapper gets through its guardrail channel.
     const signals = takeSignals();

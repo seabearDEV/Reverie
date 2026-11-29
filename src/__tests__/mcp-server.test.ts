@@ -246,6 +246,7 @@ vi.mock('../utils/paths', () => ({
   getGlobalStoreDirPath: vi.fn(() => '/mock/store'),
   findProjectFile: vi.fn(() => null),
   findProjectStoreDir: vi.fn(() => null),
+  projectStoreInUse: vi.fn(() => null),
   clearProjectFileCache: vi.fn(),
 }));
 
@@ -1641,8 +1642,9 @@ describe('MCP Server Tools', () => {
     });
 
     it('the same key in another store has its own counter', async () => {
-      const storeModule = await import('../store');
-      const findProjectFileMock = storeModule.findProjectFile as ReturnType<typeof vi.fn>;
+      // The project reverie_set names is the store's (#305 L49).
+      const pathsModule = await import('../utils/paths');
+      const findProjectFileMock = pathsModule.projectStoreInUse as ReturnType<typeof vi.fn>;
       try {
         findProjectFileMock.mockReturnValue('/proj/a/.reverie');
         await toolHandlers['reverie_set']({ key: 'project.inFlight', value: 'a1' });

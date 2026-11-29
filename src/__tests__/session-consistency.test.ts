@@ -7,6 +7,7 @@ let tmpDir: string;
 vi.mock('../utils/paths', () => ({
   getDataDirectory: () => tmpDir,
   findProjectFile: () => null,
+  projectStoreInUse: () => null,
 }));
 
 vi.mock('../utils/crypto', () => ({

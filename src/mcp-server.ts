@@ -42,9 +42,10 @@ import { chainMemberContext, typedContext } from "./utils/nameResolver";
 import {
   ensureDataDirectoryExists,
   setProjectRootOverride,
+  projectStoreInUse,
 } from "./utils/paths";
 import { fileURLToPath } from "url";
-import { findProjectFile, hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
+import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
 import { resetSections } from "./utils/resetSections";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
@@ -64,7 +65,7 @@ import { resolveAgentIdentity } from "./utils/agentIdentity";
 import { logAudit, queryAuditLog, sanitizeParams, getAuditPath } from "./utils/audit";
 import { formatStatsReport } from "./commands/statsReport";
 import type { ErrorCode } from "./utils/output";
-import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason } from "./projectResolution";
+import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, autoWriteRefused } from "./projectResolution";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
 import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, type UnreadableFile } from "./utils/unreadable";
@@ -394,11 +395,11 @@ server.tool = ((...args: any[]) => {
     const isWrite = op === 'write' || op === 'exec' || op === 'remove';
 
     // #99: detect the "rescued by explicit scope:'global'" path. If the
-    // caller passed scope:'global' AND project resolution would have
-    // failed, the call would have refused under scope:'auto'. We capture
-    // this so telemetry can measure how often the escape hatch is used.
+    // caller passed scope:'global' AND the call would have refused under
+    // scope:'auto' (#305 L49: the same answer, not a separate lookup). We
+    // capture this so telemetry can measure how often the escape hatch is used.
     const explicitGlobal = (params.scope as string | undefined) === 'global';
-    const rescuedByExplicitGlobal = isWrite && explicitGlobal && !findProjectFile() ? true : undefined;
+    const rescuedByExplicitGlobal = isWrite && explicitGlobal && autoWriteRefused() ? true : undefined;
 
     // Capture before-value for writes
     let before: string | undefined;
@@ -488,8 +489,9 @@ server.tool = ((...args: any[]) => {
       // Consume any guardrail signals stashed by the handler (#100/#101).
       const guardrails = guardrailSignals;
 
-      // Telemetry (enriched, moved here so we have duration + metrics)
-      const projectFile = findProjectFile();
+      // Telemetry (enriched, moved here so we have duration + metrics).
+      // #305 L49: the project store the store uses, as the audit row says.
+      const projectFile = projectStoreInUse();
       const telemetryExtras: TelemetryExtras = {
         duration,
         hit,
@@ -605,8 +607,9 @@ server.tool(
         setAlias(alias, resolved, scope);
       }
       // Surface where the write actually landed. scope:"project" means the
-      // project store: with no project the call was refused (#294).
-      const projectFile = findProjectFile();
+      // project store: with no project the call was refused (#294). The
+      // path is the store's (#305 L49).
+      const projectFile = projectStoreInUse();
       const wroteTo: 'project' | 'global' =
         scope === 'project' ? 'project' :
         scope === 'global' ? 'global' :
@@ -1810,11 +1813,13 @@ server.tool(
   },
   async ({ scope: scopeParam, tier, sizeOnly }) => {
     try {
-      const projectFile = findProjectFile();
-      const hasProject = !!projectFile;
       // The scope a store is read in: a project file the store cannot use is
-      // no project store, and the default scope reads the global one.
-      const effectiveScope: Scope = scopeParam ?? (hasProjectStore() ? 'project' : 'auto');
+      // no project store, and the default scope reads the global one. The
+      // header names that store (#305 L49), not what a lookup finds.
+      const storeHasProject = hasProjectStore();
+      const projectFile = storeHasProject ? projectStoreInUse() : null;
+      const hasProject = !!projectFile;
+      const effectiveScope: Scope = scopeParam ?? (storeHasProject ? 'project' : 'auto');
 
       const flat = getEntriesFlat(effectiveScope);
       const effectiveTier = tier ?? 'standard';
