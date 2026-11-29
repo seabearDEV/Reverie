@@ -105,16 +105,63 @@ describe('createAutoBackup — global scope', () => {
     }
   });
 
-  it('refuses a symlinked .backups dir (#282)', () => {
-    fs.writeFileSync(path.join(tmpDir, 'data.json'), '{}');
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-backup-outside-'));
-    try {
+  // #285 (ledger L57, owner decision 2026-11-29): the global backups dir is
+  // the user's own, so a link to a directory is followed. The project one
+  // still refuses (see the project-scope tests below).
+  describe('a symlinked .backups dir (#285)', () => {
+    let outside: string;
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'data.json'), '{}');
+      outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-backup-outside-'));
+    });
+    afterEach(() => { fs.rmSync(outside, { recursive: true, force: true }); });
+
+    it('a link to a directory: the backup is written there', () => {
       fs.symlinkSync(outside, path.join(tmpDir, '.backups'));
-      expect(() => createAutoBackup('pre-reset', 'global')).toThrow(/\.backups is a symbolic link/);
-      expect(fs.readdirSync(outside)).toEqual([]);
-    } finally {
-      fs.rmSync(outside, { recursive: true, force: true });
-    }
+
+      const created = createAutoBackup('pre-reset', 'global');
+
+      expect(created).toBeTruthy();
+      expect(fs.lstatSync(path.join(tmpDir, '.backups')).isSymbolicLink()).toBe(true);
+      expect(fs.readdirSync(outside)).toEqual([path.basename(created!)]);
+      expect(fs.readFileSync(path.join(outside, path.basename(created!), 'data.json'), 'utf8')).toBe('{}');
+    });
+
+    it('rotation through the link deletes only the backups it made', () => {
+      fs.symlinkSync(outside, path.join(tmpDir, '.backups'));
+      const keep = ['notes', 'pre-reset-2019-01-01T00-00-00'];
+      fs.mkdirSync(path.join(outside, keep[0], 'store'), { recursive: true });
+      fs.mkdirSync(path.join(outside, keep[1]));
+      const ancient = new Date(2001, 0, 1);
+      for (const name of keep) fs.utimesSync(path.join(outside, name), ancient, ancient);
+      for (let i = 0; i < 5; i++) {
+        const dir = path.join(outside, `pre-reset-2020-01-0${i + 1}T00-00-00`);
+        fs.mkdirSync(path.join(dir, 'store'), { recursive: true });
+        fs.utimesSync(dir, new Date(2020, 0, 1 + i), new Date(2020, 0, 1 + i));
+      }
+
+      const created = createAutoBackup('pre-reset', 'global');
+
+      const remaining = fs.readdirSync(outside);
+      for (const name of keep) expect(remaining).toContain(name);
+      expect(remaining.filter(n => n.startsWith('pre-reset-2020')).sort()).toEqual(['pre-reset-2020-01-04T00-00-00', 'pre-reset-2020-01-05T00-00-00']);
+      expect(remaining).toContain(path.basename(created!));
+    });
+
+    it('a dangling link: refused, nothing created through it', () => {
+      const nowhere = path.join(outside, 'nowhere');
+      fs.symlinkSync(nowhere, path.join(tmpDir, '.backups'));
+      expect(() => createAutoBackup('pre-reset', 'global')).toThrow(/\.backups is a symbolic link to no directory/);
+      expect(fs.existsSync(nowhere)).toBe(false);
+    });
+
+    it('a link to a file: refused, the file untouched', () => {
+      const file = path.join(outside, 'file');
+      fs.writeFileSync(file, 'x');
+      fs.symlinkSync(file, path.join(tmpDir, '.backups'));
+      expect(() => createAutoBackup('pre-reset', 'global')).toThrow(/\.backups is a symbolic link to no directory/);
+      expect(fs.readFileSync(file, 'utf8')).toBe('x');
+    });
   });
 
   it('backs up legacy files when they exist', () => {
