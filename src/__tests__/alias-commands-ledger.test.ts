@@ -236,6 +236,21 @@ describe('L30 (#302): the CLI audit row resolves the typed name once', () => {
     expect(row?.before).toBe('B');
   });
 
+  it('confirm set a: the before- and after-value are both the entry flagged (b)', () => {
+    const r = json(['confirm', 'set', 'a']);
+    expect(r.ok).toBe(true);
+    const row = auditRows('reverie_confirm_set').pop() as AuditRow & { redundant?: boolean };
+    expect(row?.key).toBe('b');
+    expect(row?.before).toBe('B');
+    expect(row?.after).toBe('B');
+    expect(row?.redundant).toBe(true);
+  });
+
+  it('rename -a keeps the before-value it had: the name there is the alias, resolved once (a -> b)', () => {
+    expect(json(['rename', '-a', 'a', 'a2']).ok).toBe(true);
+    expect(auditRows('reverie_rename').pop()?.before).toBe('B');
+  });
+
   it('copy a: the after-value is the entry copied (b)', () => {
     const r = json(['copy', 'a', 'd']);
     expect(r.ok).toBe(true);

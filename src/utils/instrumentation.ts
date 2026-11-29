@@ -95,6 +95,8 @@ export interface AfterValueInputs {
   /** Target path for alias_set. */
   aliasPath?: string | undefined;
   key?: string | undefined;
+  /** `key` is already the resolved entry key (captureValue's `keyResolved`, #305 L30). */
+  keyResolved?: boolean | undefined;
   scope: Scope;
 }
 
@@ -110,8 +112,9 @@ export function deriveAfterValue(tool: string, inputs: AfterValueInputs): string
   if (tool === 'reverie_rename') return inputs.before; // Rename preserves the value
   if (tool === 'reverie_remove' || tool === 'reverie_alias_remove' || tool === 'reverie_config_unset') return undefined; // Deleted
   if (tool === 'reverie_alias_set') return inputs.aliasPath;
-  // Fallback: re-read (only for unexpected tool names)
-  return captureValue(tool, inputs.key, inputs.scope);
+  // Fallback: re-read (only for unexpected tool names — confirm_set and
+  // confirm_remove among them), resolved as the before-value was.
+  return captureValue(tool, inputs.key, inputs.scope, inputs.keyResolved);
 }
 
 /**
@@ -358,6 +361,7 @@ export async function withCliInstrumentation<T>(
         copySourceValue,
         aliasPath: (ctx.params?.path as string | undefined) ?? (ctx.params?.target as string | undefined),
         key: ctx.key,
+        keyResolved: ctx.keyResolved,
         scope,
       });
     } else if (isWrite && BULK_OPS.has(ctx.tool) && success) {
