@@ -241,6 +241,9 @@ export function getProjectRootOverride(): string | null {
  *    project store (stopped at the true filesystem root `/`).
  *  - `walkStoppedAtGlobalDir`: walk-up was stopped early because it reached
  *    the Reverie global data directory before finding a project store.
+ *  - `passedGlobalDataDir`: the global data directory, where the walk or
+ *    RVR_PROJECT would have found it as a project store (#305 L59). Absent
+ *    otherwise.
  */
 export interface ResolverDiagnostic {
   rvrNoProject: boolean;
@@ -250,6 +253,41 @@ export interface ResolverDiagnostic {
   startedFrom: string;
   walkReachedRoot: boolean;
   walkStoppedAtGlobalDir: boolean;
+  passedGlobalDataDir?: string | undefined;
+}
+
+/**
+ * Is `p` the global data directory? It is never a project store (#305 L59,
+ * owner decision 2026-11-29). Its name is `.reverie`, as a project store's
+ * is, so from a directory under $HOME with no nearer project the walk found
+ * `~/.reverie` and took it for one: unscoped writes landed beside
+ * config.json, a reset removed config.json, and `init --remove` deleted the
+ * whole data directory. The same directory under another spelling (a
+ * symlink, letter case) is caught by device and inode.
+ */
+export function isGlobalDataDirectory(p: string): boolean {
+  const dataDir = getDataDirectory();
+  if (path.resolve(p) === path.resolve(dataDir)) return true;
+  try {
+    const a = fs.statSync(p);
+    const b = fs.statSync(dataDir);
+    // A stat with no identity proves nothing.
+    return typeof a.ino === 'number' && typeof a.dev === 'number' && a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The directory whose `.reverie` an RVR_PROJECT value names: the value's
+ * parent for a store directory (`.reverie`, legacy `.codexcli`) or a legacy
+ * `.codexcli.json` file, else the value itself.
+ */
+function envProjectLevel(resolved: string): string {
+  const base = path.basename(resolved);
+  if (base === PROJECT_DIR_NAME || base === LEGACY_PROJECT_DIR_NAME) return path.dirname(resolved);
+  if (fs.existsSync(resolved) && !isDirectorySafe(resolved)) return path.dirname(resolved);
+  return resolved;
 }
 
 /**
@@ -317,6 +355,13 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
   // 2. RVR_PROJECT explicit path
   if (rvrProject !== undefined) {
     const resolved = path.resolve(rvrProject);
+    // #305 L59: the global data directory is no project store, named or not.
+    const envLevelStore = path.join(envProjectLevel(resolved), PROJECT_DIR_NAME);
+    if (isGlobalDataDirectory(envLevelStore)) {
+      diagnostic.rvrProjectFailed = true;
+      diagnostic.passedGlobalDataDir = envLevelStore;
+      return { path: null, diagnostic };
+    }
     // Direct hit: resolved IS a .reverie directory
     try {
       if (
@@ -387,19 +432,26 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
     // Prefer canonical `.reverie/` over legacy `.codexcli/` (with migration)
     // over legacy `.codexcli.json` (single-file format, migrated by store.ts).
     const reverieCandidate = path.join(dir, PROJECT_DIR_NAME);
-    if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
-      return { path: reverieCandidate, diagnostic };
-    }
+    // #305 L59: the directory that holds the global data directory ($HOME,
+    // by default) is passed over whole: its `.reverie` is the data directory,
+    // and a legacy `.codexcli` there is the old global one.
+    if (isGlobalDataDirectory(reverieCandidate)) {
+      diagnostic.passedGlobalDataDir = reverieCandidate;
+    } else {
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        return { path: reverieCandidate, diagnostic };
+      }
 
-    const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
-    if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-      migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
-      return { path: reverieCandidate, diagnostic };
-    }
+      const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
+      if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
+        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
+        return { path: reverieCandidate, diagnostic };
+      }
 
-    const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
-    if (fs.existsSync(fileCandidate)) {
-      return { path: fileCandidate, diagnostic };
+      const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
+      if (fs.existsSync(fileCandidate)) {
+        return { path: fileCandidate, diagnostic };
+      }
     }
 
     const parent = path.dirname(dir);
@@ -552,6 +604,12 @@ export function findProjectStoreDir(): string | null {
   if (envPath) {
     const resolved = path.resolve(envPath);
 
+    // #305 L59: the global data directory is no project store, named or not.
+    if (isGlobalDataDirectory(path.join(envProjectLevel(resolved), PROJECT_DIR_NAME))) {
+      projectStoreDirCache = '';
+      return null;
+    }
+
     // Direct hit: resolved IS a `.reverie` directory
     if (fs.existsSync(resolved) && isRealDirectory(resolved) && path.basename(resolved) === PROJECT_DIR_NAME) {
       projectStoreDirCache = resolved;
@@ -600,24 +658,27 @@ export function findProjectStoreDir(): string | null {
     }
 
     const reverieCandidate = path.join(dir, PROJECT_DIR_NAME);
-    try {
-      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
-        projectStoreDirCache = reverieCandidate;
-        return reverieCandidate;
+    // #305 L59: passed over whole, as in resolveProjectFile.
+    if (!isGlobalDataDirectory(reverieCandidate)) {
+      try {
+        if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+          projectStoreDirCache = reverieCandidate;
+          return reverieCandidate;
+        }
+      } catch {
+        // stat failed — ignore and keep walking
       }
-    } catch {
-      // stat failed — ignore and keep walking
-    }
 
-    const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
-    try {
-      if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
-        projectStoreDirCache = reverieCandidate;
-        return reverieCandidate;
+      const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
+      try {
+        if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
+          projectStoreDirCache = reverieCandidate;
+          return reverieCandidate;
+        }
+      } catch {
+        // stat failed — ignore and keep walking
       }
-    } catch {
-      // stat failed — ignore and keep walking
     }
 
     const parent = path.dirname(dir);

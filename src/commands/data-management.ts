@@ -14,7 +14,7 @@ import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
 import { assertNotTestCheckout } from '../utils/directoryStore';
-import { findProjectStoreDir, getDataDirectory } from '../utils/paths';
+import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
 import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
 import { ProjectResolutionError, resolveScopeForWrite } from '../projectResolution';
 import { wrapExport, tryUnwrapImport } from '../utils/envelope';
@@ -805,6 +805,10 @@ function mergeScaffoldEntries(discovered: ScaffoldEntry[]): number {
 function initTargetUnused(cwd: string, target: string): string | undefined {
   if (process.env.RVR_NO_PROJECT) {
     return `Cannot initialize: RVR_NO_PROJECT is set, so no project store is used and the one init would create in ${cwd} would be ignored. Unset RVR_NO_PROJECT and retry. Nothing was created.`;
+  }
+  // #305 L59: in $HOME, ./.reverie is the global data directory.
+  if (isGlobalDataDirectory(target)) {
+    return `Cannot initialize: ${target} is the global data directory, which is never a project store. Run init in a project directory. Nothing was created.`;
   }
   const envPath = process.env.RVR_PROJECT;
   if (envPath) {

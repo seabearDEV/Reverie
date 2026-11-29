@@ -7,7 +7,6 @@ import { sanitizeValue, sanitizeParams, logAudit } from './audit';
 import { logToolCall, classifyOp, TelemetryEntry, TelemetryExtras, extractNamespace, keyIsEntryKey, appendMissPath } from './telemetry';
 import { recordCliWrite, trackCliMissPath } from './sessionState';
 import { formatWriteAmpWarning, takeValueStored, writeAmpStore, WriteAmpResult } from './writeAmp';
-import { findProjectFile } from '../store';
 import { startResponseMeasure, addResponseBytes, endResponseMeasure } from './responseMeasure';
 import { resolveAgentIdentity } from './agentIdentity';
 import { ProjectResolutionError, autoWriteRefused } from '../projectResolution';
@@ -441,7 +440,7 @@ export async function withCliInstrumentation<T>(
       try {
         // Counted per store: the same key in another project, or in the
         // global store, is another entry.
-        writeAmp = recordCliWrite(ctx.key, Date.now(), writeAmpStore(scope, findProjectFile()));
+        writeAmp = recordCliWrite(ctx.key, Date.now(), writeAmpStore(scope, projectStoreInUse()));
       } catch { /* guardrail bookkeeping must not break a set */ }
       if (writeAmp) {
         const message = formatWriteAmpWarning(writeAmp);

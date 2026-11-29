@@ -178,6 +178,14 @@ describe('L47: a project removed under a running MCP server', () => {
     expect(g.isError, g.content[0].text).toBeFalsy();
     expect(fs.existsSync(path.join(dataDir, 'store', 'n.g.json'))).toBe(true);
     expect(fs.existsSync(store)).toBe(false);
+
+    // L49: the rows name no project, as the store uses none.
+    const n = countRows('audit.jsonl', 'reverie_get', 'mcp');
+    expect((await session.call('reverie_get', { key: 'ent.a' })).content[0].text).toBe('ent.a: hello');
+    expect((await lastRow('audit.jsonl', 'reverie_get', 'mcp', n)).project).toBeUndefined();
+    const t = await lastRow('telemetry.jsonl', 'reverie_get', 'mcp', 0);
+    expect(t.project).toBeUndefined();
+    expect(t.scope).toBe('global');
   });
 });
 
@@ -384,6 +392,115 @@ describe('L53: rvr init with RVR_PROJECT naming another project', () => {
     expect(fs.existsSync(path.join(cwd, '.reverie', 'context.initialized.json'))).toBe(true);
     expect(snapshot(path.join(other, '.reverie'))).not.toHaveProperty(['context.initialized.json']);
   });
+});
+
+// L59 (added from the PR 7 review; owner decision 2026-11-29): from a
+// directory under $HOME with no nearer project, the walk took ~/.reverie, the
+// global data directory, for the project store. Unscoped writes landed beside
+// config.json, a reset removed config.json, and `init --remove` deleted the
+// whole data directory.
+describe('L59: the global data directory is never a project store', () => {
+  let h: string;
+  let work: string;
+  let data: string;
+
+  function homeEnv(mode: 'default' | 'explicit', extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    const e = env(extra) as Record<string, string | undefined>;
+    e.HOME = h;
+    if (mode === 'default') delete e.RVR_DATA_DIR;
+    else e.RVR_DATA_DIR = data;
+    return e as NodeJS.ProcessEnv;
+  }
+
+  function at(mode: 'default' | 'explicit', args: string[], opts: { cwd?: string; extra?: Record<string, string> } = {}) {
+    const r = spawnSync('bun', [CLI, '--json', ...args], { cwd: opts.cwd ?? work, env: homeEnv(mode, opts.extra), input: '' });
+    return { envelope: JSON.parse(r.stdout.toString()) as Envelope, status: r.status };
+  }
+
+  /** The data directory, its logs left out. */
+  function dataState(): Record<string, string> {
+    const logs = /^(audit\.jsonl|telemetry\.jsonl|miss-paths\.jsonl|sessions)(\/|$)/;
+    return Object.fromEntries(Object.entries(snapshot(data)).filter(([k]) => !logs.test(k)));
+  }
+
+  for (const mode of ['default', 'explicit'] as const) {
+    describe(`with RVR_DATA_DIR ${mode === 'default' ? 'unset' : '= $HOME/.reverie'}`, () => {
+      beforeEach(() => {
+        h = path.join(root, 'h');
+        work = path.join(h, 'work');
+        data = path.join(h, '.reverie');
+        fs.mkdirSync(work, { recursive: true });
+        // Before anything writes: this build must use the temp HOME's data directory.
+        const info = at(mode, ['info']);
+        expect(JSON.stringify(info.envelope.result)).toContain(data);
+        expect(at(mode, ['set', '-G', 'g.x', 'v']).envelope.ok).toBe(true);
+        expect(at(mode, ['config', 'set', 'colors', 'false']).envelope.ok).toBe(true);
+        expect(fs.existsSync(path.join(data, 'store', 'g.x.json'))).toBe(true);
+        expect(fs.existsSync(path.join(data, 'config.json'))).toBe(true);
+      });
+
+      it('CLI: no project; unscoped writes and a reset refuse; init --remove finds nothing; -G works', () => {
+        expect((at(mode, ['info']).envelope.result as { projectFile?: unknown }).projectFile ?? null).toBeNull();
+        const before = dataState();
+        const set = at(mode, ['set', 'x.y', 'v']);
+        expect(set.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+        expect(set.envelope.error?.message).toContain('the global data directory is never a project store');
+        expect(at(mode, ['data', 'reset', 'entries', '--force']).envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+        const removed = at(mode, ['init', '--remove']);
+        expect(removed.envelope.error?.code).toBe('NOT_FOUND');
+        expect(dataState()).toEqual(before);
+        expect(fs.existsSync(path.join(h, '.reverie.backups'))).toBe(false);
+        expect(at(mode, ['set', '-G', 'k.v', 'val']).envelope.ok).toBe(true);
+        expect(fs.existsSync(path.join(data, 'store', 'k.v.json'))).toBe(true);
+      });
+
+      it('RVR_PROJECT naming $HOME or the data directory names no project store', () => {
+        for (const named of [h, data]) {
+          const before = dataState();
+          const set = at(mode, ['set', 'x.y', 'v'], { extra: { RVR_PROJECT: named } });
+          expect(set.envelope.error?.code, named).toBe('PROJECT_UNRESOLVED');
+          expect(at(mode, ['init', '--remove'], { extra: { RVR_PROJECT: named } }).envelope.error?.code, named).toBe('NOT_FOUND');
+          expect(dataState(), named).toEqual(before);
+        }
+      });
+
+      it('rvr init in $HOME refuses before creating anything', () => {
+        const before = dataState();
+        const r = at(mode, ['init'], { cwd: h });
+        expect(r.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+        expect(r.envelope.error?.message).toContain('never a project store');
+        expect(r.status).toBe(1);
+        expect(dataState()).toEqual(before);
+        for (const made of ['CLAUDE.md', 'AGENTS.md', '.reverie.backups']) expect(fs.existsSync(path.join(h, made)), made).toBe(false);
+      });
+
+      it('a project under $HOME is found as before', () => {
+        const proj = path.join(h, 'proj');
+        const sub = path.join(proj, 'sub');
+        fs.mkdirSync(sub, { recursive: true });
+        const r = spawnSync('bun', [CLI, 'init', '--no-scan', '--no-claude', '--no-agents'], { cwd: proj, env: homeEnv(mode), input: '' });
+        expect(r.status, r.stderr.toString()).toBe(0);
+        expect(at(mode, ['set', 'x.y', 'v'], { cwd: sub }).envelope.ok).toBe(true);
+        expect(fs.existsSync(path.join(proj, '.reverie', 'x.y.json'))).toBe(true);
+      });
+
+      it('MCP: a server under $HOME, by cwd or by launcher hint, has no project', async () => {
+        for (const opts of [{ cwd: work, extra: {} }, { cwd: root, extra: { RVR_PROJECT_DIR: h } }]) {
+          const session = await openMcpSession({ cwd: opts.cwd, env: homeEnv(mode, opts.extra) });
+          try {
+            const what = JSON.stringify(opts.extra);
+            const before = dataState();
+            const set = await session.call('reverie_set', { key: 'x.y', value: 'v' });
+            expect(mcpBlock(set).code, what).toBe('PROJECT_UNRESOLVED');
+            expect((await session.call('reverie_context', {})).content[0].text, what).toContain('[project: NONE');
+            expect(dataState(), what).toEqual(before);
+          } finally {
+            session.close();
+          }
+        }
+      });
+    });
+  }
 });
 
 // What PR 7 must leave as it was.

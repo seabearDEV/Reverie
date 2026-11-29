@@ -204,6 +204,9 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
   } else {
     lines.push('  4. Walk up: skipped (earlier resolver branch short-circuited)');
   }
+  if (d.passedGlobalDataDir !== undefined) {
+    lines.push(`  (passed over ${d.passedGlobalDataDir}: the global data directory is never a project store)`);
+  }
 
   lines.push('');
   lines.push('Choose one to proceed:');
