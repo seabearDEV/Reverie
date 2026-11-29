@@ -45,20 +45,32 @@ function inGitWorkTree(dir: string): boolean {
 }
 
 /**
+ * Where git is started from: the home directory, or — where that does not
+ * exist (a service account's `/nonexistent`) — the root of the filesystem
+ * the store is on. A missing working directory fails the spawn before git
+ * runs, which read as "no git" and turned the check off (#315 D1).
+ */
+function spawnDir(dir: string): string {
+  const home = os.homedir();
+  if (home && fs.existsSync(home)) return home;
+  return path.parse(path.resolve(dir)).root;
+}
+
+/**
  * The entry keys git's index holds for the store directory `dir`, or
  * undefined when it cannot say (no git, not a work tree, a timeout). No
  * shell; `-z` keeps every name byte for byte. git is started from the home
- * directory and pointed at the store with `-C`: a program is looked up in
- * the working directory first on some systems (Windows), and the store is
- * the repository's to fill. core.fsmonitor is off: it names a program for
- * git to start, and a repository's config could set one.
+ * directory (spawnDir) and pointed at the store with `-C`: a program is
+ * looked up in the working directory first on some systems (Windows), and
+ * the store is the repository's to fill. core.fsmonitor is off: it names a
+ * program for git to start, and a repository's config could set one.
  */
 export function gitTrackedEntryKeys(dir: string): string[] | undefined {
   if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
     r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.'], {
-      cwd: os.homedir(),
+      cwd: spawnDir(dir),
       timeout: GIT_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,

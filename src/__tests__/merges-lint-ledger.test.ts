@@ -421,6 +421,18 @@ describe.skipIf(!haveGit)('L44 (#301): keys that differ only by case, both track
     expect(text(await s.call('reverie_context', {}))).toMatch(/warning: 1 pair of keys cannot both be stored: 'Foo.x' and 'foo.x'/);
   });
 
+  it('on a disk that folds names, the bootstrap names five tracked pairs, then counts the rest', () => {
+    if (!folds()) return;
+    for (let i = 1; i <= 6; i++) ok(['set', `foo${i}.x`, `lower ${i}`]);
+    git(['add', '-A']);
+    for (let i = 1; i <= 6; i++) trackEntry(`Foo${i}.x`, `upper ${i}`);
+    git(['commit', '-q', '-m', 'merge']);
+    const w = warningsOf(json(['context']), 'CASE_COLLISION');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toMatch(/^6 pairs of keys cannot both be stored: .*; and 1 more \(`.*lint` lists them\)\./);
+    expect((json(['lint']).result?.caseCollisions as unknown[]).length).toBe(6);
+  });
+
   it('a tracked spelling the disk holds under another case, with only one tracked, is no pair', () => {
     trackEntry('Foo.x', 'old');
     git(['commit', '-q', '-m', 'one spelling']);
@@ -534,7 +546,7 @@ describe('PR 6 review fixes', () => {
     expect(fs.existsSync(projectFile('_aliases.json')) ? readJson(projectFile('_aliases.json')) : {}).not.toHaveProperty('deploy');
   });
 
-  it('L42: a global alias that a project alias of the same name shadows hides nothing here', () => {
+  it('L42: a global alias that a project alias of the same name shadows hides nothing here', async () => {
     ok(['set', '-G', 'j', 'echo j']);
     ok(['set', 'a', 'echo a']);
     writeAliases('global', { a: 'j' });
@@ -543,6 +555,22 @@ describe('PR 6 review fixes', () => {
     expect(r.ok).toBe(true);
     expect(r.result?.aliasesOverEntries).toBeUndefined();
     expect(warningsOf(json(['context']), 'ALIAS_OVER_ENTRY')).toEqual([]);
+    const s = await server();
+    expect(text(await s.call('reverie_context', {}))).not.toContain('warning:');
+  });
+
+  it('L42: the bootstrap names five pairs, then counts the rest', () => {
+    const map: Record<string, string> = {};
+    for (let i = 1; i <= 6; i++) {
+      ok(['set', `k${i}`, `echo k${i}`]);
+      ok(['set', `deploy${i}`, `echo d${i}`]);
+      map[`deploy${i}`] = `k${i}`;
+    }
+    writeAliases('project', map);
+    const w = warningsOf(json(['context']), 'ALIAS_OVER_ENTRY');
+    expect(w).toHaveLength(6);
+    expect(w[5].message).toMatch(/^… and 1 more alias in front of an entry; `.*lint` lists them\.$/);
+    expect((json(['lint']).result?.aliasesOverEntries as unknown[]).length).toBe(6);
   });
 
   it('L42: the same name in both maps over one entry is one pair, the alias a name reads', () => {
