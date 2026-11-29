@@ -170,6 +170,8 @@ vi.mock('../store', () => {
 // its statSync answers every path with the same object, so every key would
 // "open" every other key's file.
 vi.mock('../utils/entryIdentity', () => ({
+  // #305 L42: the alias-over-entry scan's last question; this mock's filesystem folds nothing.
+  entryOpenedBy: vi.fn(() => undefined),
   entriesOpenedBy: vi.fn(() => new Map()),
   keysOpeningSameEntry: vi.fn(() => []),
   opensEntryFile: vi.fn(() => false),

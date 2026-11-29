@@ -322,6 +322,8 @@ vi.mock('../store', () => {
 
 // Which file a key opens is the filesystem's answer, and fs is mocked here.
 vi.mock('../utils/entryIdentity', () => ({
+  // #305 L42: the alias-over-entry scan's last question; this mock's filesystem folds nothing.
+  entryOpenedBy: vi.fn(() => undefined),
   entriesOpenedBy: vi.fn(() => new Map()),
   keysOpeningSameEntry: vi.fn(() => []),
   opensEntryFile: vi.fn(() => false),

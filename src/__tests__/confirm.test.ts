@@ -43,6 +43,8 @@ vi.mock('../store', () => {
 // Which keys open the same entry file is the filesystem's answer; these tests
 // supply it. entryIdentity.test.ts asks a real one.
 vi.mock('../utils/entryIdentity', () => ({
+  // #305 L42: the alias-over-entry scan's last question; this mock's filesystem folds nothing.
+  entryOpenedBy: vi.fn(() => undefined),
   keysOpeningSameEntry: vi.fn(() => []),
   entriesOpenedBy: vi.fn(() => new Map()),
   opensEntryFile: vi.fn(() => true),

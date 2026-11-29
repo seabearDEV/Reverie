@@ -14,8 +14,9 @@
 //         `case` layouts hold such pairs — gets one ALIAS_OVER_ENTRY warning
 //         (first in the CLI envelope's warnings; a `warning:` line over
 //         MCP). `context` / `reverie_context` name every such pair in the
-//         view its scope reads, first among the CLI's warnings and right
-//         after the MCP header.
+//         view its scope reads — not an alias that an earlier map's alias of
+//         the same name shadows — first among the CLI's warnings, and over
+//         MCP after the header (and the handoff banner, which no world has).
 //   L43   A write the build before made that stored a new entry under the
 //         name of an alias in either store — a rename onto an alias's name,
 //         `set` / `reverie_set` (a batch pair, `-a`) or `edit` whose key is
@@ -99,13 +100,15 @@ function viewOf(inv, scope) {
   return inProject ? [P, G] : [G];
 }
 
-/** aliasesOverEntries over the view (an unreadable map holds nothing). */
+/** aliasesOverEntries over the view (an unreadable map holds nothing; an alias an earlier map's alias of the name shadows is not looked up). */
 function pairsIn(inv, scope) {
   const view = viewOf(inv, scope);
   const out = [];
+  const looked = new Set();
   for (const { store: aliasStore, map } of view) {
     if (map.$irregular) continue;
     for (const alias of Object.keys(map).sort()) {
+      if (looked.has(alias)) continue;
       const target = map[alias];
       if (target === alias) continue;
       for (const { store: entryStore, keys } of view) {
@@ -113,6 +116,7 @@ function pairsIn(inv, scope) {
         if (entry !== undefined && entry !== target) out.push({ alias, aliasStore, target, entry, entryStore });
       }
     }
+    for (const alias of Object.keys(map)) looked.add(alias);
   }
   return out;
 }
@@ -121,7 +125,7 @@ function pairMessage(p) {
   const entry = p.entry === p.alias ? 'an entry' : `the entry '${p.entry}'`;
   return `'${p.alias}' is a ${p.aliasStore} alias (-> ${p.target}) and also names ${entry} in the ${p.entryStore} store. `
     + `An alias is looked up before an entry, so '${p.alias}' means '${p.target}', and that entry cannot be reached by this name. `
-    + `Remove the alias, or rename the entry.`;
+    + 'Remove the alias, or give it another name (`alias rename`).';
 }
 
 /** The pair a typed name reads through: the first map of the view holding it, over an entry of the view. */
@@ -224,7 +228,8 @@ function l42context(inv, pred) {
   } else {
     if (pred.result.isError) return undefined;
     const lines = pred.result.text.split('\n');
-    // After the header, its blank line, and the unreadable-file lines (none in these worlds).
+    // After the header and its blank line, the unreadable-file lines and the
+    // handoff banner (no world has either).
     lines.splice(2, 0, ...messages.map(m => `warning: ${m}`), '');
     pred.result.text = lines.join('\n');
   }

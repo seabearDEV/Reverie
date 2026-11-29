@@ -744,15 +744,17 @@ server.tool(
       const found = getValueWithStore(resolvedKey, lookupScope);
       const value = found?.value;
 
+      // #305 L42 (#300): read through an alias that stands in front of an
+      // entry — said also when the alias's target is missing.
+      const overEntry = aliasOverEntryFor(key, lookupScope);
+      const overNote = overEntry ? `\nwarning: ${aliasOverEntryMessage(overEntry)}` : '';
+
       if (found === undefined || value === undefined) {
         // #305 L13: the name may be an alias in a map that cannot be read.
         const maps = unreadableAliasMapsFor(lookupScope);
         if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
-        return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
+        return errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
       }
-      // #305 L42 (#300): read through an alias that stands in front of an entry.
-      const overEntry = aliasOverEntryFor(key, lookupScope);
-      const overNote = overEntry ? `\nwarning: ${aliasOverEntryMessage(overEntry)}` : '';
 
       // Leaf value
       if (typeof value !== "object" || value === null) {
@@ -1284,16 +1286,17 @@ server.tool(
     const found = getValueWithStore(top.key, scope);
     const value = found?.value;
 
-    if (found === undefined || value === undefined) {
-      return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
-    }
     // #305 L42 (#300): the name ran through an alias that stands in front
-    // of an entry. Said beside whatever the run answers.
+    // of an entry. Said beside whatever the run answers, "not found" too.
     const overEntry = aliasOverEntryFor(key, scope);
     const warned = <R extends { content: { type: 'text'; text: string }[] }>(r: R): R => {
       if (overEntry) r.content.push({ type: 'text', text: `warning: ${aliasOverEntryMessage(overEntry)}` });
       return r;
     };
+
+    if (found === undefined || value === undefined) {
+      return warned(errorResponse(`Key '${key}' not found.`, 'NOT_FOUND'));
+    }
     // #279: the key as typed is gated as well as the key its alias names.
     const gateNames = [...top.gateNames];
     // #303 item 1: decided for the call's own lookup, which a chain's
@@ -1866,13 +1869,6 @@ server.tool(
       if (payload.unreadableLines.length > 0) {
         lines.push(...payload.unreadableLines, '');
       }
-      // #305 L42/L44: what a merge left, right after the unreadable files —
-      // in the view a name typed with this call's scope reads (both stores
-      // when it is omitted), not only the store the listing shows.
-      const problems = storeProblemWarnings(scopeParam);
-      if (problems.length > 0) {
-        lines.push(...problems.map(p => `warning: ${p.message}`), '');
-      }
 
       // Banner first (#212): a persisted result reaches the agent as a 2 KB
       // preview — the handoff must be in it. Shape notices go at the end.
@@ -1881,6 +1877,14 @@ server.tool(
         if (payload.order.length > 0 || Object.keys(aliases).length > 0) {
           lines.push('');
         }
+      }
+
+      // #305 L42/L44: what a merge left, after the banner (#212) and before
+      // the entries — in the view a name typed with this call's scope reads
+      // (both stores when it is omitted), not only the store the listing shows.
+      const problems = storeProblemWarnings(scopeParam);
+      if (problems.length > 0) {
+        lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }
 
       for (const line of contextLines(payload, meta)) {

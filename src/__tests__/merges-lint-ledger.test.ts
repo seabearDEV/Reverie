@@ -403,7 +403,7 @@ describe.skipIf(!haveGit)('L44 (#301): keys that differ only by case, both track
 
   const folds = () => fs.existsSync(path.join(proj, '.REVERIE'));
 
-  it('on a disk that folds names, lint fails and the bootstrap warns', () => {
+  it('on a disk that folds names, lint fails and the bootstrap warns, on both surfaces', async () => {
     if (!folds()) return; // a case-sensitive disk keeps both files, and lint already sees the pair there
     ok(['set', 'foo.x', 'B lower']);
     git(['add', '-A']);
@@ -417,6 +417,8 @@ describe.skipIf(!haveGit)('L44 (#301): keys that differ only by case, both track
     expect(JSON.stringify(r.result?.caseCollisions)).toContain('Foo.x');
     expect(JSON.stringify(r.result?.caseCollisions)).toContain('foo.x');
     expect(warningsOf(json(['context']), 'CASE_COLLISION')).toHaveLength(1);
+    const s = await server();
+    expect(text(await s.call('reverie_context', {}))).toMatch(/warning: 1 pair of keys cannot both be stored: 'Foo.x' and 'foo.x'/);
   });
 
   it('a tracked spelling the disk holds under another case, with only one tracked, is no pair', () => {
@@ -515,5 +517,102 @@ describe('L46: default lint in a project sees a global entry in a namespace the 
     ok(['set', '-G', 'arch.same', 'echo ${nope}']);
     const refs = (json(['lint']).result?.unresolvedReferences as { key: string }[] | undefined ?? []).map(i => i.key);
     expect(refs).not.toContain('arch.same');
+  });
+});
+
+// The review of #315 (rule 4's fix round): each finding, pinned.
+describe('PR 6 review fixes', () => {
+  it('L45: a merge import that repeats an entry the store holds, with an alias over it, is refused (as on main)', async () => {
+    ok(['set', 'k1', 'echo k1']);
+    ok(['set', 'deploy', 'echo d']);
+    const file = path.join(root, 'f.json');
+    fs.writeFileSync(file, JSON.stringify({ entries: { deploy: 'echo d' }, aliases: { deploy: 'k1' }, confirm: {} }));
+    expect(json(['data', 'import', 'all', file, '--merge', '-f']).error?.code).toBe('INVALID_INPUT');
+    const s = await server();
+    const r = await s.call('reverie_import', { type: 'all', merge: true, data: { entries: { deploy: 'echo d' }, aliases: { deploy: 'k1' } } });
+    expect(r.isError, text(r)).toBe(true);
+    expect(fs.existsSync(projectFile('_aliases.json')) ? readJson(projectFile('_aliases.json')) : {}).not.toHaveProperty('deploy');
+  });
+
+  it('L42: a global alias that a project alias of the same name shadows hides nothing here', () => {
+    ok(['set', '-G', 'j', 'echo j']);
+    ok(['set', 'a', 'echo a']);
+    writeAliases('global', { a: 'j' });
+    writeAliases('project', { a: 'a' });
+    const r = json(['lint']);
+    expect(r.ok).toBe(true);
+    expect(r.result?.aliasesOverEntries).toBeUndefined();
+    expect(warningsOf(json(['context']), 'ALIAS_OVER_ENTRY')).toEqual([]);
+  });
+
+  it('L42: the same name in both maps over one entry is one pair, the alias a name reads', () => {
+    ok(['set', 'x', 'echo x']);
+    ok(['set', 'z', 'echo z']);
+    ok(['set', '-G', 'y', 'echo y']);
+    writeAliases('project', { x: 'z' });
+    writeAliases('global', { x: 'y' });
+    expect(json(['lint']).result?.aliasesOverEntries).toEqual([
+      { alias: 'x', aliasStore: 'project', target: 'z', entry: 'x', entryStore: 'project' },
+    ]);
+  });
+
+  it('L42: the fix named is alias remove / alias rename, not a rename of the name', () => {
+    ok(['set', 'k1', 'echo k1']);
+    ok(['set', 'deploy', 'echo d']);
+    writeAliases('project', { deploy: 'k1' });
+    const r = rvr(['lint']);
+    expect(r.stdout).toContain('alias rename deploy');
+    expect(r.stdout).not.toMatch(/index\.js rename deploy/);
+    expect(warningsOf(json(['get', 'deploy']), 'ALIAS_OVER_ENTRY')[0].message).toContain('alias rename');
+  });
+
+  it('L42: the bootstrap says it after the handoff banner (#212), on both surfaces', async () => {
+    ok(['set', 'k1', 'echo k1']);
+    ok(['set', 'deploy', 'echo d']);
+    ok(['set', 'context.next_session', 'HANDOFF-MARK next steps']);
+    writeAliases('project', { deploy: 'k1' });
+    const plain = rvr(['context', '--plain']).stdout;
+    expect(plain.indexOf('HANDOFF-MARK')).toBeGreaterThan(-1);
+    expect(plain.indexOf('HANDOFF-MARK')).toBeLessThan(plain.indexOf("warning: 'deploy'"));
+    const s = await server();
+    const t = text(await s.call('reverie_context', {}));
+    expect(t.indexOf('HANDOFF-MARK')).toBeLessThan(t.indexOf("warning: 'deploy'"));
+  });
+
+  it("L42: said also when the alias's target is missing", async () => {
+    ok(['set', 'deploy', 'echo d']);
+    writeAliases('project', { deploy: 'gone' });
+    const g = json(['get', 'deploy']);
+    expect(g.error?.code).toBe('NOT_FOUND');
+    expect(warningsOf(g, 'ALIAS_OVER_ENTRY')).toHaveLength(1);
+    expect(warningsOf(json(['run', '--dry', 'deploy']), 'ALIAS_OVER_ENTRY')).toHaveLength(1);
+    expect(rvr(['get', 'deploy']).stderr).toContain("warning: 'deploy'");
+    const s = await server();
+    expect(text(await s.call('reverie_get', { key: 'deploy' }))).toMatch(/warning: 'deploy'/);
+    expect(text(await s.call('reverie_run', { key: 'deploy', dry: true }))).toMatch(/warning: 'deploy'/);
+  });
+
+  it('L43: edit is refused before the editor opens', () => {
+    // A global entry edited from the project lands in the project, under a project alias's name.
+    ok(['set', '-G', 'ga', 'echo ga']);
+    writeAliases('global', { pa2: 'ga' });
+    writeAliases('project', { ga: 'k.none' });
+    const marker = path.join(root, 'editor-ran');
+    const editor = path.join(root, 'editor.sh');
+    fs.writeFileSync(editor, `#!/bin/sh\ntouch '${marker}'\nprintf ' +edited' >> "$1"\n`, { mode: 0o755 });
+    const r = spawnSync('bun', [CLI, 'edit', 'pa2', '--json'], { cwd: proj, env: { ...env(), EDITOR: editor }, input: '' });
+    const out = JSON.parse(r.stdout.toString()) as Envelope;
+    expect(out.error?.code).toBe('INVALID_INPUT');
+    expect(out.error?.message).toContain("project alias 'ga'");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('L43: a batch refuses the pair under an alias name and writes the others', () => {
+    ok(['set', 'j', 'echo j']);
+    ok(['alias', 'set', 'pa', 'j']);
+    const r = json(['set', '-G', 'pa=v1', 'free=v2']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(fs.existsSync(globalFile('pa.json'))).toBe(false);
+    expect(valueOf(globalFile('free.json'))).toBe('v2');
   });
 });

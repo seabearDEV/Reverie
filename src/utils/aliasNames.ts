@@ -19,7 +19,7 @@ import { hasProjectStore, loadEntries } from '../store';
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
 import { KeyCollisionError } from './keyCollision';
-import { entryNamedBy } from './entryIdentity';
+import { entryNamedBy, entryOpenedBy } from './entryIdentity';
 import { listUnreadableFiles } from './unreadable';
 import { aliasTarget } from './nameResolver';
 
@@ -113,24 +113,39 @@ export interface AliasOverEntry {
 /**
  * #305 L42: every alias of `maps` named after an entry of `stores`, as #279
  * refuses to add one — under the entry's name, another case, or a spelling
- * the filesystem opens its file under (entryNamedBy). An alias to its own
- * name, or to the entry it is named after, hides nothing. Each store's keys
- * are asked separately, so the pair names the store the entry is in.
+ * the filesystem opens its file under (entryNamedBy). `maps` in lookup
+ * order: an alias that an earlier map's alias of the same name stands in
+ * front of is not looked up in this view, so it hides nothing here (a
+ * project alias `a -> a` over a global `a -> j`). An alias to its own name,
+ * or to the entry it is named after, hides nothing either. Each store's
+ * keys are asked separately, so the pair names the store the entry is in;
+ * a key's case is looked up in an index, not by a pass over every key.
  */
 export function aliasesOverEntries(
   maps: readonly StoreAliases[],
   stores: readonly { store: 'project' | 'global'; keys: ReadonlySet<string> }[],
 ): AliasOverEntry[] {
+  const indexed = stores.map(({ store, keys }) => {
+    const byCase = new Map<string, string>();
+    for (const key of keys) {
+      const lower = key.toLowerCase();
+      if (!byCase.has(lower)) byCase.set(lower, key);
+    }
+    return { store, keys, byCase };
+  });
   const out: AliasOverEntry[] = [];
+  const looked = new Set<string>();
   for (const { store: aliasStore, aliases } of maps) {
     for (const alias of Object.keys(aliases).sort()) {
+      if (looked.has(alias)) continue;
       const target = aliases[alias];
       if (target === alias) continue;
-      for (const { store: entryStore, keys } of stores) {
-        const entry = entryNamedBy(alias, keys);
+      for (const { store: entryStore, keys, byCase } of indexed) {
+        const entry = keys.has(alias) ? alias : byCase.get(alias.toLowerCase()) ?? entryOpenedBy(alias, keys);
         if (entry !== undefined && entry !== target) out.push({ alias, aliasStore, target, entry, entryStore });
       }
     }
+    for (const alias of Object.keys(aliases)) looked.add(alias);
   }
   return out;
 }
@@ -140,7 +155,7 @@ export function aliasOverEntryMessage(p: AliasOverEntry): string {
   const entry = p.entry === p.alias ? 'an entry' : `the entry '${p.entry}'`;
   return `'${p.alias}' is a ${p.aliasStore} alias (-> ${p.target}) and also names ${entry} in the ${p.entryStore} store. `
     + `An alias is looked up before an entry, so '${p.alias}' means '${p.target}', and that entry cannot be reached by this name. `
-    + `Remove the alias, or rename the entry.`;
+    + `Remove the alias, or give it another name (\`alias rename\`).`;
 }
 
 /** The warning code for such a pair, on every surface. */

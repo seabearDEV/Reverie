@@ -528,8 +528,9 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
 const STORE_PROBLEMS_CAP = 5;
 
 /**
- * What a git merge (or a hand edit) left that the bootstrap names before
- * anything else, as `rvr lint` reports it: an alias in front of an entry
+ * What a git merge (or a hand edit) left that the bootstrap names right
+ * after the handoff banner — which leads, so it survives a 2 KB preview
+ * (#212) — as `rvr lint` reports it: an alias in front of an entry
  * (#300), in the view `scope` reads; and keys git tracks as two files that
  * this disk keeps as one (#301), when the view reads the project store.
  * Never fails the bootstrap: a check that cannot run says nothing.
@@ -547,7 +548,9 @@ export function storeProblemWarnings(scope: Scope | undefined): { code: string; 
     if (scope !== 'global' && hasProjectStore()) {
       const tracked = projectTrackedPairs();
       if (tracked.length > 0) {
-        const named = tracked.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
+        const more = tracked.length - STORE_PROBLEMS_CAP;
+        const named = tracked.slice(0, STORE_PROBLEMS_CAP).map(([a, b]) => `'${a}' and '${b}'`).join('; ')
+          + (more > 0 ? `; and ${more} more (${lint} lists them)` : '');
         out.push({
           code: 'CASE_COLLISION',
           message: `${tracked.length} pair${tracked.length === 1 ? '' : 's'} of keys cannot both be stored: ${named}. ${TRACKED_PAIR_FIX}`,
@@ -648,12 +651,6 @@ export function showContext(options: ContextOptions = {}): void {
     markUnreadableShown(bootstrapListed(payload.unreadable));
   }
 
-  // #305 L42/L44: what a merge left, right after the unreadable files.
-  if (problems.length > 0) {
-    for (const p of problems) console.log(options.plain ? `warning: ${p.message}` : color.yellow(`warning: ${p.message}`));
-    console.log('');
-  }
-
   // Handoff banner first (#212): when the harness persists a large result
   // and shows only a 2 KB preview, the banner is what survives. Shape
   // notices move to the end, beside the footer that carries the fetch hint.
@@ -671,6 +668,12 @@ export function showContext(options: ContextOptions = {}): void {
     if (payload.order.length > 0 || Object.keys(aliases).length > 0) {
       console.log('');
     }
+  }
+
+  // #305 L42/L44: what a merge left, after the banner (#212) and before the entries.
+  if (problems.length > 0) {
+    for (const p of problems) console.log(options.plain ? `warning: ${p.message}` : color.yellow(`warning: ${p.message}`));
+    console.log('');
   }
 
   for (const line of contextLines(payload, meta)) {

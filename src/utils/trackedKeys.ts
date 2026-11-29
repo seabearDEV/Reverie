@@ -16,33 +16,62 @@
  * is no pair. Project store only: that is the store a repository holds.
  */
 import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { isEntryFilename, isValidEntryKey, keyFromFilename } from './directoryStore';
 import { storedSpellingOf } from './entryIdentity';
 import { storedKeysOf } from './keyCollision';
 import { findProjectStoreDir } from './paths';
 
 /** How long the bootstrap waits on git before going on without the check. */
-const GIT_TIMEOUT_MS = 5000;
+const GIT_TIMEOUT_MS = 2000;
+
+/** Set once git could not be started or did not answer in time: this process asks it no more. */
+let gitUnavailable = false;
+
+/**
+ * Whether `dir` is inside a git work tree as far as the filesystem says: a
+ * `.git` (directory or file) in it or above it, or GIT_DIR set (a hook).
+ * Asked first, so a store outside a repository never starts git — and a
+ * machine whose `git` is only an installer stub is not prompted by it.
+ */
+function inGitWorkTree(dir: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
 
 /**
  * The entry keys git's index holds for the store directory `dir`, or
  * undefined when it cannot say (no git, not a work tree, a timeout). No
- * shell; `-z` keeps every name byte for byte. core.fsmonitor is off: it names
- * a program for git to start, and a repository's config could set one.
+ * shell; `-z` keeps every name byte for byte. git is started from the home
+ * directory and pointed at the store with `-C`: a program is looked up in
+ * the working directory first on some systems (Windows), and the store is
+ * the repository's to fill. core.fsmonitor is off: it names a program for
+ * git to start, and a repository's config could set one.
  */
 export function gitTrackedEntryKeys(dir: string): string[] | undefined {
+  if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.'], {
-      cwd: dir,
+    r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.'], {
+      cwd: os.homedir(),
       timeout: GIT_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     });
   } catch {
+    gitUnavailable = true;
     return undefined;
   }
-  if (r.error || r.status !== 0 || !r.stdout) return undefined;
+  if (r.error) {
+    gitUnavailable = true;
+    return undefined;
+  }
+  if (r.status !== 0 || !r.stdout) return undefined;
   return r.stdout.toString('utf8').split('\0')
     // Paths are relative to `dir`: an entry file is a name directly in it.
     .filter(name => name !== '' && !name.includes('/') && isEntryFilename(name))
@@ -78,8 +107,8 @@ export function trackedCollidingPairs(
 
 /** What to do about a tracked pair, after the case-collision fix. */
 export const TRACKED_PAIR_FIX = 'Git tracks both files of each pair, and this disk keeps one file for both, holding one side\'s value; '
-  + 'the other value is only in git (`git show HEAD:.reverie/<key>.json`). Keep one key: `git rm --cached .reverie/<other key>.json`, '
-  + 'commit, then set the value you want under the key you kept.';
+  + 'the other value is only in git (`git show HEAD:.reverie/<key>.json`). Keep the spelling this disk lists (`ls .reverie`): '
+  + '`git rm --cached .reverie/<the other spelling>.json`, commit, then set the value you want under the spelling you kept.';
 
 /**
  * The tracked pairs of the project store, as its last scan left the disk;

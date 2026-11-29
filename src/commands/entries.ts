@@ -197,16 +197,17 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         const found = getValueWithStore(resolvedKey, scope);
         const from: EntryStore = found?.store ?? 'project';
         let value = found?.value;
+        // #305 L42: a name typed here — also when the alias's target is
+        // missing. A chain's members, read from its entry, are not
+        // (runCommand passes no gate names; the chain's recursion passes the
+        // chain's), as over MCP.
+        if (gateAlso.length === 0) warnAliasOverEntry(segment, scope);
 
         if (value === undefined) {
           printError(`Entry '${segment}' not found.`, 'NOT_FOUND');
           process.exitCode = 1;
           return;
         }
-        // #305 L42: a name typed here. A chain's members, read from its
-        // entry, are not (runCommand passes no gate names; the chain's
-        // recursion passes the chain's), as over MCP.
-        if (gateAlso.length === 0) warnAliasOverEntry(segment, scope);
 
         if (typeof value !== 'string') {
           printError(`Entry '${segment}' is not a string command (got ${typeof value}).`, 'INVALID_INPUT');
@@ -1051,6 +1052,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
 
     const found = getValueWithStore(key, lookupScope);
     const val = found?.value;
+    // #305 L42: said also when the alias's target is missing, while the entry it hides is there.
+    warnAliasOverEntry(options.typedName ?? key, lookupScope);
     if (found === undefined || val === undefined) {
       // #305 L13: the name may be an alias in a map that cannot be read.
       const maps = unreadableAliasMapsFor(lookupScope);
@@ -1058,7 +1061,6 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       failJson('NOT_FOUND', `Entry '${key}' not found`);
       return;
     }
-    warnAliasOverEntry(options.typedName ?? key, lookupScope);
     if (typeof val === 'object' && val !== null) {
       try {
         setResult(jsonFlatEntries(flattenObject({ [key]: val }), options.source, found.store, strict));
@@ -1117,6 +1119,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
 
   const found = getValueWithStore(key, lookupScope);
   const value = found?.value;
+  // #305 L42, as above.
+  warnAliasOverEntry(options.typedName ?? key, lookupScope);
 
   if (found === undefined || value === undefined) {
     // #305 L13, as above.
@@ -1126,7 +1130,6 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     process.exitCode = 1;
     return;
   }
-  warnAliasOverEntry(options.typedName ?? key, lookupScope);
 
   if (typeof value === 'object' && value !== null) {
     if (options.copy) {
@@ -1250,6 +1253,8 @@ export async function editEntry(key: string, options: { decrypt?: boolean, globa
       process.exitCode = 1;
       return;
     }
+    // #305 L43: refused before the editor opens, not after the text is typed.
+    assertNoAliasHidesNow([key], resolveScopeForWrite(scope));
 
     let password: string | undefined;
     if (isEncrypted(value)) {

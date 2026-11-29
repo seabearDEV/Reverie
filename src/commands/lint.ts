@@ -167,10 +167,15 @@ function lintedEntries(scope: Scope | undefined): Record<string, string> {
   return { ...getEntriesFlat('global'), ...getEntriesFlat('project') };
 }
 
-/** #305 L42: how to fix an alias in front of an entry, with the commands for its stores. */
+/**
+ * #305 L42: how to fix an alias in front of an entry: the alias goes, or
+ * takes another name. Not a rename of the entry: `rename` resolves its
+ * first argument through the alias, so it would move the alias's target.
+ */
 function aliasOverEntryFix(p: AliasOverEntry): string {
   const bin = getBinaryName();
-  return `\`${bin} alias remove ${p.alias}${p.aliasStore === 'global' ? ' -G' : ''}\`, or \`${bin} rename${p.entryStore === 'global' ? ' -G' : ''} ${p.entry} <new key>\`.`;
+  const g = p.aliasStore === 'global' ? ' -G' : '';
+  return `\`${bin} alias remove ${p.alias}${g}\`, or \`${bin} alias rename ${p.alias} <new name>${g}\`.`;
 }
 
 function aliasOverEntryHeadline(n: number): string {

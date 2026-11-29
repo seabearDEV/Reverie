@@ -117,16 +117,18 @@ export function assertImportedAliasesFree(
   const kept = merge || !sections.entries ? entryKeysIn({ entries: current.entries(), hidden: current.hidden?.() }) : [];
   const other = current.otherEntryKeys?.() ?? [];
   // #305 L45 (#291 item 3): a file that brings both halves of a pair — an
-  // alias and the entry it is named after — restores what a store held
-  // (1.3.0 allowed it; a merge can make one, #300): an export, reset and
-  // import of that store was refused. The pair goes back as it was, and
-  // the import says so. An alias in front of an entry the file does not
-  // bring, in the store or in the other one, is still refused.
+  // alias and the entry it is named after — into a store that does not
+  // hold that entry restores what a store held (1.3.0 allowed the pair; a
+  // merge can make one, #300): an export, reset and import of that store
+  // was refused. The pair goes back as it was, and the import says so. An
+  // alias in front of an entry the store already holds is still refused —
+  // the file bringing the same key again (a merge) is no restore — and so
+  // is one in front of an entry of the other store.
   const brought = new Set(incoming);
   const restored = added.filter(name => entryNamedBy(name, brought) !== undefined);
   const rest = added.filter(name => !restored.includes(name));
   assertAliasNamesFree(rest, [...kept, ...incoming, ...other]);
-  assertAliasNamesFree(restored, [...kept.filter(k => !brought.has(k)), ...other]);
+  assertAliasNamesFree(restored, [...kept, ...other]);
 }
 
 /** A copy of `node` without groups that hold no entry at any depth. */
