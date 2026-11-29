@@ -55,7 +55,7 @@ Once per world, in each scope and from both directories:
 
 - CLI: `get` (listing), `get -A`, `find`, `context`, `alias list`, a batch `set a=… b=…`, and `data export` and `data import` of aliases (merge, replace, preview; with `-P` too).
 - MCP: `reverie_get` (listing, `aliases_only`), `reverie_find`, `reverie_alias_list`, `reverie_context`, `reverie_export`, and `reverie_import` of aliases (merge, replace, preview).
-- A rename of `k.p` and of `k.g` onto each alias name in the world: `rename` (default scope and `-G`) and `reverie_rename` (each scope). The alias still means its target, and the rename says the entry is hidden behind it.
+- A rename of `k.p` and of `k.g` onto each alias name in the world: `rename` (default scope and `-G`) and `reverie_rename` (each scope). Since #305 L43 the rename is refused wherever an alias of that name, in either store, would stand in front of the new entry.
 
 That is 12,844 invocations per build. Nothing runs a stored command: `run` is only ever `--dry`, `reverie_run` only `dry: true`, and every value is an `echo` anyway. `edit` gets an `$EDITOR` that appends a fixed text.
 
