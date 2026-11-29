@@ -271,8 +271,9 @@ export function isGlobalDataDirectory(p: string): boolean {
   try {
     const a = fs.statSync(p);
     const b = fs.statSync(dataDir);
-    // A stat with no identity proves nothing.
-    return typeof a.ino === 'number' && typeof a.dev === 'number' && a.dev === b.dev && a.ino === b.ino;
+    // A stat with no identity proves nothing: no inode, or 0, which a
+    // filesystem without inodes may report for every file.
+    return typeof a.ino === 'number' && a.ino !== 0 && typeof a.dev === 'number' && a.dev === b.dev && a.ino === b.ino;
   } catch {
     return false;
   }

@@ -423,6 +423,38 @@ describe('L59: the global data directory is never a project store', () => {
     return Object.fromEntries(Object.entries(snapshot(data)).filter(([k]) => !logs.test(k)));
   }
 
+  // The same directory by another spelling: matched by device and inode,
+  // not by path (the cwd is the real path, HOME or RVR_DATA_DIR the link).
+  it('through a symlinked HOME or RVR_DATA_DIR, the data directory is still passed over', () => {
+    h = path.join(root, 'h');
+    work = path.join(h, 'work');
+    data = path.join(h, '.reverie');
+    fs.mkdirSync(work, { recursive: true });
+    const link = path.join(root, 'hl');
+    fs.symlinkSync(h, link);
+    const forms: [string, Record<string, string | undefined>][] = [
+      ['HOME through a link, RVR_DATA_DIR unset', { HOME: link, RVR_DATA_DIR: undefined }],
+      ['RVR_DATA_DIR through a link', { HOME: h, RVR_DATA_DIR: path.join(link, '.reverie') }],
+    ];
+    for (const [label, vars] of forms) {
+      const e = env() as Record<string, string | undefined>;
+      for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete e[k]; else e[k] = v; }
+      const go = (args: string[]) => {
+        const r = spawnSync('bun', [CLI, '--json', ...args], { cwd: work, env: e as NodeJS.ProcessEnv, input: '' });
+        return JSON.parse(r.stdout.toString()) as Envelope;
+      };
+      // Before anything writes: this build uses the linked data directory.
+      expect(JSON.stringify(go(['info']).result), label).toContain(path.join(link, '.reverie'));
+      expect(go(['set', '-G', 'g.x', 'v']).ok, label).toBe(true);
+      expect(go(['config', 'set', 'colors', 'false']).ok, label).toBe(true);
+      expect(fs.existsSync(path.join(data, 'config.json')), label).toBe(true);
+      const before = dataState();
+      expect(go(['set', 'x.y', 'v']).error?.code, label).toBe('PROJECT_UNRESOLVED');
+      expect(go(['init', '--remove']).error?.code, label).toBe('NOT_FOUND');
+      expect(dataState(), label).toEqual(before);
+    }
+  });
+
   for (const mode of ['default', 'explicit'] as const) {
     describe(`with RVR_DATA_DIR ${mode === 'default' ? 'unset' : '= $HOME/.reverie'}`, () => {
       beforeEach(() => {
