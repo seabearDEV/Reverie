@@ -2,7 +2,7 @@
 
 import { Command, Option } from 'commander';
 import * as commands from './commands';
-import { removeAlias, resolveTypedName, loadAliases, setAlias, renameAlias, aliasListed, globalAliasLeft, globalAliasRemovalMessage } from './alias';
+import { removeAlias, resolveTypedName, loadAliases, setAlias, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage } from './alias';
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { color } from './formatting';
 import { showHelp, showExamples } from './formatting';
@@ -139,7 +139,7 @@ reverie
         // malformed pair returns above and leaves it to the finalize step.
         const deferEnvelope = i < pairs.length - 1;
         await withCliInstrumentation(
-          { tool: 'reverie_set', key: rk, rawKey: k, scope, writeValue: v, params: { key: rk, value: v }, deferEnvelope },
+          { tool: 'reverie_set', key: rk, rawKey: k, keyResolved: true, scope, writeValue: v, params: { key: rk, value: v }, deferEnvelope },
           async () => {
             const result = await commands.setEntry(rk, v, options.force, undefined, undefined, undefined, options.global);
             if (result) stored.push([rk, v]);
@@ -216,7 +216,7 @@ reverie
     }
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_set', key: resolvedKey, rawKey: key, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '' } },
+      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '' } },
       async () => {
         // #225: stderr, like every other warning, so that `> /dev/null` does
         // not hide the one sign a value was dropped; coded in JSON mode.
@@ -340,7 +340,7 @@ reverie
     const scope = options.global ? 'global' as const : undefined;
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_set', key: resolvedKey, rawKey: key, scope, params: { key: resolvedKey } },
+      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, params: { key: resolvedKey } },
       () => commands.editEntry(resolvedKey, options)
     );
   });
@@ -358,7 +358,7 @@ reverie
     const scope = options.global ? 'global' as const : undefined;
     const resolvedOld = options.alias ? oldName : resolveTyped(oldName, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_rename', key: resolvedOld, rawKey: oldName, scope, params: { oldKey: resolvedOld, newKey: newName } },
+      { tool: 'reverie_rename', key: resolvedOld, rawKey: oldName, keyResolved: !options.alias, scope, params: { oldKey: resolvedOld, newKey: newName } },
       () => options.alias
         ? commands.renameEntry(oldName, newName, true, undefined, options.global)
         : commands.renameEntry(resolvedOld, newName, false, options.setAlias, options.global)
@@ -379,14 +379,15 @@ reverie
     const scope = options.global ? 'global' as const : undefined;
     const resolvedKey = options.alias ? key : resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool, key: resolvedKey, rawKey: key, scope, params: { key: resolvedKey } },
+      { tool, key: resolvedKey, rawKey: key, keyResolved: !options.alias, scope, params: { key: resolvedKey } },
       async () => {
         if (options.alias) {
           const removed = removeAlias(key, scope);
           // #260: the default scope removes the project's alias only.
           const global = globalAliasLeft(key, scope);
           if (!removed) {
-            printError(global === undefined ? `Alias '${key}' not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND');
+            printError(global === undefined ? `Alias '${key}' not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND',
+              global === undefined ? undefined : { name: key, scope: 'global', target: global });
             return undefined;
           }
           console.log(`Alias '${key}' removed successfully.`);
@@ -432,7 +433,8 @@ aliasCommand
         // #260: the default scope removes the project's alias only.
         const global = globalAliasLeft(name, scope);
         if (!removed) {
-          printError(global === undefined ? `Alias '${name}' not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND');
+          printError(global === undefined ? `Alias '${name}' not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND',
+            global === undefined ? undefined : { name, scope: 'global', target: global });
           return undefined;
         }
         console.log(`Alias '${name}' removed.`);
@@ -477,16 +479,13 @@ aliasCommand
     await withCliInstrumentation(
       { tool: 'reverie_alias_set', key: oldName, scope, params: { old: oldName, new: newName } },
       () => {
-        const result = renameAlias(oldName, newName, scope);
-        if (result) {
+        // #305 L31: decided from the list the rename writes.
+        const refusal = renameAliasAnswer(oldName, newName, scope, '-G');
+        if (refusal === undefined) {
           console.log(`Alias '${oldName}' renamed to '${newName}'.`);
           return { from: oldName, to: newName };
         }
-        if (!aliasListed(oldName, scope)) {
-          printError(`Alias '${oldName}' not found.`, 'NOT_FOUND');
-        } else {
-          printError(`Alias '${newName}' already exists.`, 'INVALID_INPUT');
-        }
+        printError(refusal.message, refusal.code, refusal.alias);
         return undefined;
       }
     );
@@ -506,7 +505,7 @@ confirmCommand
     const scope = options.global ? 'global' as const : undefined;
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_confirm_set', key: resolvedKey, rawKey: key, scope, params: { key: resolvedKey } },
+      { tool: 'reverie_confirm_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, params: { key: resolvedKey } },
       () => {
         // The key has to name an entry, in either store; the flag goes in the
         // list -G selects, unless the entry is stored only in the global
@@ -529,7 +528,7 @@ confirmCommand
     const scope = options.global ? 'global' as const : undefined;
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_confirm_remove', key: resolvedKey, rawKey: key, scope, params: { key: resolvedKey } },
+      { tool: 'reverie_confirm_remove', key: resolvedKey, rawKey: key, keyResolved: true, scope, params: { key: resolvedKey } },
       () => {
         const removed = removeConfirm(resolvedKey, scope);
         // Removal is exact, so the key can still be gated: by a flag under

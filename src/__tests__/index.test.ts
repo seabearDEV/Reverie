@@ -63,7 +63,7 @@ function setupMocks() {
     // name means is still what mockResolveKey says.
     resolveTypedName: (k: string, scope?: string) => ({ key: scope === undefined ? mockResolveKey(k) : (mockResolveKey as (k: string, s?: string) => string)(k, scope) }),
     // The alias commands' questions, over the loadAliases mock's empty map.
-    aliasListed: (name: string) => name in {},
+    aliasListed: (name: string) => Object.hasOwn({}, name),
     aliasTargetListed: (): string | undefined => undefined,
     // #260: no global alias is left alone with the alias module mocked.
     globalAliasLeft: (): string | undefined => undefined,
@@ -71,6 +71,7 @@ function setupMocks() {
     loadAliases: vi.fn(() => ({})),
     setAlias: vi.fn(),
     renameAlias: vi.fn(() => true),
+    renameAliasAnswer: (): undefined => undefined,
     // bun:test (#112) strict parse — stub remaining exports.
     saveAliases: vi.fn(),
     removeAliasesForKey: vi.fn(),

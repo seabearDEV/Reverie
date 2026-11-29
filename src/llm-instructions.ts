@@ -36,7 +36,7 @@ export const CLI_LLM_INSTRUCTIONS = `You are working with a Reverie data store v
 
 STRUCTURED OUTPUT (for agents):
 - Pass \`--json\` to any command, or set \`RVR_OUTPUT=json\` once for the whole session, to get a single machine-readable envelope on stdout: { "reverie": "1", "ok": true|false, "command": "...", "result": ..., "warnings": [{ "code": ..., "message": ... }], "error": { "code": ..., "message": ..., "preview": ... } }.
-- On failure, "ok" is false, "error.code" is from a frozen set (${ERROR_CODES.join(', ')}), and the process exits non-zero. Branch on "error.code", not on prose.
+- On failure, "ok" is false, "error.code" is from a frozen set (${ERROR_CODES.join(', ')}), and the process exits non-zero. Branch on "error.code", not on prose. A NOT_FOUND from an alias command without \`-G\` may carry "error.alias" ({ "name", "scope": "global", "target" }): the alias is a global one — repeat the command with \`-G\`.
 - Diagnostics and prompts go to stderr; stdout carries only the one envelope. Run \`rvr manifest --json\` to discover every command, flag, and the MCP-tool↔CLI-command map.
 - One exception: \`rvr audit --follow --json\` is an unbounded watch stream — it emits raw NDJSON audit rows (one JSON object per line, no envelope) until interrupted. Every single-shot command keeps the envelope contract.
 - Separate \`rvr\` invocations count as one session when a session id is known — Claude Code's is detected automatically; elsewhere set \`RVR_SESSION=<any-id>\` once per agent session. Then write-amplification warnings (3rd+ write of a key in 30min) land in \`warnings[]\` with code WRITE_AMP, and miss-path telemetry works across invocations — the same session guardrails MCP agents get.

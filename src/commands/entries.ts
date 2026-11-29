@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -13,7 +13,7 @@ import { displayTree } from '../formatting';
 import { color } from '../formatting';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
-import { buildKeyToAliasMap, setAlias, loadAliases, renameAlias, nameView, resolveNameNow, aliasListed, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason } from '../alias';
+import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes } from '../alias';
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
@@ -654,6 +654,35 @@ async function promptForConfirm(key: string, scope?: Scope  ): Promise<void> {
   if (answer.toLowerCase() === 'y' && setConfirm(key, scope) === false) flagNotSet(key);
 }
 
+/**
+ * #305 L28: the refusal of `alias` as a name for `key` because it names an
+ * entry (#279), when `confirm` is true — that command sets the flag anyway
+ * and refuses only the alias (owner decision 2026-11-28). Otherwise the
+ * refusal is thrown, and the whole command is refused, as before.
+ */
+function aliasNameRefusal(alias: string, key: string, confirm: boolean | undefined): KeyCollisionError | undefined {
+  try {
+    assertAliasNameFreeNow(alias, [key]);
+    return undefined;
+  } catch (err) {
+    if (confirm === true && err instanceof KeyCollisionError) return err;
+    throw err;
+  }
+}
+
+/**
+ * #305 L28: report an alias refused alone, after the rest of the command
+ * was written — INVALID_INPUT, exit 1, the refusal and then what was done.
+ * The envelope's result says what was written. `shown`: what was done is
+ * already on the screen (the flag's success line, which JSON mode does not
+ * print), so text mode does not say it twice.
+ */
+function refuseAliasOnly(refusal: KeyCollisionError, done: string, result: object, shown = false): void {
+  if (isJsonMode()) setResult(result);
+  printError(isJsonMode() || !shown ? `${refusal.message} ${done}` : `${refusal.message} Only the alias was refused.`, refusal.code);
+  process.exitCode = 1;
+}
+
 export async function setEntry(key: string, value: string | undefined, force = false, encrypt = false, alias?: string, confirm?: boolean, global?: boolean, passwordFile?: string): Promise<{ key: string; alias?: string; confirm?: boolean; typed?: string; list?: 'global' | 'project'; stillGated?: true } | undefined> {
   debug('setEntry called', { key, force, encrypt, alias, confirm, global });
   const scope = toScope(global);
@@ -681,8 +710,11 @@ export async function setEntry(key: string, value: string | undefined, force = f
         if (sidecars.length > 0) assertSidecarsWritable(() => resolveScopeForWrite(scope), sidecars);
         // An alias that cannot be stored is refused before the flag changes —
         // so is one named after an entry (#279; checked again by the write).
+        // #305 L28 (owner decision 2026-11-28): with --confirm, an alias named
+        // after an entry is refused alone, and the flag the command asked for
+        // is still set.
         if (alias && !isValidEntryKey(alias)) throw new Error(`Invalid alias name: ${JSON.stringify(alias)}`);
-        if (alias) assertAliasNameFreeNow(alias, [key]);
+        const aliasRefused = alias ? aliasNameRefusal(alias, key, confirm) : undefined;
         if (confirm) {
           const flagged = flagEntry(key, scope);
           if (!flagged) {
@@ -691,7 +723,20 @@ export async function setEntry(key: string, value: string | undefined, force = f
           }
           printSuccess(flagged.message);
           if (flagged.warning) printWarning(flagged.warning);
-          if (alias) setAlias(alias, key, scope);
+          let refused = aliasRefused;
+          if (alias && !refused) {
+            try {
+              setAlias(alias, key, scope);
+            } catch (err) {
+              // Named after an entry written since the look above: refused alone too.
+              if (!(err instanceof KeyCollisionError)) throw err;
+              refused = err;
+            }
+          }
+          if (refused) {
+            refuseAliasOnly(refused, `Only the alias was refused: ${flagged.message}`, flagged.result, true);
+            return flagged.result;
+          }
           return { ...flagged.result, ...(alias ? { alias } : {}) };
         }
         // --no-confirm. Nothing to clear under this name while another flag
@@ -767,6 +812,10 @@ export async function setEntry(key: string, value: string | undefined, force = f
     if (alias) sidecars.push('aliases');
     if (confirm !== undefined) sidecars.push('confirm');
     if (sidecars.length > 0) assertSidecarsWritable(() => resolveScopeForWrite(scope), sidecars);
+    // #305 L28: with --confirm, an alias named after an entry is refused
+    // alone; the value and its flag are still written, in one write.
+    const aliasRefused = alias && confirm === true ? aliasNameRefusal(alias, key, true) : undefined;
+    const aliasWritten = aliasRefused ? undefined : alias;
 
     // #305 L15: no entry under this name while an alias map the lookup read
     // cannot be read: the name may be an alias there, and the value would
@@ -788,11 +837,17 @@ export async function setEntry(key: string, value: string | undefined, force = f
       // #268: the value, its alias and its flag in one store write — all of
       // it, or nothing. Written separately, a lock timeout or a crash between
       // them left the command stored and ungated.
-      flagRemoved = setValueWithMeta(key, storedValue, scope, { ...(alias ? { alias } : {}), confirm }).flagRemoved;
+      flagRemoved = setValueWithMeta(key, storedValue, scope, { ...(aliasWritten ? { alias: aliasWritten } : {}), confirm }).flagRemoved;
     }
     console.log(`Entry '${key}' set successfully.`);
     markValueStored();
-    if (alias) console.log(`Alias '${alias}' added successfully.`);
+    if (aliasWritten) console.log(`Alias '${aliasWritten}' added successfully.`);
+    if (aliasRefused) {
+      // A result: the value was stored, and the caller's checks of a stored
+      // value (an unresolved reference, #202) still run.
+      refuseAliasOnly(aliasRefused, `Only the alias was refused: the value was stored, and '${key}' now requires confirmation to run.`, { key, confirm: true });
+      return { key, confirm: true };
+    }
 
     if (confirm === false) {
       // The value is stored either way; say so if the key is still gated,
@@ -1015,7 +1070,9 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     return;
   }
 
-  const aliasMap = buildKeyToAliasMap();
+  // #305 L41: with -G, the global aliases only — a project alias is no name
+  // of a global entry there (#284).
+  const aliasMap = buildKeyToAliasMap(loadAliases(lookupScope));
 
   if (!key) {
     // -a → aliases only
@@ -1315,6 +1372,9 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   if (kept.length > 0) {
     printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
   }
+  // #305 L32: a global alias of what was removed from the project is left; say so.
+  const removeGlobalAlias = (alias: string) => `\`${getBinaryName()} alias remove -G ${alias}\``;
+  for (const note of removalNotes(globalAliasesLeftByRemoval(key, scope), 'auto', removeGlobalAlias)) printWarning(note);
   return { key, removed: true, ...(hidden.length > 0 && { hidden }) };
 }
 
@@ -1394,13 +1454,10 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
   const scope = toScope(global);
 
   if (aliasMode) {
-    const result = renameAlias(oldKey, newKey, scope);
-    if (!result) {
-      if (!aliasListed(oldKey, scope)) {
-        printError(`Alias '${oldKey}' not found.`, 'NOT_FOUND');
-      } else {
-        printError(`Alias '${newKey}' already exists.`, 'INVALID_INPUT');
-      }
+    // #305 L31: decided from the list the rename writes.
+    const refusal = renameAliasAnswer(oldKey, newKey, scope, '-G');
+    if (refusal !== undefined) {
+      printError(refusal.message, refusal.code, refusal.alias);
       process.exitCode = 1;
       return;
     }

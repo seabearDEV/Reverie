@@ -161,7 +161,7 @@ vi.mock('../alias', () => ({
   resolveTypedName: (k: string, scope?: string) => resolutionOver(mockResolveKeyOf, { kind: 'typed', scope: scope ?? 'auto' }, k),
   nameView: () => mockNameView(),
   // The alias commands' questions, over this suite's map (as `x in loadAliases(scope)` and `loadAliases(scope)[x]` were).
-  aliasListed: (name: string) => name in { ...mockAliases },
+  aliasListed: (name: string) => Object.hasOwn({ ...mockAliases }, name),
   aliasTargetListed: (name: string) => ({ ...mockAliases } as Record<string, string | undefined>)[name],
   // #260: these suites have one alias map, so no global alias is ever left alone.
   globalAliasLeft: (): string | undefined => undefined,
@@ -178,6 +178,19 @@ vi.mock('../alias', () => ({
   unreadableAliasMapsFor: vi.fn(() => []),
   unreadableGlobalAliasesFor: vi.fn(() => undefined),
   unreadableGlobalAliasesReason: vi.fn(() => ''),
+  // #305 L31: the rename's answer, over this suite's one map — no global alias.
+  // Plain functions, not vi.fn: a reset of every mock would wipe an
+  // implementation (Bun 1.4), and undefined reads as "renamed".
+  renameAliasAnswer: (oldName: string, newName: string) => {
+    if (!Object.hasOwn(mockAliases, oldName)) return { message: `Alias '${oldName}' not found.`, code: 'NOT_FOUND' };
+    if (Object.hasOwn(mockAliases, newName)) return { message: `Alias '${newName}' already exists.`, code: 'INVALID_INPUT' };
+    mockAliases[newName] = mockAliases[oldName];
+    delete mockAliases[oldName];
+    return undefined;
+  },
+  // #305 L32: one alias map here, so a removal leaves no global alias.
+  globalAliasesLeftByRemoval: () => [],
+  removalNotes: () => [],
   renameAlias: vi.fn((oldName: string, newName: string) => {
     if (!(oldName in mockAliases)) return false;
     if (newName in mockAliases) return false;

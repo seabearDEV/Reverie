@@ -200,3 +200,16 @@ export function removeFlatKeysUnder(flat: Record<string, unknown>, key: string):
   }
   return removed;
 }
+
+/**
+ * What a store's tree holds at `key`: an entry, a namespace, or nothing.
+ * `entryKeys`: keys known to be entries though the tree may not show them —
+ * a store's entry files, hidden ones included (#267). A rename's or a
+ * removal's note names which (#305 L38: a namespace is not an entry).
+ */
+export function storedKindAt(entries: CodexData, key: string, entryKeys: readonly string[] = []): 'entry' | 'namespace' | undefined {
+  if (entryKeys.includes(key)) return 'entry';
+  const value = getNestedValue(entries, key);
+  if (value === undefined) return undefined;
+  return typeof value === 'object' && value !== null ? 'namespace' : 'entry';
+}

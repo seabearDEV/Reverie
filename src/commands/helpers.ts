@@ -7,7 +7,7 @@ import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
 import { interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
-import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode } from '../utils/output';
+import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
 export function printSuccess(message: string): void {
   // In JSON mode success is conveyed by the envelope's `ok:true`; suppress the
@@ -16,11 +16,12 @@ export function printSuccess(message: string): void {
   console.log(color.green('✓ ') + message);
 }
 
-export function printError(message: string, code: ErrorCode = 'RUNTIME'): void {
+export function printError(message: string, code: ErrorCode = 'RUNTIME', alias?: EnvelopeError['alias']): void {
   // In JSON mode the failure becomes the envelope's structured `error` (on
   // stdout) instead of a human line on stderr. failJson also sets exitCode=1.
+  // `alias`: a global alias the refusal names (#305 L39), as `error.alias`.
   if (isJsonMode()) {
-    failJson(code, message);
+    failJson(code, message, undefined, alias);
     return;
   }
   recordErrorCode(code);

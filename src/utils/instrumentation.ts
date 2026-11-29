@@ -38,9 +38,12 @@ export const BULK_OPS = new Set(['reverie_import', 'reverie_reset']);
 /**
  * Capture the current value of a key for before/after audit comparison.
  * Handles alias ops (captures alias target) and regular entries.
- * Shared between MCP and CLI wrappers.
+ * Shared between MCP and CLI wrappers. `keyResolved`: `key` is already the
+ * entry key the typed name resolved to (the CLI resolves before the call),
+ * so it is not looked up again — an alias whose target is itself an alias
+ * would give the next entry's value (#305 L30).
  */
-export function captureValue(tool: string, key: string | undefined, scope: Scope): string | undefined {
+export function captureValue(tool: string, key: string | undefined, scope: Scope, keyResolved = false): string | undefined {
   if (!key || BULK_OPS.has(tool)) return undefined;
   try {
     // A config tool's key is a setting: its value before is the setting's
@@ -54,7 +57,7 @@ export function captureValue(tool: string, key: string | undefined, scope: Scope
       return aliasTargetListed(key, scope);
     }
     // Resolve alias before store lookup so audit reflects the actual mutated entry
-    const resolvedKey = resolveTypedName(key, scope).key;
+    const resolvedKey = keyResolved ? key : resolveTypedName(key, scope).key;
     const val = getValue(resolvedKey, scope);
     if (val === undefined) return undefined;
     return sanitizeValue(typeof val === 'object' ? JSON.stringify(val) : String(val));
@@ -64,11 +67,12 @@ export function captureValue(tool: string, key: string | undefined, scope: Scope
 /**
  * Pre-capture the source value for reverie_copy's after diff (avoids a race
  * with concurrent writes). Shared between MCP and CLI wrappers.
+ * `keyResolved`: as captureValue's (#305 L30).
  */
-export function captureCopySource(sourceKey: string | undefined, scope: Scope): string | undefined {
+export function captureCopySource(sourceKey: string | undefined, scope: Scope, keyResolved = false): string | undefined {
   if (!sourceKey) return undefined;
   try {
-    const resolved = resolveTypedName(sourceKey, scope).key;
+    const resolved = keyResolved ? sourceKey : resolveTypedName(sourceKey, scope).key;
     const val = getValue(resolved, scope);
     return val !== undefined
       ? sanitizeValue(typeof val === 'object' ? JSON.stringify(val) : String(val))
@@ -91,6 +95,8 @@ export interface AfterValueInputs {
   /** Target path for alias_set. */
   aliasPath?: string | undefined;
   key?: string | undefined;
+  /** `key` is already the resolved entry key (captureValue's `keyResolved`, #305 L30). */
+  keyResolved?: boolean | undefined;
   scope: Scope;
 }
 
@@ -106,8 +112,9 @@ export function deriveAfterValue(tool: string, inputs: AfterValueInputs): string
   if (tool === 'reverie_rename') return inputs.before; // Rename preserves the value
   if (tool === 'reverie_remove' || tool === 'reverie_alias_remove' || tool === 'reverie_config_unset') return undefined; // Deleted
   if (tool === 'reverie_alias_set') return inputs.aliasPath;
-  // Fallback: re-read (only for unexpected tool names)
-  return captureValue(tool, inputs.key, inputs.scope);
+  // Fallback: re-read (only for unexpected tool names — confirm_set and
+  // confirm_remove among them), resolved as the before-value was.
+  return captureValue(tool, inputs.key, inputs.scope, inputs.keyResolved);
 }
 
 /**
@@ -143,7 +150,9 @@ export interface CliToolContext {
   scope?: 'project' | 'global' | undefined;  // undefined means 'auto'
   params?: Record<string, unknown> | undefined;
   writeValue?: string | undefined;        // explicit after-value for set operations
-  copySourceKey?: string | undefined;     // for reverie_copy: source key to pre-capture
+  copySourceKey?: string | undefined;     // for reverie_copy: source key to pre-capture (already resolved)
+  /** `key` is the entry key the typed name resolved to, not a name to resolve again (#305 L30). */
+  keyResolved?: boolean | undefined;
   /** JSON mode: leave the envelope to a later call of this invocation. A
    *  batch `set` runs one call per pair and writes one envelope, after the
    *  last, so its `ok` and `error` cover every pair. A deferring call's row
@@ -189,9 +198,10 @@ export async function withCliInstrumentation<T>(
   let before: string | undefined;
   let copySourceValue: string | undefined;
   if (isWrite && !BULK_OPS.has(ctx.tool)) {
-    before = captureValue(ctx.tool, ctx.key, scope);
+    before = captureValue(ctx.tool, ctx.key, scope, ctx.keyResolved);
     if (ctx.tool === 'reverie_copy') {
-      copySourceValue = captureCopySource(ctx.copySourceKey, scope);
+      // The CLI passes the source as it resolved it (#305 L30).
+      copySourceValue = captureCopySource(ctx.copySourceKey, scope, true);
     }
   } else if (isWrite && BULK_OPS.has(ctx.tool)) {
     before = captureBulkCount(scope);
@@ -342,15 +352,24 @@ export async function withCliInstrumentation<T>(
 
     const duration = Date.now() - startTime;
 
+    // Only a stored value counts. The handler marks it (markValueStored), so
+    // a metadata-only `set`, a declined overwrite and an unchanged `edit` do
+    // not take a slot. Taken on every invocation so a mark never outlives it.
+    // A call can fail after its value landed — `set k v --confirm -a <entry>`
+    // refuses only the alias (#305 L28) — and its row still records the
+    // value written, as the write-amp guard below still counts it.
+    const valueStored = takeValueStored();
+
     // After-value derivation: shared with the MCP wrapper via deriveAfterValue.
     let after: string | undefined;
-    if (isWrite && success && !BULK_OPS.has(ctx.tool)) {
+    if (isWrite && (success || (ctx.tool === 'reverie_set' && valueStored)) && !BULK_OPS.has(ctx.tool)) {
       after = deriveAfterValue(ctx.tool, {
         writeValue: ctx.writeValue,
         before,
         copySourceValue,
         aliasPath: (ctx.params?.path as string | undefined) ?? (ctx.params?.target as string | undefined),
         key: ctx.key,
+        keyResolved: ctx.keyResolved,
         scope,
       });
     } else if (isWrite && BULK_OPS.has(ctx.tool) && success) {
@@ -415,12 +434,9 @@ export async function withCliInstrumentation<T>(
     // invocations; in-memory (never trips for a one-shot process) otherwise. The write itself already succeeded —
     // the warning is advisory and must never fail the command, so the
     // whole block is best-effort.
-    // Only a stored value counts. The handler marks it (markValueStored), so
-    // a metadata-only `set`, a declined overwrite and an unchanged `edit` do
-    // not take a slot. Taken on every invocation so a mark never outlives it.
-    const valueStored = takeValueStored();
+    // A stored value takes a slot (see valueStored above).
     let writeAmp: WriteAmpResult | null = null;
-    if (ctx.tool === 'reverie_set' && success && ctx.key && valueStored) {
+    if (ctx.tool === 'reverie_set' && ctx.key && valueStored) {
       try {
         // Counted per store: the same key in another project, or in the
         // global store, is another entry.
