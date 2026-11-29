@@ -20,10 +20,13 @@ import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmit
 import { enterSourceOutput } from './utils/sourceOutput';
 
 // Early-exit handler for shell tab-completion (must run before Commander parses args).
-// Only as the first argument, where the completion scripts put it (#287): honoured
-// anywhere, `rvr run --get-completions …` printed the completion list to the run
-// wrapper, which evaluated it, and that list names the store's entries.
-if (process.argv[2] === '--get-completions') {
+// Only as the first argument, where the completion scripts put it, and never with
+// --source (#287): honoured anywhere, `rvr run --get-completions …` printed the
+// completion list to the run wrapper, which evaluated it, and that list names the
+// store's entries. The wrapper adds --source to everything it evaluates, and
+// skips a leading `-…` word when it looks for `run`, so `rvr --get-completions
+// '-x' run` reached it with the flag first (L60).
+if (process.argv[2] === '--get-completions' && !process.argv.includes('--source')) {
   const compLine = process.argv[3] || '';
   const compPoint = parseInt(process.argv[4] || '0', 10) || compLine.length;
   getCompletions(compLine, compPoint).forEach(r =>

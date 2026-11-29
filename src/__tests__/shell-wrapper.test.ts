@@ -230,6 +230,25 @@ describe.each(SHELLS)('under %s', (sh) => {
         expect(fs.existsSync(pwn3())).toBe(false);
       }, SLOW_TEST_MS);
 
+      // Ledger L60 (from the PR 8 review): the flag first and a `-…` word
+      // before `run`, which the wrapper skips when it looks for the verb, so
+      // it evaluated the list. With the line `r`, the list of commands holds
+      // `rm	Remove an entry	commands`, which deleted files of those names.
+      it.each([
+        ['old', OLD_WRAPPER],
+        ['new', NEW_WRAPPER],
+      ])('the %s wrapper, the flag first and a `-…` word before `run`: nothing evaluated', (_name, wrapper) => {
+        const words = ['Remove', 'an', 'entry', 'commands'].map(w => path.join(project, w));
+        for (const w of words) fs.writeFileSync(w, 'mine');
+        for (const line of [`rvr --get-completions '-rvr run ' run`, `rvr --get-completions '-x' r`, `rvr --get-completions r`]) {
+          const r = inShell(sh, wrapper, line);
+          expect(r.stdout).not.toContain('x;touch PWN3');
+          expect(r.stdout).not.toContain('Remove an entry');
+        }
+        expect(fs.existsSync(pwn3())).toBe(false);
+        for (const w of words) expect(fs.readFileSync(w, 'utf8')).toBe('mine');
+      }, SLOW_TEST_MS);
+
       it('the tab-completion call still lists the entry', () => {
         const r = inShell(sh, NEW_WRAPPER, `rvr --get-completions 'rvr run '`);
         expect(r.status).toBe(0);
