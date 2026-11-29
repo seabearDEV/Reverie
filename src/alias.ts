@@ -409,11 +409,19 @@ export function aliasesOverEntriesIn(scope?: Scope): AliasOverEntry[] {
   return aliasesOverEntries(aliasMapsSeen(scope), entryStoresSeen(scope).map(store => ({ store, keys: entryKeysOf(store) })));
 }
 
-/** The pair `written`, typed with `scope`, reads through — the alias it resolved by stands in front of an entry — or undefined. */
+/**
+ * The pair `written`, typed with `scope`, reads through — the alias it
+ * resolved by stands in front of an entry — or undefined. Asked of that one
+ * alias (the first map in lookup order that holds it), on every `get` and
+ * `run` of a name.
+ */
 export function aliasOverEntryFor(written: string, scope?: Scope): AliasOverEntry | undefined {
   const r = resolveTypedName(written, scope);
   if (r.key === r.name) return undefined;
-  return aliasesOverEntriesIn(scope).find(p => p.alias === r.name && p.target === r.key);
+  const used = aliasMapsSeen(scope).find(({ aliases }) => aliasTarget(aliases, r.name) !== undefined);
+  if (!used) return undefined;
+  const only: StoreAliases = { store: used.store, aliases: Object.fromEntries([[r.name, r.key]]) };
+  return aliasesOverEntries([only], entryStoresSeen(scope).map(store => ({ store, keys: entryKeysOf(store) })))[0];
 }
 
 /**

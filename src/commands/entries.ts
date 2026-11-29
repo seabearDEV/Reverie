@@ -148,6 +148,8 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         process.exitCode = 1;
         return;
       }
+      // #305 L42: the chain's own name, as typed.
+      warnAliasOverEntry(chainKey, scope);
       // Split on whitespace to get key references, then run them as if passed as CLI args
       const chainKeys = chainValue.trim().split(/\s+/);
       if (chainKeys.length === 0 || (chainKeys.length === 1 && chainKeys[0] === '')) {
@@ -201,8 +203,10 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
           process.exitCode = 1;
           return;
         }
-        // A name typed here, not a chain's member read from its entry.
-        if (named.kind === 'typed') warnAliasOverEntry(segment, scope);
+        // #305 L42: a name typed here. A chain's members, read from its
+        // entry, are not (runCommand passes no gate names; the chain's
+        // recursion passes the chain's), as over MCP.
+        if (gateAlso.length === 0) warnAliasOverEntry(segment, scope);
 
         if (typeof value !== 'string') {
           printError(`Entry '${segment}' is not a string command (got ${typeof value}).`, 'INVALID_INPUT');

@@ -145,6 +145,16 @@ describe('L42 (#300): an alias over an entry is reported', () => {
     expect(warningsOf(r, 'ALIAS_OVER_ENTRY')).toHaveLength(1);
   });
 
+  it('run --chain: the chain name as typed warns, its members (read from the entry) do not', () => {
+    ok(['set', 'ch', 'deploy']);
+    ok(['set', 'chx', 'echo unused']);
+    expect(warningsOf(json(['run', '--dry', '--chain', 'ch']), 'ALIAS_OVER_ENTRY')).toEqual([]);
+    writeAliases('project', { deploy: 'k1', chx: 'ch' });
+    const w = warningsOf(json(['run', '--dry', '--chain', 'chx']), 'ALIAS_OVER_ENTRY');
+    expect(w).toHaveLength(1);
+    expect(w[0].message).toContain("'chx'");
+  });
+
   it('run --source prints only the command on stdout', () => {
     const r = rvr(['run', '--source', 'deploy']);
     expect(r.stderr).toContain("'deploy'");
