@@ -673,11 +673,13 @@ function aliasNameRefusal(alias: string, key: string, confirm: boolean | undefin
 /**
  * #305 L28: report an alias refused alone, after the rest of the command
  * was written — INVALID_INPUT, exit 1, the refusal and then what was done.
- * The envelope's result says what was written.
+ * The envelope's result says what was written. `shown`: what was done is
+ * already on the screen (the flag's success line, which JSON mode does not
+ * print), so text mode does not say it twice.
  */
-function refuseAliasOnly(refusal: KeyCollisionError, done: string, result: object): void {
+function refuseAliasOnly(refusal: KeyCollisionError, done: string, result: object, shown = false): void {
   if (isJsonMode()) setResult(result);
-  printError(`${refusal.message} ${done}`, refusal.code);
+  printError(isJsonMode() || !shown ? `${refusal.message} ${done}` : `${refusal.message} Only the alias was refused.`, refusal.code);
   process.exitCode = 1;
 }
 
@@ -732,7 +734,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
             }
           }
           if (refused) {
-            refuseAliasOnly(refused, `Only the alias was refused: ${flagged.message}`, flagged.result);
+            refuseAliasOnly(refused, `Only the alias was refused: ${flagged.message}`, flagged.result, true);
             return flagged.result;
           }
           return { ...flagged.result, ...(alias ? { alias } : {}) };

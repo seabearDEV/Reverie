@@ -352,9 +352,17 @@ export async function withCliInstrumentation<T>(
 
     const duration = Date.now() - startTime;
 
+    // Only a stored value counts. The handler marks it (markValueStored), so
+    // a metadata-only `set`, a declined overwrite and an unchanged `edit` do
+    // not take a slot. Taken on every invocation so a mark never outlives it.
+    // A call can fail after its value landed — `set k v --confirm -a <entry>`
+    // refuses only the alias (#305 L28) — and its row still records the
+    // value written, as the write-amp guard below still counts it.
+    const valueStored = takeValueStored();
+
     // After-value derivation: shared with the MCP wrapper via deriveAfterValue.
     let after: string | undefined;
-    if (isWrite && success && !BULK_OPS.has(ctx.tool)) {
+    if (isWrite && (success || (ctx.tool === 'reverie_set' && valueStored)) && !BULK_OPS.has(ctx.tool)) {
       after = deriveAfterValue(ctx.tool, {
         writeValue: ctx.writeValue,
         before,
@@ -426,12 +434,9 @@ export async function withCliInstrumentation<T>(
     // invocations; in-memory (never trips for a one-shot process) otherwise. The write itself already succeeded —
     // the warning is advisory and must never fail the command, so the
     // whole block is best-effort.
-    // Only a stored value counts. The handler marks it (markValueStored), so
-    // a metadata-only `set`, a declined overwrite and an unchanged `edit` do
-    // not take a slot. Taken on every invocation so a mark never outlives it.
-    const valueStored = takeValueStored();
+    // A stored value takes a slot (see valueStored above).
     let writeAmp: WriteAmpResult | null = null;
-    if (ctx.tool === 'reverie_set' && success && ctx.key && valueStored) {
+    if (ctx.tool === 'reverie_set' && ctx.key && valueStored) {
       try {
         // Counted per store: the same key in another project, or in the
         // global store, is another entry.

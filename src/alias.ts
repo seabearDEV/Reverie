@@ -221,17 +221,19 @@ export function globalAliasesLeftByRemoval(key: string, scope?: Scope): GlobalAl
  * (#305 L32), as a rename says it (renameNotes). `requested`: the scope the
  * removal was asked in — without one, or MCP scope "project";
  * `removeAlias`: how this surface removes that global alias. Not the
- * removal again with the global scope: that removes the global *entry*
- * of the key, when there is one, and leaves the alias.
+ * removal again with the global scope: that removes the global entry of
+ * the key, with its aliases, when there is one, and nothing otherwise.
  */
 export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'project', removeAlias: (alias: string) => string): string[] {
   const asked = requested === 'project' ? 'a removal with scope: "project"' : 'a removal without a scope';
   return left.map(({ alias, target, shadowedBy, reaches }) => {
-    const tail = `${asked} removes only this project's aliases. To remove it too: ${removeAlias(alias)}.`;
+    const only = `${asked} removes only this project's aliases`;
+    const remedy = `To remove it too: ${removeAlias(alias)}.`;
     const head = `The global alias '${alias}' still points at '${target}'`;
-    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${tail}`;
-    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${tail}`;
-    return `${head}: ${tail}`;
+    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${only}. ${remedy}`;
+    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${only}. ${remedy}`;
+    // As the rename note says it: the alias may still mean something elsewhere.
+    return `${head}: ${only} (in another project '${target}' may be that project's own entry). ${remedy}`;
   });
 }
 

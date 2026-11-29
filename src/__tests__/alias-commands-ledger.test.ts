@@ -151,6 +151,15 @@ describe('L28 (#291 item 1): set --confirm -a <entry> flags the key and refuses 
     expect(Object.hasOwn(projectAliases(), 'b')).toBe(false);
   });
 
+  it('with a value: the audit row records the value written, though the call failed', () => {
+    json(['set', 'a', 'echo A2', '--confirm', '-a', 'b']);
+    const row = auditRows('reverie_set').pop() as AuditRow & { errorCode?: string };
+    expect(row?.success).toBe(false);
+    expect(row?.errorCode).toBe('INVALID_INPUT');
+    expect(row?.before).toBe('echo A');
+    expect(row?.after).toBe('echo A2');
+  });
+
   it('with a value: the stored value is still checked for an unresolved reference (#202)', () => {
     const r = json(['set', 'a', 'echo ${nope}', '--confirm', '-a', 'b']);
     expect(r.error?.code).toBe('INVALID_INPUT');
@@ -158,11 +167,13 @@ describe('L28 (#291 item 1): set --confirm -a <entry> flags the key and refuses 
     expect(warningText(r)).toContain('nope');
   });
 
-  it('text mode: the flag line, then the refusal on stderr', () => {
+  it('text mode: the flag line, then the refusal on stderr, said once', () => {
     const r = rvr(['set', 'a', '--confirm', '-a', 'b']);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("'a' now requires confirmation to run");
     expect(r.stderr).toContain("Refusing to add the alias 'b'");
+    expect(r.stderr).toContain('Only the alias was refused.');
+    expect(r.stderr).not.toContain('now requires confirmation');
     expect(readJson(projectFile('_confirm.json'))).toEqual({ a: true });
   });
 
@@ -207,6 +218,14 @@ describe('L29 (#302): a name every object inherits is no alias', () => {
     const r = json(['alias', 'rename', 'pa', '__proto__']);
     expect(r.error?.code).toBe('INVALID_INPUT');
     expect(r.error?.message).toContain('Invalid alias name');
+    expect(projectAliases()).toEqual({ pa: 'k' });
+  });
+
+  it('MCP: reverie_rename is_alias onto a name no alias may have is refused as invalid', async () => {
+    const s = await server();
+    const r = await s.call('reverie_rename', { oldKey: 'pa', newKey: '__proto__', is_alias: true });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain('Invalid alias name');
     expect(projectAliases()).toEqual({ pa: 'k' });
   });
 
@@ -445,6 +464,20 @@ describe('L35 (#302): scope "project": a chain member resolves as a reference in
     expect(text(r)).not.toMatch(/^G-FLAG$/m); // shown, not run
   });
 
+  it('a member named like a project entry and a global alias resolves as the scope-omitted call does', async () => {
+    // Hand-written (an alias named after an entry is refused, #279): the
+    // global alias stands in front of the project entry in the layered view.
+    ok(['set', 'pe', 'echo PE']);
+    ok(['set', 'ch.pe', 'p.cmd pe']);
+    fs.writeFileSync(globalFile('_aliases.json'), JSON.stringify({ ga: 'g.flag', pe: 'g.flag' }));
+    const s = await server();
+    for (const args of [{ key: 'ch.pe', chain: true, scope: 'project' }, { key: 'ch.pe', chain: true }]) {
+      const r = await s.call('reverie_run', args);
+      expect(text(r), JSON.stringify(args)).toContain('$ echo P && echo G-FLAG');
+      expect(text(r), JSON.stringify(args)).toContain('requires confirmation');
+    }
+  });
+
   it('the name the call gives still reads the project map only', async () => {
     const s = await server();
     const r = await s.call('reverie_run', { key: 'ga', scope: 'project' });
@@ -459,6 +492,32 @@ describe('L36 / L37 (#303): the import preview diffs against the store the impor
     ok(['set', '-G', 'k.g', 'gv']);
     ok(['alias', 'set', '-G', 'ga', 'k.g']);
     ok(['confirm', 'set', '-G', 'k.g']);
+    // A global key under no project namespace: the merged view merges top
+    // levels, so the project's `k` hid `k.g` from it, but not `g.x`.
+    ok(['set', '-G', 'g.x', 'gx']);
+    ok(['confirm', 'set', '-G', 'g.x']);
+  });
+
+  it('entries: a replace preview lists no global entry — default, -P, and MCP', async () => {
+    const f = writeImport({ 'k.p': 'pv' });
+    for (const args of [['data', 'import', 'entries', f, '--preview'], ['data', 'import', 'entries', f, '--preview', '-P']]) {
+      const r = rvr(args);
+      expect(r.status, args.join(' ')).toBe(0);
+      expect(r.stdout, args.join(' ')).not.toContain('g.x');
+    }
+    const s = await server();
+    expect(text(await s.call('reverie_import', { data: JSON.stringify({ 'k.p': 'pv' }), type: 'entries', merge: false, preview: true }))).not.toContain('g.x');
+  });
+
+  it('confirm: -P diffs against the project list, -G against the global one', () => {
+    // The project list is empty: g.x is added there, and no global flag shows.
+    const p = rvr(['data', 'import', 'confirm', writeImport({ 'g.x': true }), '--preview', '-P']);
+    expect(p.stdout).toMatch(/\[add\]\s+g\.x/);
+    expect(p.stdout).not.toContain('k.g');
+    const g = rvr(['data', 'import', 'confirm', writeImport({ 'g.x': true }), '--preview', '-G']);
+    expect(g.stdout).toMatch(/\[remove\]\s+k\.g/);
+    expect(g.stdout).not.toContain('k.p');
+    expect(g.stdout).not.toMatch(/\[add\]\s+g\.x/);
   });
 
   it('L36 CLI -G: aliases diffed against the global map', () => {
@@ -469,7 +528,7 @@ describe('L36 / L37 (#303): the import preview diffs against the store the impor
   });
 
   it('L36 CLI -G: entries diffed against the global store', () => {
-    const r = rvr(['data', 'import', 'entries', writeImport({ 'k.g': 'gv' }), '--preview', '-G']);
+    const r = rvr(['data', 'import', 'entries', writeImport({ 'k.g': 'gv', 'g.x': 'gx' }), '--preview', '-G']);
     expect(r.status).toBe(0);
     expect(r.stdout).not.toContain('k.p');
     expect(r.stdout).toContain('No changes');

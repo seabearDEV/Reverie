@@ -258,12 +258,13 @@ function removalNotesFor(inv, key) {
   // The alias command that removes it (the CLI names itself index.js here).
   const remove = alias => (inv.surface === 'cli' ? `\`index.js alias remove -G ${alias}\`` : `reverie_alias_remove with alias "${alias}" and scope: "global"`);
   return pointingAt(global, key).map(([alias, target]) => {
-    const tail = `${asked} removes only this project's aliases. To remove it too: ${remove(alias)}.`;
+    const only = `${asked} removes only this project's aliases`;
+    const remedy = `To remove it too: ${remove(alias)}.`;
     const head = `The global alias '${alias}' still points at '${target}'`;
-    if (own(projectAfter, alias)) return `${head}. In this project the project's alias '${alias}' (-> ${projectAfter[alias]}) is read instead; ${tail}`;
+    if (own(projectAfter, alias)) return `${head}. In this project the project's alias '${alias}' (-> ${projectAfter[alias]}) is read instead; ${only}. ${remedy}`;
     const reaches = globalKind(target);
-    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${tail}`;
-    return `${head}: ${tail}`;
+    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${only}. ${remedy}`;
+    return `${head}: ${only} (in another project '${target}' may be that project's own entry). ${remedy}`;
   });
 }
 
