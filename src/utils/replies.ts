@@ -46,6 +46,27 @@ const LETTER_TYPE: Record<string, ReplyType> = { n: 'note', v: 'verified', c: 'c
 /** Longest filename most filesystems accept, in bytes. */
 const NAME_MAX_BYTES = 255;
 
+/** What atomicWriteFileSync adds to a name for its temp file: `.<16 hex>.tmp`. */
+const TEMP_SUFFIX_BYTES = 21;
+
+/**
+ * A reply filename's bytes after its key, with the longest handle (16 + 5):
+ * `@`, the stamp (19), `-n-`, the handle, `-` and the id, `.json`.
+ */
+const NAME_TAIL_MAX_BYTES = 1 + 19 + 3 + 21 + 7 + 5;
+
+/**
+ * The longest key, in UTF-8 bytes, that can take replies. Counted with the
+ * longest handle, so whether a key can take replies depends on the key alone,
+ * not on who writes, and with the temp file's name, which must fit too.
+ */
+export const REPLY_KEY_MAX_BYTES = NAME_MAX_BYTES - TEMP_SUFFIX_BYTES - NAME_TAIL_MAX_BYTES;
+
+/** Can `key` take replies: a storable key short enough for a reply's filename. */
+export function keyTakesReplies(key: string): boolean {
+  return isValidEntryKey(key) && Buffer.byteLength(key, 'utf8') <= REPLY_KEY_MAX_BYTES;
+}
+
 /** A commit a `verified` reply names: an abbreviated or full SHA-1 or SHA-256. */
 const COMMIT_RE = /^[0-9a-f]{7,64}$/;
 
@@ -99,11 +120,11 @@ export function replyFilename(r: ReplyName): string {
   if (!Number.isInteger(r.created) || parseStamp(stamp(r.created)) !== r.created) {
     throw new Error(`Invalid reply time: ${String(r.created)}`);
   }
-  const name = `${r.key}@${stamp(r.created)}-${TYPE_LETTER[r.type]}-${r.by}-${r.id}.json`;
-  if (Buffer.byteLength(name, 'utf8') > NAME_MAX_BYTES) {
-    throw new Error(`The key is too long to take replies: a reply's filename would be over ${NAME_MAX_BYTES} bytes (${JSON.stringify(r.key)})`);
+  if (!keyTakesReplies(r.key)) {
+    throw new Error(`The key is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, `
+      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${JSON.stringify(r.key)})`);
   }
-  return name;
+  return `${r.key}@${stamp(r.created)}-${TYPE_LETTER[r.type]}-${r.by}-${r.id}.json`;
 }
 
 /** The parts of a reply filename, or undefined when the name is not one. */
@@ -349,6 +370,9 @@ export function writeReply(dir: string, input: NewReply): Reply {
     const id = crypto.randomBytes(3).toString('hex');
     const name = replyFilename({ key: input.key, created, type: input.type, by: input.by, id });
     const filePath = path.join(repliesDir, name);
+    // Free now; the rename below would replace a file made since, which takes
+    // the same writer, key and millisecond and the same 24-bit id. (No hard
+    // link to refuse it: exFAT and FAT have none.)
     try {
       fs.lstatSync(filePath);
       continue;   // taken: another id

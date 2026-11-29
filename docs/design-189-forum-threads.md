@@ -59,7 +59,7 @@ Two points need an explicit yes beyond picking options:
 
 **Identity** (resolved at write time only, `src/utils/committer.ts`): `RVR_COMMITTER`, then `git -C <store> config --get user.email`, then a config key (wired with the verb, slice 3), then `unknown` with a warning. git is asked the way `src/utils/trackedKeys.ts` asks it (#315): only inside a work tree, from the home directory, no shell, a timeout. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
 
-**Handle** (O1, pinned by tests in slice 1): the identity is trimmed and lower-cased; the 4 hex are the start of its SHA-256. The short name is the part before the last `@` (all of it when there is none), kept to `[a-z0-9]` and cut at 16 characters; a GitHub noreply address gives its user name; nothing left gives `user`. So `Ada.Lovelace@example.com` is `adalovelace-e814`. `unknown` has no hash, so no real identity produces it.
+**Handle** (O1, pinned by tests in slice 1): the identity is put in Unicode NFC, trimmed and lower-cased; the 4 hex are the start of its SHA-256. The short name is the part before the last `@` (all of it when there is none), kept to `[a-z0-9]` and cut at 16 characters; a GitHub noreply address gives its user name; nothing left gives `user`. So `Ada.Lovelace@example.com` is `adalovelace-e814`. `unknown` has no hash, so no real identity produces it. A key takes replies up to 178 UTF-8 bytes: the reply filename, with the longest handle and the write's temp suffix, must fit in 255.
 
 **Lifecycle.** `rename` moves the thread; `remove` cascades; `copy` does not copy replies; `data reset` deletes them; export and import gain a `replies` section. Backups already recurse.
 

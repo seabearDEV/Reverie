@@ -36,15 +36,16 @@ const FALLBACK_NAME = 'user';
  * The handle for an identity: an email, or any other string RVR_COMMITTER
  * or the configuration names.
  *
- * - The identity is trimmed and lower-cased (an address's case carries no
- *   meaning), and that string is what is hashed: SHA-256, first 4 hex.
+ * - The identity is put in Unicode NFC, trimmed and lower-cased (an
+ *   address's case carries no meaning), and that string is what is hashed:
+ *   SHA-256, first 4 hex.
  * - The short name is the part before the last `@` (all of it when there is
  *   none), kept to `[a-z0-9]` — dots, plus signs and other letters dropped —
  *   and cut at 16 characters. A GitHub noreply address, `12345+name@users.
  *   noreply.github.com`, gives `name`. Nothing left gives `user`.
  */
 export function committerHandle(identity: string): string {
-  const normalized = identity.trim().toLowerCase();
+  const normalized = identity.normalize('NFC').trim().toLowerCase();
   const hash = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 4);
   const at = normalized.lastIndexOf('@');
   let local = at === -1 ? normalized : normalized.slice(0, at);
@@ -66,6 +67,7 @@ export interface Committer {
 export interface ResolveCommitterOptions {
   /** The store the reply goes to: git is asked about the repository holding it. */
   dir?: string | undefined;
+  /** Where RVR_COMMITTER is read. git always runs in the process's own environment. */
   env?: NodeJS.ProcessEnv;
   /** The configured identity, if any. */
   configured?: string | undefined;
@@ -137,7 +139,7 @@ export function gitUserEmail(dir: string): string | undefined {
   if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'config', '--get', 'user.email'], {
+    r = spawnSync('git', ['-C', path.resolve(dir), '-c', 'core.fsmonitor=false', 'config', '--get', 'user.email'], {
       cwd: spawnDir(dir),
       // Bun gives a child the environment the process started with unless
       // one is passed; pass the current one, as the RVR_* reads above see it.

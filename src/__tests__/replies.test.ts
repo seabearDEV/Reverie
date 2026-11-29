@@ -10,7 +10,9 @@ import { createDirectoryStore, parseEntryWrapper } from '../utils/directoryStore
 import {
   REPLIES_DIR,
   createReplyIndex,
+  REPLY_KEY_MAX_BYTES,
   foldReplyKey,
+  keyTakesReplies,
   parseReplyFile,
   parseReplyFilename,
   readThread,
@@ -91,10 +93,24 @@ describe('reply filenames', () => {
     expect(parseReplyFilename(n)).toBeUndefined();
   });
 
-  it('refuses a key too long to take replies with its own message, not ENAMETOOLONG', () => {
-    const key = 'k'.repeat(213);   // 213 + the 43-byte suffix = 256
+  it('takes replies on a key up to 178 bytes from any writer: the name and its temp file fit in 255', () => {
+    expect(REPLY_KEY_MAX_BYTES).toBe(178);
+    const longestWriter = 'abcdefghijklmnop-ffff';
+    const longest = name({ key: 'k'.repeat(REPLY_KEY_MAX_BYTES), by: longestWriter });
+    expect(Buffer.byteLength(`${longest}.0123456789abcdef.tmp`)).toBe(255);
+    // Multi-byte keys are counted in bytes.
+    expect(keyTakesReplies('é'.repeat(89))).toBe(true);
+    expect(keyTakesReplies('é'.repeat(90))).toBe(false);
+    const r = writeReply(store, { key: 'k'.repeat(REPLY_KEY_MAX_BYTES), type: 'note', text: 'x', by: longestWriter });
+    expect(readThread(store, r.key).replies).toHaveLength(1);
+  });
+
+  it.each([179, 192, 213])('refuses a %i-byte key with its own message, before anything is made', len => {
+    const key = 'k'.repeat(len);
+    expect(keyTakesReplies(key)).toBe(false);
     expect(() => name({ key })).toThrow(/too long to take replies/);
-    expect(() => writeReply(store, { key, type: 'note', text: 'x', by: WHO })).toThrow(/too long to take replies/);
+    // Short writer: the limit is the key's, whoever writes.
+    expect(() => writeReply(store, { key, type: 'note', text: 'x', by: 'unknown' })).toThrow(/too long to take replies/);
     expect(fs.existsSync(path.join(store, REPLIES_DIR))).toBe(false);
   });
 
@@ -139,6 +155,7 @@ describe('reply files', () => {
 describe('writeReply and readThread', () => {
   it('writes a reply readThread gives back', () => {
     const r = writeReply(store, { key: 'arch.store', type: 'note', text: 'looks right', by: WHO, agent: 'fable', now: T0 });
+    expect(fs.statSync(path.join(store, REPLIES_DIR)).mode & 0o777).toBe(0o700);
     expect(r.name).toMatch(/^arch\.store@20261129T120000123Z-n-ada-e814-[0-9a-f]{6}\.json$/);
     expect(fs.statSync(r.path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(fs.readFileSync(r.path, 'utf8'))).toEqual({ reply: 'looks right', type: 'note', meta: { created: T0, by: WHO, agent: 'fable' } });
@@ -309,10 +326,20 @@ describe('the reply index', () => {
     index.summaries();
     expect(readdir).not.toHaveBeenCalled();
 
-    // Same tick or not, this process's own write shows at once.
+    expect(index.summaries().get('k')?.count).toBe(1);
+    expect(readdir).toHaveBeenCalledTimes(0);
+  });
+
+  it("shows this process's own write even when the directory mtime does not move", () => {
+    const dir = path.join(store, REPLIES_DIR);
+    const fixed = new Date(Date.UTC(2026, 0, 1));
+    writeReply(store, { key: 'k', type: 'note', text: 'x', by: WHO, now: T0 });
+    fs.utimesSync(dir, fixed, fixed);
+    const index = createReplyIndex(() => store);
+    expect(index.summaries().get('k')?.count).toBe(1);
     writeReply(store, { key: 'k', type: 'note', text: 'y', by: WHO, now: T0 + 1 });
+    fs.utimesSync(dir, fixed, fixed);   // as a write inside the same mtime tick leaves it
     expect(index.summaries().get('k')?.count).toBe(2);
-    expect(readdir).toHaveBeenCalledTimes(1);
   });
 
   it('sees a reply another process added once the directory mtime moves', () => {
@@ -325,16 +352,19 @@ describe('the reply index', () => {
     expect(index.summaries().get('arch.store')?.count).toBe(1);
   });
 
-  it('drops its picture on invalidate()', () => {
+  it('drops its picture on invalidate(), which sees what the mtime hid', () => {
+    const dir = path.join(store, REPLIES_DIR);
+    const fixed = new Date(Date.UTC(2026, 0, 1));
+    fs.mkdirSync(dir);
+    fs.utimesSync(dir, fixed, fixed);
     const index = createReplyIndex(() => store);
-    index.summaries();
+    expect(index.summaries().size).toBe(0);
+    plant(name(), body());   // another process, inside the same mtime tick
+    fs.utimesSync(dir, fixed, fixed);
+    expect(index.summaries().size).toBe(0);
     const readdir = vi.spyOn(fs, 'readdirSync');
     index.invalidate();
-    index.summaries();
-    expect(readdir).toHaveBeenCalledTimes(0);   // still no directory: nothing to list
-    fs.mkdirSync(path.join(store, REPLIES_DIR));
-    index.invalidate();
-    index.summaries();
+    expect(index.summaries().get('arch.store')?.count).toBe(1);
     expect(readdir).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,6 +20,10 @@ describe('committerHandle', () => {
     expect(committerHandle('  ada.lovelace@EXAMPLE.com ')).toBe('adalovelace-e814');
   });
 
+  it('hashes the NFC form, so an address spelled in NFD is the same writer', () => {
+    expect(committerHandle('Jose\u0301@example.com')).toBe(committerHandle('Jos\u00e9@example.com'));
+  });
+
   it('takes the user name from a GitHub noreply address', () => {
     expect(committerHandle('12345+octo-cat@users.noreply.github.com')).toBe('octocat-d45e');
   });
