@@ -9,6 +9,7 @@ import { VALID_DATA_TYPES, VALID_RESET_TYPES } from './commands/helpers';
 import { VALID_CONFIG_KEYS } from './config';
 import { getBinaryName } from './utils/binaryName';
 import { getDataDirectory } from './utils/paths';
+import { atomicWriteFileSync } from './utils/atomicWrite';
 
 // --- Types ---
 
@@ -761,23 +762,31 @@ export function replaceShellWrapper(content: string, bin: string, block: string)
 
 // --- Install helper ---
 
+/** Why an rc write failed, in a word: the errno code where there is one. */
+function writeFailure(err: unknown): string {
+  return (err as NodeJS.ErrnoException | undefined)?.code ?? String(err);
+}
+
 /**
- * The one line for an rc file the wrapper update could not write. Saves the
- * current wrapper in the data directory so it can be pasted by hand — into
- * the file the rc is generated from, if it is — and says where.
+ * Saves the current wrapper in the data directory so it can be pasted by
+ * hand — into the file the rc is generated from, if it is — and names it.
+ * Written to a temp file and renamed into place, so a link at that path is
+ * replaced, not written through (#287).
  */
-function wrapperNotUpdated(rcFile: string, bin: string, marker: string, block: string, err: unknown): string {
-  const why = (err as NodeJS.ErrnoException | undefined)?.code ?? String(err);
-  let saved: string | undefined;
+function savedWrapper(bin: string, block: string): string {
   try {
-    saved = path.join(getDataDirectory(), 'shell-wrapper.sh');
+    const saved = path.join(getDataDirectory(), 'shell-wrapper.sh');
     fs.mkdirSync(path.dirname(saved), { recursive: true });
-    fs.writeFileSync(saved, block, 'utf8');
+    atomicWriteFileSync(saved, block);
+    return `the one saved in ${saved}`;
   } catch {
-    saved = undefined;
+    return `the one \`${bin} config completions install\` writes to a writable file`;
   }
-  const replacement = saved ? `the one saved in ${saved}` : `the one \`${bin} config completions install\` writes to a writable file`;
-  return `could not update the shell wrapper in ${rcFile} (${why}); the old one evaluates \`--json\` output. Replace the ${bin}() function under "${marker}" there, or in the file it is generated from, with ${replacement}.`;
+}
+
+/** The one line for an rc file the wrapper update could not write. */
+function wrapperNotUpdated(rcFile: string, bin: string, marker: string, block: string, err: unknown): string {
+  return `could not update the shell wrapper in ${rcFile} (${writeFailure(err)}); the old one evaluates \`--json\` output. Replace the ${bin}() function under "${marker}" there, or in the file it is generated from, with ${savedWrapper(bin, block)}.`;
 }
 
 export function installCompletions(): void {
@@ -810,8 +819,14 @@ export function installCompletions(): void {
     console.log(`Completions already installed in ${rcFile}`);
   } else {
     const completionBlock = `\n# Reverie shell completions (${bin})\n${scriptCmd}\n`;
-    fs.appendFileSync(rcFile, completionBlock, 'utf8');
-    console.log(`Completions installed in ${rcFile}`);
+    // A read-only rc gets one line per step and the install goes on (#287),
+    // as the wrapper update below does.
+    try {
+      fs.appendFileSync(rcFile, completionBlock, 'utf8');
+      console.log(`Completions installed in ${rcFile}`);
+    } catch (err) {
+      console.error(`warning: could not add completions to ${rcFile} (${writeFailure(err)}); add \`${scriptCmd}\` to it, or to the file it is generated from.`);
+    }
   }
 
   // Install shell wrapper for `run` / `r` (eval in current shell). An older
@@ -840,8 +855,12 @@ export function installCompletions(): void {
       console.error(`Delete it — the "${wrapperMarker}" comment and the ${bin}() function under it — and run this again.`);
     }
   } else {
-    fs.appendFileSync(rcFile, `\n${wrapperBlock}`, 'utf8');
-    console.log(`Shell wrapper installed in ${rcFile}`);
+    try {
+      fs.appendFileSync(rcFile, `\n${wrapperBlock}`, 'utf8');
+      console.log(`Shell wrapper installed in ${rcFile}`);
+    } catch (err) {
+      console.error(`warning: could not add the shell wrapper to ${rcFile} (${writeFailure(err)}); add ${savedWrapper(bin, wrapperBlock)} to it, or to the file it is generated from.`);
+    }
   }
 
   // Install history exclusion
@@ -855,8 +874,12 @@ export function installCompletions(): void {
     const historyBlock = shell.endsWith('/zsh')
       ? `\n# Reverie - exclude from shell history (${bin} set/s commands may contain sensitive values)\n[[ -z \${functions[add-zsh-hook]} ]] && autoload -Uz add-zsh-hook\n${historyMarker}() { [[ $1 != ${bin}\\ (set|s)\\ * ]] }\nadd-zsh-hook zshaddhistory ${historyMarker}\n`
       : `\n# Reverie - exclude from shell history (${bin} set/s commands may contain sensitive values)\nHISTIGNORE="\${HISTIGNORE:+$HISTIGNORE:}${bin} set *:${bin} s *"\n`;
-    fs.appendFileSync(rcFile, historyBlock, 'utf8');
-    console.log(`History exclusion installed in ${rcFile}`);
+    try {
+      fs.appendFileSync(rcFile, historyBlock, 'utf8');
+      console.log(`History exclusion installed in ${rcFile}`);
+    } catch (err) {
+      console.error(`warning: could not add the history exclusion to ${rcFile} (${writeFailure(err)}); \`${bin} set\` lines will be saved in your shell history.`);
+    }
   }
 
   console.log(`Restart your shell or run: source ${rcFile}`);

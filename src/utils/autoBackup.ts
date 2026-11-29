@@ -66,7 +66,7 @@ function backupGlobalStore(label: string): string | null {
   const backupDir = path.join(dataDir, '.backups');
   assertNotTestCheckout(backupDir);   // #274
 
-  ensureBackupDir(backupDir);
+  ensureBackupDir(backupDir, true);   // #285: a link to a directory is followed here
 
   const backupSubDir = path.join(backupDir, `${label}-${timestamp()}`);
   fs.mkdirSync(backupSubDir, { mode: 0o700 });
@@ -108,16 +108,35 @@ function backupGlobalStore(label: string): string | null {
  * checkouts, or their home. Like the store leaf (#159), it must be a real
  * directory: absent (then created), or one, by lstat. Checked again after
  * creating it. Anything else throws, and the destructive command that asked
- * for the backup aborts. The global one gets the same rule.
+ * for the backup aborts.
+ *
+ * #285 (owner decision 2026-11-29): the global one, `<dataDir>/.backups`, is
+ * the user's own, not something a clone controls, so `followLink` lets a link
+ * there to a directory stand; rotation deletes only this module's backups in
+ * it. A link to anything else, or to nothing, still throws.
  */
-function ensureBackupDir(backupDir: string): void {
+function ensureBackupDir(backupDir: string, followLink = false): void {
   if (!pathEntryExists(backupDir)) fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(backupDir);
   if (st.isSymbolicLink()) {
-    throw new Error(`${backupDir} is a symbolic link; backups are written only to a real directory, so remove the link and retry`);
+    if (!followLink) {
+      throw new Error(`${backupDir} is a symbolic link; backups are written only to a real directory, so remove the link and retry`);
+    }
+    if (!linksToDirectory(backupDir)) {
+      throw new Error(`${backupDir} is a symbolic link to no directory; point it at one, or remove it, and retry`);
+    }
+    return;
   }
   if (!st.isDirectory()) {
     throw new Error(`${backupDir} is not a directory; move it aside and retry`);
+  }
+}
+
+function linksToDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
   }
 }
 

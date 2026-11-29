@@ -916,7 +916,10 @@ describe('Completions', () => {
         expect(lines[0]).toContain('could not update the shell wrapper');
         expect(lines[0]).toContain('(EACCES)');
         expect(lines[0]).toContain('/mock/shell-wrapper.sh');
-        expect((fs.writeFileSync as Mock).mock.calls.some((call: unknown[]) => call[0] === '/mock/shell-wrapper.sh' && call[1] === generateShellWrapper('rvr'))).toBe(true);
+        // Written to a temp file and renamed into place (#287: a link at the path is replaced).
+        const tmp = (fs.writeFileSync as Mock).mock.calls.find((call: unknown[]) => String(call[0]).startsWith('/mock/shell-wrapper.sh.') && call[1] === generateShellWrapper('rvr'));
+        expect(tmp).toBeDefined();
+        expect((fs.renameSync as Mock).mock.calls.some((call: unknown[]) => call[0] === tmp![0] && call[1] === '/mock/shell-wrapper.sh')).toBe(true);
         expect(consoleSpy.mock.calls.some((call: unknown[]) => String(call[0]).includes('History exclusion'))).toBe(true);
       });
 

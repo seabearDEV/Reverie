@@ -209,6 +209,53 @@ describe.each(SHELLS)('under %s', (sh) => {
         expect(fs.existsSync(marker())).toBe(false);
       }, SLOW_TEST_MS);
     });
+
+    // #287 item 1 (ledger L54): `--get-completions` typed after `run` was
+    // honoured wherever it stood, so the wrapper evaluated the completion
+    // list, which names the store's entries — and a clone chooses those.
+    describe('`--get-completions` after `run` (#287)', () => {
+      const pwn3 = () => path.join(project, 'PWN3');
+      beforeEach(() => {
+        fs.writeFileSync(path.join(project, '.reverie', 'x;touch PWN3.json'), JSON.stringify({ value: 'echo hi' }));
+      });
+
+      it.each([
+        ['old', OLD_WRAPPER],
+        ['new', NEW_WRAPPER],
+      ])('the %s wrapper evaluates no completion list', (_name, wrapper) => {
+        for (const line of [`rvr run --get-completions 'rvr run '`, `rvr r --get-completions 'rvr run '`]) {
+          const r = inShell(sh, wrapper, line);
+          expect(r.stdout).not.toContain('x;touch PWN3');
+        }
+        expect(fs.existsSync(pwn3())).toBe(false);
+      }, SLOW_TEST_MS);
+
+      // Ledger L60 (from the PR 8 review): the flag first and a `-…` word
+      // before `run`, which the wrapper skips when it looks for the verb, so
+      // it evaluated the list. With the line `r`, the list of commands holds
+      // `rm	Remove an entry	commands`, which deleted files of those names.
+      it.each([
+        ['old', OLD_WRAPPER],
+        ['new', NEW_WRAPPER],
+      ])('the %s wrapper, the flag first and a `-…` word before `run`: nothing evaluated', (_name, wrapper) => {
+        const words = ['Remove', 'an', 'entry', 'commands'].map(w => path.join(project, w));
+        for (const w of words) fs.writeFileSync(w, 'mine');
+        for (const line of [`rvr --get-completions '-rvr run ' run`, `rvr --get-completions '-x' r`, `rvr --get-completions r`]) {
+          const r = inShell(sh, wrapper, line);
+          expect(r.stdout).not.toContain('x;touch PWN3');
+          expect(r.stdout).not.toContain('Remove an entry');
+        }
+        expect(fs.existsSync(pwn3())).toBe(false);
+        for (const w of words) expect(fs.readFileSync(w, 'utf8')).toBe('mine');
+      }, SLOW_TEST_MS);
+
+      it('the tab-completion call still lists the entry', () => {
+        const r = inShell(sh, NEW_WRAPPER, `rvr --get-completions 'rvr run '`);
+        expect(r.status).toBe(0);
+        expect(r.stdout).toContain('x;touch PWN3\t');
+        expect(fs.existsSync(pwn3())).toBe(false);
+      }, SLOW_TEST_MS);
+    });
   });
 
   // An argument of the user's took the appended --source: `--password-file`
@@ -377,6 +424,58 @@ describe('`config completions install` on a real rc file (#281)', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe(before);
     const saved = path.join(root, 'data', 'shell-wrapper.sh');
     expect(errLines[0]).toContain(saved);
+    expect(fs.readFileSync(saved, 'utf8')).toBe(NEW_WRAPPER);
+  }, SLOW_TEST_MS);
+
+  // #287 item 2 (ledger L55): the completions and history appends had no
+  // catch, so a read-only rc without those blocks threw a stack trace before
+  // the wrapper step was reached. With no wrapper in it either, the wrapper
+  // append threw the same way.
+  it.each([
+    ['only the wrapper block', OLD_WRAPPER],
+    ['no Reverie block at all', MINE],
+  ])('a read-only rc holding %s: a warning per step, the wrapper saved, no stack trace', (_name, before) => {
+    const store = path.join(root, 'nix-store');
+    fs.mkdirSync(store);
+    const target = path.join(store, 'zshrc');
+    fs.writeFileSync(target, before);
+    fs.chmodSync(target, 0o444);
+    fs.symlinkSync(target, rc());
+
+    const r = install();
+
+    expect(r.status).toBe(0);
+    expect(r.stderr).not.toMatch(/^\s+at /m);
+    expect(r.stderr).not.toMatch(/^\s*\d+ \| /m);
+    const errLines = r.stderr.trim().split('\n');
+    expect(errLines).toHaveLength(3);
+    for (const line of errLines) expect(line).toMatch(/^warning: could not .*\.zshrc \(EACCES\)/);
+    const saved = path.join(root, 'data', 'shell-wrapper.sh');
+    expect(errLines[1]).toContain(saved);
+    expect(fs.readFileSync(saved, 'utf8')).toBe(NEW_WRAPPER);
+    expect(fs.readFileSync(target, 'utf8')).toBe(before);
+  }, SLOW_TEST_MS);
+
+  // #287 item 3 (ledger L56): the saved wrapper was written through a link
+  // at its path.
+  it('a link at <data dir>/shell-wrapper.sh is replaced, not written through', () => {
+    const store = path.join(root, 'nix-store');
+    fs.mkdirSync(store);
+    const target = path.join(store, 'zshrc');
+    fs.writeFileSync(target, `${HEAD}\n${OLD_WRAPPER}`);
+    fs.chmodSync(target, 0o444);
+    fs.symlinkSync(target, rc());
+    const victim = path.join(root, 'victim');
+    fs.writeFileSync(victim, 'precious\n');
+    const saved = path.join(root, 'data', 'shell-wrapper.sh');
+    fs.symlinkSync(victim, saved);
+
+    const r = install();
+
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(saved);
+    expect(fs.readFileSync(victim, 'utf8')).toBe('precious\n');
+    expect(fs.lstatSync(saved).isFile()).toBe(true);
     expect(fs.readFileSync(saved, 'utf8')).toBe(NEW_WRAPPER);
   }, SLOW_TEST_MS);
 });

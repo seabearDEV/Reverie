@@ -19,11 +19,16 @@ import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin'
 import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning } from './utils/output';
 import { enterSourceOutput } from './utils/sourceOutput';
 
-// Early-exit handler for shell tab-completion (must run before Commander parses args)
-const completionFlagIndex = process.argv.indexOf('--get-completions');
-if (completionFlagIndex !== -1) {
-  const compLine = process.argv[completionFlagIndex + 1] || '';
-  const compPoint = parseInt(process.argv[completionFlagIndex + 2] || '0', 10) || compLine.length;
+// Early-exit handler for shell tab-completion (must run before Commander parses args).
+// Only as the first argument, where the completion scripts put it, and never with
+// --source (#287): honoured anywhere, `rvr run --get-completions …` printed the
+// completion list to the run wrapper, which evaluated it, and that list names the
+// store's entries. The wrapper adds --source to everything it evaluates, and
+// skips a leading `-…` word when it looks for `run`, so `rvr --get-completions
+// '-x' run` reached it with the flag first (L60).
+if (process.argv[2] === '--get-completions' && !process.argv.includes('--source')) {
+  const compLine = process.argv[3] || '';
+  const compPoint = parseInt(process.argv[4] || '0', 10) || compLine.length;
   getCompletions(compLine, compPoint).forEach(r =>
     console.log(`${r.value}\t${r.description}\t${r.group}`)
   );

@@ -124,4 +124,33 @@ describe('a symlinked backups directory in a cloned repository (#282)', () => {
     expect(fs.existsSync(path.join(repo, '.reverie.backups', made[0], '.reverie', 'arch.notes.json'))).toBe(true);
     victimIntact();
   }, 30000);
+
+  // #285 (ledger L57, owner decision 2026-11-29): the global `.backups` is the
+  // user's own, so a link there to a directory is followed.
+  it('a symlinked global `.backups`: `data reset -G` and `data import -G` run, the backups in the link target', () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(root, 'data', '.backups'));
+    expect(rvr('set', '-G', 'arch.notes', 'kept').status).toBe(0);
+
+    const reset = rvr('data', 'reset', 'entries', '-G', '--force');
+
+    expect(reset.status).toBe(0);
+    expect(fs.existsSync(path.join(root, 'data', 'store', 'arch.notes.json'))).toBe(false);
+    let made = fs.readdirSync(elsewhere);
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatch(/^pre-reset-/);
+    expect(fs.existsSync(path.join(elsewhere, made[0], 'store', 'arch.notes.json'))).toBe(true);
+
+    expect(rvr('set', '-G', 'arch.notes', 'again').status).toBe(0);
+    const file = path.join(root, 'import.json');
+    fs.writeFileSync(file, JSON.stringify({ entries: { other: 'x' } }));
+    const imported = rvr('data', 'import', 'all', file, '-G', '--force');
+
+    expect(imported.status).toBe(0);
+    made = fs.readdirSync(elsewhere);
+    expect(made.filter(n => n.startsWith('pre-import-'))).toHaveLength(1);
+    expect(fs.lstatSync(path.join(root, 'data', '.backups')).isSymbolicLink()).toBe(true);
+    victimIntact();
+  }, 30000);
 });
