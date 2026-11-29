@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-29 — PR 8 is #317 (L54–L57 + L60): review (nothing from the diff; found L60, older: the run wrapper evaluated the completion list for `rvr --get-completions '-x' run`, and `rvr --get-completions r` ran rm), fix round e0e5a25 (the handler ignores the flag with --source), confirmation pass (L60 fixed, nothing broken); waiting on the owner's merge. L57 decided 2026-11-29 (follow a symlinked global .backups to a directory) and L60 are on #305. PICK UP: if #317 is merged, tick L54–L57 and L60 on #305 with the merge commit: the ledger's eight PRs are then done. Next: the Forum features under the same rules (docs/design-189-forum-threads.md, approved; slice 1 first, and its PR flips the doc's status line), then the release security audit, then the owner decides Found after freeze once, then tag. One PR per session; end each with this note. Order: project.inFlight.",
+  "value": "2026-11-29 — Ledger done: #317 merged (6b54e5f), every #305 box ticked; F12–F13 added. Forum slice 1 (store layer: utils/replies.ts, utils/committer.ts) is #318: review, fix round and confirmation pass done; waits on the owner's merge and yes to the O1 handle rule at the top of #318. PICK UP: if #318 is merged, start slice 2 (miss rows carry the project) or slice 3 (reply verb + cascades; read #318's \"Left for later slices\" first), per docs/design-189-forum-threads.md. One PR per session. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795985052832
+    "updated": 1795987519479
   }
 }
