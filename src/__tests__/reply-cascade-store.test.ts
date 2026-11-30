@@ -74,4 +74,19 @@ describe('handoff notes with no post', () => {
     expect(removeValue('context', 'global')).toBe(true);
     expect(threads()).toEqual([]);
   });
+
+  it('go with an invalid handoff file that rm deletes (#320 confirmation pass)', () => {
+    seed({ entries: { context: { next_session: 'post', other: 'o' } } });
+    reply('context.next_session');
+    fs.writeFileSync(path.join(tmp.storeDir, 'context.next_session.json'), '{"value": ');
+    expect(removeValue('context.next_session', 'global', { invalidFile: true })).toBe(true);
+    expect(threads()).toEqual([]);
+  });
+
+  it('go with a handoff entry spelled in another case (#320 confirmation pass)', () => {
+    seed({ entries: { Context: { Next_Session: 'post' }, other: 'o' } });
+    reply('context.next_session');
+    expect(removeValue('Context.Next_Session', 'global')).toBe(true);
+    expect(threads()).toEqual([]);
+  });
 });

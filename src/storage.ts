@@ -6,7 +6,7 @@ import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
 import { debug } from './utils/debug';
 import { Scope, loadEntries, saveEntries, updateEntries, updateStore, loadEntriesMerged, hasProjectStore, getEntryFast, setEntryFast } from './store';
-import { cascadeNotRun, removeReplyFiles, repliesGoingWith, type CascadeOutcome } from './utils/replies';
+import { cascadeNotRun, foldReplyKey, removeReplyFiles, repliesGoingWith, type CascadeOutcome } from './utils/replies';
 import { HANDOFF_KEY } from './utils/handoff';
 import { replyStoreDir } from './utils/replyStoreDirs';
 import { isValidEntryKey } from './utils/directoryStore';
@@ -405,13 +405,15 @@ function repliesGoing(dir: string | undefined, removed: string, remaining: () =>
  * `kept`, the keys the write leaves; every entry file the scan under the
  * lock could not read but `gone` (the invalid file `rm` deletes) — the write
  * leaves those on disk, and an unreadable post still owns its thread; and
- * the handoff key when no entry held it, since its notes have no post by
- * design (slice 6): only a removal of that key itself takes them.
+ * the handoff key unless one of `taken`, the keys the write deletes, is that
+ * key (case and Unicode form aside): its notes have no post by design
+ * (slice 6), and only a removal of the handoff entry itself takes them.
  */
-function threadOwners(scope: 'project' | 'global', kept: string[], heldBefore: string[], gone?: string): string[] {
+function threadOwners(scope: 'project' | 'global', kept: string[], taken: string[], gone?: string): string[] {
   const unreadable = listUnreadableFiles(scope).flatMap(f => (f.kind === 'entry' && f.key !== undefined && f.key !== gone ? [f.key] : []));
   const owners = [...kept, ...unreadable];
-  if (!heldBefore.includes(HANDOFF_KEY)) owners.push(HANDOFF_KEY);
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  if (!taken.some(k => foldReplyKey(k) === handoff)) owners.push(HANDOFF_KEY);
   return owners;
 }
 
@@ -462,7 +464,7 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
       const aliases = Object.fromEntries(Object.entries(current.aliases).filter(([, target]) => target !== key));
       replies = repliesGoing(dir, key, () => {
         const held = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])];
-        return threadOwners(effectiveScope, held, held, key);
+        return threadOwners(effectiveScope, held, [key], key);
       }, true);
       return { ...current, _meta: meta, aliases, removeUnreadable: [key], removeUnreadableOnly: ['parse'] };
     }, effectiveScope);
@@ -498,10 +500,14 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
     for (const [alias] of aliasesPointingAt(aliases, key)) delete aliases[alias];
     // What the store keeps: the tree as it now stands, and the hidden keys
     // not under the one removed. A key that still folds to a thread keeps it.
-    replies = repliesGoing(dir, key, () => threadOwners(effectiveScope, [
-      ...Object.keys(flattenObject(current.entries)),
-      ...(current.hidden ?? []).filter(k => k !== key && !k.startsWith(`${key}.`)),
-    ], heldBefore), false);
+    replies = repliesGoing(dir, key, () => {
+      const kept = [
+        ...Object.keys(flattenObject(current.entries)),
+        ...(current.hidden ?? []).filter(k => k !== key && !k.startsWith(`${key}.`)),
+      ];
+      const stays = new Set(kept);
+      return threadOwners(effectiveScope, kept, heldBefore.filter(k => !stays.has(k)));
+    }, false);
     return { ...current, _meta: meta, aliases, removed: [key] };
   }, effectiveScope);
   if (removed) cascadeReplies(dir, replies, options);

@@ -204,6 +204,20 @@ describe('rvr reply', () => {
     expect(threadKeys(globalReplies())).toEqual(['secrets.k', 'secrets.k']);
   });
 
+  it('a handoff note to a global store whose directory cannot be made fails IO', () => {
+    if (process.getuid?.() === 0) return;   // root ignores the directory's mode
+    fs.rmSync(path.join(dataDir, 'store'), { recursive: true, force: true });
+    fs.chmodSync(dataDir, 0o500);
+    let r: ReturnType<typeof json>;
+    try {
+      r = json(['reply', '-G', 'context.next_session', 'note']);
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+    expect(r.status).toBe(1);
+    expect(r.error?.code).toBe('IO');
+  });
+
   it('a handoff note to a global store never written makes the store directory', () => {
     fs.rmSync(path.join(dataDir, 'store'), { recursive: true, force: true });
     const r = json(['reply', '-G', 'context.next_session', 'note']);
@@ -417,6 +431,17 @@ describe('orphaned threads', () => {
     expect(rvr(['get', '-G', 'g.k', '-p']).stdout.trim()).toBe('global');
   });
 
+  it('rm of a namespace with a live entry and an orphaned thread under it removes both, as an entry removal', () => {
+    ok(['set', 'ns.x', 'x']);
+    ok(['reply', 'ns.x', 'on x']);
+    const [own] = listed(projectReplies()).filter(n => n.startsWith('ns.x@'));
+    fs.copyFileSync(path.join(projectReplies(), own), path.join(projectReplies(), `ns.gone${own.slice(own.lastIndexOf('@'))}`));
+    const r = json(['rm', '-f', 'ns']);
+    expect(r.result).toEqual({ key: 'ns', removed: true, replies: 2 });
+    expect(rvr(['get', 'ns.x']).status).not.toBe(0);
+    expect(threadKeys(projectReplies())).toEqual(['gone.k', 'gone.k']);
+  });
+
   it('a global orphan: lint -G names `rm -G`, which removes it', () => {
     ok(['set', '-G', 'gg.k', 'v']);
     ok(['reply', '-G', 'gg.k', 'x']);
@@ -515,10 +540,14 @@ describe('MCP', () => {
     expect(text(removed)).toContain('Also removed: 1 reply');
     expect(threadKeys(projectReplies())).toEqual(['arch.api', 'n.a']);
 
+    // A project orphan whose key the global store holds: its replies go, the global entry stays.
+    ok(['set', '-G', 'n.a', 'global']);
     fs.unlinkSync(path.join(proj, '.reverie', 'n.a.json'));
     const orphan = await s.call('reverie_remove', { key: 'n.a' });
     expect(orphan.isError).toBeFalsy();
     expect(text(orphan)).toContain('Removed: 1 reply to n.a, whose entry is gone');
+    expect(text(orphan)).toContain("'n.a' is still an entry in the global store");
+    expect(rvr(['get', '-G', 'n.a', '-p']).stdout.trim()).toBe('global');
     expect(threadKeys(projectReplies())).toEqual(['arch.api']);
 
     const reset = await s.call('reverie_reset', { type: 'entries', scope: 'project' });

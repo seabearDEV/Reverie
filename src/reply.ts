@@ -9,7 +9,10 @@
  * after a merge or a cascade that failed — which `rm` does when no entry has
  * the key (owner decision 2026-11-30).
  */
+import fs from 'fs';
+import path from 'path';
 import { type Scope, inspectBothStores, loadEntries, type LockedStore } from './store';
+import { ensureDataDirectoryExists } from './utils/paths';
 import { getValueWithStore } from './storage';
 import { resolveScopeForWrite } from './projectResolution';
 import { aliasTargetListed } from './alias';
@@ -32,9 +35,6 @@ function storeDirOf(id: 'project' | 'global'): string {
   if (dir === undefined) throw new Error('No store is registered for replies');
   return dir;
 }
-import fs from 'fs';
-import path from 'path';
-import { ensureDataDirectoryExists } from './utils/paths';
 
 /** A reply that cannot be written as asked. Nothing was written. */
 export class ReplyRefusal extends Error {
@@ -153,8 +153,12 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   // handoff key, which takes a reply with no post, can meet one. Made as a
   // first write makes it (writeReply does not make the store directory).
   if (found === undefined && store === 'global' && !fs.existsSync(dir)) {
-    ensureDataDirectoryExists();
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      ensureDataDirectoryExists();
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      throw toStoreWriteError(err, true);   // a read-only data directory: IO, as `set -G` answers
+    }
   }
   const committer = resolveCommitter({ dir, configured: loadConfig().committer });
   const agent = resolveAgentIdentity().agent;
@@ -238,8 +242,9 @@ export function repliesGoingWithRemoval(key: string, scope: Scope | undefined, e
     const stays = (k: string): boolean => exact ? k !== key : k !== key && !k.startsWith(`${key}.`);
     const kept = held.filter(stays);
     // As the removal decides it (storage.ts threadOwners): the handoff
-    // thread stays unless its post goes.
-    if (!held.includes(HANDOFF_KEY)) kept.push(HANDOFF_KEY);
+    // thread stays unless a key the removal takes is the handoff key.
+    const handoff = foldReplyKey(HANDOFF_KEY);
+    if (!held.some(k => !stays(k) && foldReplyKey(k) === handoff)) kept.push(HANDOFF_KEY);
     return repliesGoingWith(dir, [key], kept, exact).length;
   } catch {
     return 0;
