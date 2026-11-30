@@ -1,7 +1,7 @@
 # Design: Forum threads — replies, the handoff, conflict resolution, open questions, compaction
 
 **Issues:** [#189](https://github.com/seabearDEV/reverie/issues/189) (replies), [#215](https://github.com/seabearDEV/reverie/issues/215) steps 2–3 (routine collisions, resolution path), [#226](https://github.com/seabearDEV/reverie/issues/226) (open questions), [#227](https://github.com/seabearDEV/reverie/issues/227) (compaction) · **Umbrella:** [#186](https://github.com/seabearDEV/reverie/issues/186)
-**Status:** PROPOSED 2026-11-24. Seven decisions are open for the owner (below); nothing here is implemented.
+**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slice 1, the store layer, is implemented; no command writes or shows a reply yet.
 **Scope:** all four issues ship in v1.4.0. This document orders the work; it does not move any of it.
 **Builds on:** #188 (front page), #222 (an unreadable store file is an error), #216 and #224 (key collisions are refused).
 
@@ -17,7 +17,7 @@ These come from #186, #189 and #215 and are not reopened here.
 
 ## Decisions for the owner
 
-Each has a recommendation. The design below assumes the recommended option.
+Each has a recommendation. The design below assumes the recommended option. The owner took every recommended option on 2026-11-27.
 
 | # | Question | Options | Recommended |
 |---|---|---|---|
@@ -57,7 +57,9 @@ Two points need an explicit yes beyond picking options:
 
 **Front page.** `(3 replies, last 2026-08-28 by kory)` after the age tag on an index line, sized through the same path as the age tag so the budget sees it.
 
-**Identity** (resolved at write time only): `RVR_COMMITTER`, then `git -C <project root> config --get user.email`, then a config key, then `unknown` with a warning. This is the first git subprocess in `src`. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
+**Identity** (resolved at write time only, `src/utils/committer.ts`): `RVR_COMMITTER`, then `git -C <store> config --get user.email`, then a config key (wired with the verb, slice 3), then `unknown` with a warning. git is asked the way `src/utils/trackedKeys.ts` asks it (#315): only inside a work tree, from the home directory, no shell, a timeout. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
+
+**Handle** (O1, pinned by tests in slice 1): the identity is put in Unicode NFC, trimmed and lower-cased; the 4 hex are the start of its SHA-256. The short name is the part before the last `@` (all of it when there is none), kept to `[a-z0-9]` and cut at 16 characters; a GitHub noreply address gives its user name; nothing left gives `user`. So `Ada.Lovelace@example.com` is `adalovelace-e814`. `unknown` has no hash, so no real identity produces it. A key takes replies up to 178 UTF-8 bytes: the reply filename, with the longest handle and the write's temp suffix, must fit in 255.
 
 **Lifecycle.** `rename` moves the thread; `remove` cascades; `copy` does not copy replies; `data reset` deletes them; export and import gain a `replies` section. Backups already recurse.
 
@@ -128,9 +130,9 @@ Which issue each slice closes: #189 after 3–5; #215 after 6 and 7; #226 after 
 - **`-p` and stderr.** Agents commonly pass `-p`. Whether a given harness shows stderr to the agent is unverified, so the pointer to a thread may go unseen.
 - **Clocks.** Reply order and "newest" trust each machine's clock.
 - **Old advice persists.** `_README.md` is seeded without overwriting, so existing stores keep the pre-`resolve` text about conflicts.
-- **Security gate.** This adds a clone-supplied read surface (`_replies/`) and the first git subprocess. Both belong in the security audit before the release.
+- **Security gate.** This adds a clone-supplied read surface (`_replies/`) and a second git subprocess (the first is #315's `trackedKeys.ts`). Both belong in the security audit before the release.
 - **Dependencies outside the milestone.** #140 (miss-path surfacing), #84 (entry health) and #45 (attribution) are unmilestoned. This design does not wait for them: #226 reads the miss log itself, #227 does not use #84's signals, and #189 ships its own identity resolver.
 
 ## Verified against the code
 
-The claims above about existing code were checked on `main` at `41ce9df`: the `_` filename and key rules, `parseEntryWrapper` requiring `value`, the directory-mtime fast skip, the atomic write's temp-file placement, the miss row's fields, the handshake test's three caps and the current instruction size, the write-amp gate and its handoff exemption, and the absence of any git subprocess in `src`. Not checked by running anything: the shape git leaves in a conflicted entry file beyond what #215 and #222 already reproduced, and the parameter-description budget.
+The claims above about existing code were checked on `main` at `41ce9df`: the `_` filename and key rules, `parseEntryWrapper` requiring `value`, the directory-mtime fast skip, the atomic write's temp-file placement, the miss row's fields, the handshake test's three caps and the current instruction size, the write-amp gate and its handoff exemption, and the absence of any git subprocess in `src` (true then; #315 added one). Not checked by running anything: the shape git leaves in a conflicted entry file beyond what #215 and #222 already reproduced, and the parameter-description budget.

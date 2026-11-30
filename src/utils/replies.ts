@@ -1,0 +1,487 @@
+/**
+ * Reply files: the store layer of forum threads (#189; design
+ * docs/design-189-forum-threads.md).
+ *
+ * A post is an entry and stays the current truth. Replies are append-only
+ * files in one flat directory per store:
+ *
+ *   <store>/_replies/<key>@<YYYYMMDDTHHMMSSmmmZ>-<n|v|c|q>-<who>-<6hex>.json
+ *
+ * - Entry scans skip names that start with `_`, and no key can start with
+ *   one, so `_replies` is never an entry and the post never becomes a parent.
+ * - Every write takes a new name, so two clones adding replies never
+ *   conflict in git.
+ * - The filename is the only source for key, time, type and writer: the
+ *   index reads names, never files. A file whose body disagrees with its
+ *   name is not a valid reply file.
+ * - A key may contain any character but `/` and `\`, `@` included, so a name
+ *   is split at its last `@`; the suffix has a fixed shape with no `@` in it.
+ *   Key parts compare case-insensitively and by Unicode NFC (HFS+ and exFAT
+ *   list names in NFD).
+ * - `_replies/` comes in with a clone, so it is read like the rest of the
+ *   store (#159, #283): a symbolic link or anything but a directory there is
+ *   unreadable, never empty, and a reply file is read only when lstat says
+ *   it is a regular file.
+ * - Writes go through atomicWriteFileSync, whose temp file sits beside its
+ *   target: a reply moves the mtime of `_replies/`, not the store's, so the
+ *   store's directory-mtime fast skip and its epoch are untouched.
+ */
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { atomicWriteFileSync } from './atomicWrite';
+import { COMMITTER_HANDLE_RE } from './committer';
+import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
+import { classifyUnparseable, type UnreadableReason } from './unreadable';
+
+/** The replies directory inside a store. */
+export const REPLIES_DIR = '_replies';
+
+export const REPLY_TYPES = ['note', 'verified', 'changed', 'question'] as const;
+export type ReplyType = typeof REPLY_TYPES[number];
+
+const TYPE_LETTER: Record<ReplyType, string> = { note: 'n', verified: 'v', changed: 'c', question: 'q' };
+const LETTER_TYPE: Record<string, ReplyType> = { n: 'note', v: 'verified', c: 'changed', q: 'question' };
+
+/** Longest filename most filesystems accept, in bytes. */
+const NAME_MAX_BYTES = 255;
+
+/** What atomicWriteFileSync adds to a name for its temp file: `.<16 hex>.tmp`. */
+const TEMP_SUFFIX_BYTES = 21;
+
+/**
+ * A reply filename's bytes after its key, with the longest handle (16 + 5):
+ * `@`, the stamp (19), `-n-`, the handle, `-` and the id, `.json`.
+ */
+const NAME_TAIL_MAX_BYTES = 1 + 19 + 3 + 21 + 7 + 5;
+
+/**
+ * The longest key, in UTF-8 bytes, that can take replies. Counted with the
+ * longest handle, so whether a key can take replies depends on the key alone,
+ * not on who writes, and with the temp file's name, which must fit too.
+ */
+export const REPLY_KEY_MAX_BYTES = NAME_MAX_BYTES - TEMP_SUFFIX_BYTES - NAME_TAIL_MAX_BYTES;
+
+/** Can `key` take replies: a storable key short enough for a reply's filename. */
+export function keyTakesReplies(key: string): boolean {
+  return isValidEntryKey(key) && Buffer.byteLength(key, 'utf8') <= REPLY_KEY_MAX_BYTES;
+}
+
+/** A commit a `verified` reply names: an abbreviated or full SHA-1 or SHA-256. */
+const COMMIT_RE = /^[0-9a-f]{7,64}$/;
+
+/** What follows the last `@` of a reply filename. */
+const SUFFIX_RE = new RegExp(
+  '^(\\d{8}T\\d{9}Z)-([nvcq])-(' + COMMITTER_HANDLE_RE.source.slice(1, -1) + ')-([0-9a-f]{6})\\.json$'
+);
+
+/** A key as replies compare it: NFC, lower case. */
+export function foldReplyKey(key: string): string {
+  return key.normalize('NFC').toLowerCase();
+}
+
+export function isReplyType(t: unknown): t is ReplyType {
+  return typeof t === 'string' && (REPLY_TYPES as readonly string[]).includes(t);
+}
+
+// ── Filenames ──────────────────────────────────────────────────────────
+
+/** `20261129T120000123Z` for a time in milliseconds. */
+function stamp(ms: number): string {
+  return new Date(ms).toISOString().replace(/[-:.]/g, '');
+}
+
+/** The time a stamp names, or undefined when it names none. */
+function parseStamp(s: string): number | undefined {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$/.exec(s);
+  if (!m) return undefined;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]);
+  // Date.UTC rolls 20261340 over into a later month; a real stamp round-trips.
+  return Number.isNaN(ms) || stamp(ms) !== s ? undefined : ms;
+}
+
+export interface ReplyName {
+  /** The key as the filename spells it. */
+  key: string;
+  created: number;
+  type: ReplyType;
+  /** The writer's handle. */
+  by: string;
+  /** The 6 hex that make the name unique. */
+  id: string;
+}
+
+/** The filename for a reply. Throws when the parts cannot make one. */
+export function replyFilename(r: ReplyName): string {
+  if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${JSON.stringify(r.key)}`);
+  if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${JSON.stringify(r.type)}`);
+  if (!COMMITTER_HANDLE_RE.test(r.by)) throw new Error(`Invalid reply writer: ${JSON.stringify(r.by)}`);
+  if (!/^[0-9a-f]{6}$/.test(r.id)) throw new Error(`Invalid reply id: ${JSON.stringify(r.id)}`);
+  if (!Number.isInteger(r.created) || parseStamp(stamp(r.created)) !== r.created) {
+    throw new Error(`Invalid reply time: ${String(r.created)}`);
+  }
+  if (!keyTakesReplies(r.key)) {
+    throw new Error(`The key is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, `
+      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${JSON.stringify(r.key)})`);
+  }
+  return `${r.key}@${stamp(r.created)}-${TYPE_LETTER[r.type]}-${r.by}-${r.id}.json`;
+}
+
+/** The parts of a reply filename, or undefined when the name is not one. */
+export function parseReplyFilename(name: string): ReplyName | undefined {
+  const at = name.lastIndexOf('@');
+  if (at <= 0) return undefined;
+  const key = name.slice(0, at);
+  const m = SUFFIX_RE.exec(name.slice(at + 1));
+  if (!m || !isValidEntryKey(key)) return undefined;
+  const created = parseStamp(m[1]);
+  if (created === undefined) return undefined;
+  return { key, created, type: LETTER_TYPE[m[2]], by: m[3], id: m[4] };
+}
+
+/** Oldest first; the name breaks a tie. */
+function byTime(a: { created: number; name: string }, b: { created: number; name: string }): number {
+  return a.created - b.created || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+// ── Files ──────────────────────────────────────────────────────────────
+
+/** On-disk reply file. No `value` field, so parseEntryWrapper never reads one as an entry. */
+export interface ReplyFile {
+  reply: string;
+  type: ReplyType;
+  meta: {
+    created: number;
+    by: string;
+    agent?: string;
+    /** Only on `verified`. */
+    commit?: string;
+  };
+}
+
+/** A reply file's contents, or null when they are not a valid reply. */
+export function parseReplyFile(raw: string): ReplyFile | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const p = parsed as Record<string, unknown>;
+  if ('value' in p || typeof p.reply !== 'string' || !isReplyType(p.type)) return null;
+  const meta = p.meta;
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  const m = meta as Record<string, unknown>;
+  if (typeof m.created !== 'number' || typeof m.by !== 'string') return null;
+  if (m.agent !== undefined && typeof m.agent !== 'string') return null;
+  if (m.commit !== undefined && (typeof m.commit !== 'string' || !COMMIT_RE.test(m.commit))) return null;
+  if ((m.commit !== undefined) !== (p.type === 'verified')) return null;
+  const file: ReplyFile = { reply: p.reply, type: p.type, meta: { created: m.created, by: m.by } };
+  if (m.agent !== undefined) file.meta.agent = m.agent;
+  if (m.commit !== undefined) file.meta.commit = m.commit;
+  return file;
+}
+
+export function serializeReplyFile(file: ReplyFile): string {
+  return JSON.stringify(file, null, 2);
+}
+
+// ── Reading ────────────────────────────────────────────────────────────
+
+export interface Reply {
+  /** The key as the reply's filename spells it. */
+  key: string;
+  /** Filename inside `_replies/`. */
+  name: string;
+  path: string;
+  type: ReplyType;
+  text: string;
+  created: number;
+  by: string;
+  agent?: string;
+  commit?: string;
+}
+
+/**
+ * A reply file that exists but cannot be used, or `_replies/` itself when it
+ * is not a directory the store can read. Becomes a kind of UnreadableFile
+ * when `get` and `lint` report it (slices 3–4).
+ */
+export interface UnreadableReply {
+  path: string;
+  reason: UnreadableReason;
+  /** The key its filename names; absent for the directory. */
+  key?: string;
+}
+
+export interface Thread {
+  replies: Reply[];
+  unreadable: UnreadableReply[];
+}
+
+/**
+ * What is at `<dir>/_replies`: nothing, a directory to read, or something
+ * else, which is unreadable. lstat, so a link is reported as one.
+ */
+function repliesDirState(dir: string): { state: 'missing' } | { state: 'dir'; mtimeMs: number } | { state: 'unreadable'; path: string } {
+  const p = path.join(dir, REPLIES_DIR);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
+    return { state: 'unreadable', path: p };
+  }
+  return st.isDirectory() ? { state: 'dir', mtimeMs: st.mtimeMs } : { state: 'unreadable', path: p };
+}
+
+/** The names in `_replies/`, or the reason they cannot be listed. */
+function listNames(dir: string): { names: string[] } | { unreadable: UnreadableReply } {
+  const state = repliesDirState(dir);
+  if (state.state === 'missing') return { names: [] };
+  const p = path.join(dir, REPLIES_DIR);
+  if (state.state === 'unreadable') return { unreadable: { path: p, reason: 'read' } };
+  try {
+    return { names: fs.readdirSync(p) };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { names: [] };
+    return { unreadable: { path: p, reason: 'read' } };
+  }
+}
+
+/** Read one reply file whose name parsed: the reply, or why it is unreadable. */
+function readReply(filePath: string, name: string, parts: ReplyName): Reply | UnreadableReply {
+  const unreadable = (reason: UnreadableReason): UnreadableReply => ({ path: filePath, reason, key: parts.key });
+  let raw: string;
+  try {
+    // Never through a link (#159), never a directory (#283).
+    if (!fs.lstatSync(filePath).isFile()) return unreadable('read');
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return unreadable('read');
+  }
+  const file = parseReplyFile(raw);
+  if (!file) return unreadable(classifyUnparseable(raw));
+  // The name is the source; a body that says otherwise is not a valid reply.
+  if (file.type !== parts.type || file.meta.created !== parts.created || file.meta.by !== parts.by) {
+    return unreadable('parse');
+  }
+  const reply: Reply = {
+    key: parts.key, name, path: filePath,
+    type: parts.type, text: file.reply, created: parts.created, by: parts.by,
+  };
+  if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
+  if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+  return reply;
+}
+
+/**
+ * The replies to `key` in the store at `dir`, oldest first, and the files
+ * among them that cannot be read. A name that is not a reply filename (a
+ * write's temp file, anything else) is not part of any thread.
+ */
+export function readThread(dir: string, key: string): Thread {
+  const listed = listNames(dir);
+  if ('unreadable' in listed) return { replies: [], unreadable: [listed.unreadable] };
+  const folded = foldReplyKey(key);
+  const replies: Reply[] = [];
+  const unreadable: UnreadableReply[] = [];
+  for (const name of listed.names) {
+    const parts = parseReplyFilename(name);
+    if (!parts || foldReplyKey(parts.key) !== folded) continue;
+    const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
+    if ('text' in r) replies.push(r);
+    else unreadable.push(r);
+  }
+  replies.sort(byTime);
+  unreadable.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { replies, unreadable };
+}
+
+// ── Writing ────────────────────────────────────────────────────────────
+
+export interface NewReply {
+  key: string;
+  type: ReplyType;
+  text: string;
+  /** The writer's handle (committer.ts). */
+  by: string;
+  agent?: string | undefined;
+  /** Required on `verified`, refused on any other type. */
+  commit?: string | undefined;
+  /** Milliseconds; defaults to now. */
+  now?: number;
+}
+
+/** Bumped by every reply this process writes, so an index never serves its own stale picture. */
+let writeGeneration = 0;
+
+/** `<dir>/_replies`, made if missing. Refuses anything there that is not a directory. */
+function ensureRepliesDir(dir: string): string {
+  const p = path.join(dir, REPLIES_DIR);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = repliesDirState(dir);
+    if (state.state === 'dir') return p;
+    if (state.state === 'unreadable') {
+      throw new Error(`Refusing to write a reply: ${p} is not a directory the store can use (a symbolic link, a file, or unreadable)`);
+    }
+    try {
+      // Not recursive: the store directory must already be there.
+      fs.mkdirSync(p, { mode: 0o700 });
+      return p;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throw new Error(`No store at ${dir} to write a reply to`, { cause: err });
+      if (code !== 'EEXIST') throw err;
+      // Made by someone else between the lstat and the mkdir: look again.
+    }
+  }
+  throw new Error(`Refusing to write a reply: ${p} changed while it was being made`);
+}
+
+/**
+ * Write a reply to `key` in the store at `dir`. Takes no store lock and does
+ * not bump the epoch: the name is new, and a reply changes no entry. Whether
+ * `key` is an existing post, and which store holds it, is the caller's to
+ * decide (the reply verb, slice 3).
+ */
+export function writeReply(dir: string, input: NewReply): Reply {
+  if (typeof input.text !== 'string' || !input.text.trim()) throw new Error('A reply needs text');
+  if (!isReplyType(input.type)) throw new Error(`Invalid reply type: ${JSON.stringify(input.type)}`);
+  if (input.type === 'verified') {
+    if (input.commit === undefined || !COMMIT_RE.test(input.commit)) {
+      throw new Error('A verified reply names the commit it checked: 7 to 64 lower-case hex digits');
+    }
+  } else if (input.commit !== undefined) {
+    throw new Error('Only a verified reply names a commit');
+  }
+  const created = input.now ?? Date.now();
+  // Validates key, writer and time, and the name's length, before anything is made.
+  replyFilename({ key: input.key, created, type: input.type, by: input.by, id: '000000' });
+  assertNotTestCheckout(dir);
+  const repliesDir = ensureRepliesDir(dir);
+
+  const file: ReplyFile = { reply: input.text, type: input.type, meta: { created, by: input.by } };
+  if (input.agent) file.meta.agent = input.agent;
+  if (input.commit !== undefined) file.meta.commit = input.commit;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const id = crypto.randomBytes(3).toString('hex');
+    const name = replyFilename({ key: input.key, created, type: input.type, by: input.by, id });
+    const filePath = path.join(repliesDir, name);
+    // Free now; the rename below would replace a file made since, which takes
+    // the same writer, key and millisecond and the same 24-bit id. (No hard
+    // link to refuse it: exFAT and FAT have none.)
+    try {
+      fs.lstatSync(filePath);
+      continue;   // taken: another id
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    atomicWriteFileSync(filePath, serializeReplyFile(file));
+    writeGeneration++;
+    const reply: Reply = {
+      key: input.key, name, path: filePath,
+      type: input.type, text: input.text, created, by: input.by,
+    };
+    if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
+    if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+    return reply;
+  }
+  throw new Error('Could not find a free reply filename');
+}
+
+// ── Index ──────────────────────────────────────────────────────────────
+
+/** One thread as the front page sees it, from filenames alone. */
+export interface ThreadSummary {
+  /** The key as the newest reply's filename spells it. */
+  key: string;
+  count: number;
+  last: { created: number; by: string };
+  /** `question` replies newer than the thread's newest reply of any other type. */
+  openQuestions: number;
+  /** `changed` replies. Folding deletes the ones it takes in, so all of these are unfolded. */
+  changed: number;
+}
+
+export interface ReplyIndex {
+  /** Thread summaries keyed by foldReplyKey. */
+  summaries(): ReadonlyMap<string, ThreadSummary>;
+  /** `_replies/` itself, when it is there and cannot be read. */
+  unreadableDir(): UnreadableReply | undefined;
+  /** Drop the cached picture: the next call lists the directory. */
+  invalidate(): void;
+}
+
+/** Build summaries from reply filenames. Pure. */
+export function summarizeReplyNames(names: readonly string[]): Map<string, ThreadSummary> {
+  const byKey = new Map<string, (ReplyName & { name: string })[]>();
+  for (const name of names) {
+    const parts = parseReplyFilename(name);
+    if (!parts) continue;
+    const k = foldReplyKey(parts.key);
+    const list = byKey.get(k);
+    if (list) list.push({ ...parts, name });
+    else byKey.set(k, [{ ...parts, name }]);
+  }
+  const out = new Map<string, ThreadSummary>();
+  for (const [k, list] of byKey) {
+    list.sort(byTime);
+    const newest = list[list.length - 1];
+    let openQuestions = 0;
+    for (let i = list.length - 1; i >= 0 && list[i].type === 'question'; i--) openQuestions++;
+    out.set(k, {
+      key: newest.key,
+      count: list.length,
+      last: { created: newest.created, by: newest.by },
+      openQuestions,
+      changed: list.filter(r => r.type === 'changed').length,
+    });
+  }
+  return out;
+}
+
+/**
+ * The reply index of the store `getDir()` names, behind its own mtime token
+ * on `_replies/`: one lstat when nothing changed, one readdir when something
+ * did. Its limit is the store's directory-mtime fast skip's: another
+ * process's write inside the same mtime tick can go unseen until the next
+ * one. A reply this process writes always shows (writeGeneration).
+ */
+export function createReplyIndex(getDir: () => string): ReplyIndex {
+  let token: string | undefined;
+  let cached = new Map<string, ThreadSummary>();
+  let cachedUnreadable: UnreadableReply | undefined;
+
+  function refresh(): void {
+    const dir = getDir();
+    const state = repliesDirState(dir);
+    const next = `${dir}\0${writeGeneration}\0${state.state === 'dir' ? state.mtimeMs : state.state}`;
+    if (next === token) return;
+    const listed = listNames(dir);
+    if ('unreadable' in listed) {
+      cached = new Map();
+      cachedUnreadable = listed.unreadable;
+    } else {
+      cached = summarizeReplyNames(listed.names);
+      cachedUnreadable = undefined;
+    }
+    token = next;
+  }
+
+  return {
+    summaries() {
+      refresh();
+      return cached;
+    },
+    unreadableDir() {
+      refresh();
+      return cachedUnreadable;
+    },
+    invalidate() {
+      token = undefined;
+    },
+  };
+}
