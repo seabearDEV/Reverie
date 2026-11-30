@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-30 — #319 merged (f5bf821). Forum slice 3 is #320 (reply verb, cascades, orphan lint): review, two fix rounds (2nd owner-approved), confirmations done; waits on the owner's merge. New on #305: L61, L62 (next PR in their area), F17, F18. PICK UP: if #320 is merged, slice 4 or 5 per docs/design-189-forum-threads.md; read #320's \"Left for later slices\". One PR per session. Order: project.inFlight.",
+  "value": "2026-11-30 — #320 merged (2071c02): Forum slice 3 done. New v1.4.0 gates: #321 release notes, #322 docs (host reverie.seabear.dev, owner to confirm). #305 gained L61, L62 (next PR in their area), F17–F19. PICK UP: slice 4 or 5 per docs/design-189-forum-threads.md; read #320's \"Left for later slices\". One PR per session. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796074147313
+    "updated": 1796076781985
   }
 }
