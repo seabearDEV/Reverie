@@ -1,7 +1,7 @@
 {
-  "value": "MissWindowTracker in telemetry.ts: pure state machine tracking exploration cost when reverie_get misses. Opens window on hit:false, closes on writeback (reverie_set to same ns), moved_on (any hit), or timeout (5min). Persists to miss-paths.jsonl. MCP server wires tracker in wrapper finally block + flushes on beforeExit. getExplorationCost() returns observed median (>=5 writeback samples) or falls back to static EXPLORATION_COST map. computeStats() reports: deliveryCostTokens (bytes served / 4), netTokensSaved (gross - delivery), calibration map (observed vs static per namespace).",
+  "value": "MissWindowTracker in telemetry.ts: pure state machine tracking exploration cost when reverie_get misses. Opens window on hit:false, closes on writeback (reverie_set to same ns), moved_on (any hit), or timeout (5min). Persists to miss-paths.jsonl. MCP server wires tracker in wrapper finally block + flushes on beforeExit. getExplorationCost() returns observed median (>=5 writeback samples) or falls back to static EXPLORATION_COST map. computeStats() reports: deliveryCostTokens (bytes served / 4), netTokensSaved (gross - delivery), calibration map (observed vs static per namespace). PROJECT (#226 slice 2, #319): a row carries project/projectId (the telemetry row's) stamped at window OPEN, from the opening call — a CLI window closes in a later invocation, maybe in another directory — and only when that read's resolved scope was project: a -G miss inside a project names none, so no project = the global store alone (or a pre-#319 row). Windows stay keyed session:namespace across projects: another project's write-back or hit can close one. Slice 8 (open questions) inherits both.",
   "meta": {
     "created": 1775518365836,
-    "updated": 1778164400856
+    "updated": 1796063806289
   }
 }
