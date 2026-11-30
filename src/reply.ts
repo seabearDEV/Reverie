@@ -12,6 +12,7 @@
 import { type Scope, inspectBothStores, loadEntries, type LockedStore } from './store';
 import { getValueWithStore } from './storage';
 import { resolveScopeForWrite } from './projectResolution';
+import { aliasTargetListed } from './alias';
 import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
@@ -47,6 +48,8 @@ export class ReplyRefusal extends Error {
 export interface ReplyRequest {
   /** The entry key, aliases already resolved by the caller. */
   key: string;
+  /** The name as written, when an alias may have given `key` (resolveTypedName's `name`). */
+  typed?: string | undefined;
   text: string;
   /** Defaults to `note`. */
   type?: string | undefined;
@@ -108,6 +111,23 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
       throw new ReplyRefusal(`'${req.key}' is a namespace. A reply goes to one entry: name a key under it.`, 'INVALID_INPUT');
     }
     store = found.store;
+    // Owner decision 2026-11-30: a project alias — which a cloned
+    // repository's `_aliases.json` can hold — does not take a default-scope
+    // reply into the global store. `set` through one writes the project
+    // store (#284); a reply would land beside the user's global post.
+    if (store === 'global' && (scope === undefined || scope === 'auto') && req.typed !== undefined && req.typed !== req.key) {
+      let viaProject: string | undefined;
+      try {
+        viaProject = aliasTargetListed(req.typed, 'project');
+      } catch {
+        viaProject = undefined;
+      }
+      if (viaProject !== undefined) {
+        throw new ReplyRefusal(`'${req.typed}' is this project's alias for '${req.key}', which is only in the global store, `
+          + `and a reply through a project alias does not write the global store. To reply there, name '${req.key}' in the global scope `
+          + `(CLI -G, MCP scope "global").`, 'INVALID_INPUT');
+      }
+    }
   }
   // The store's own scan, not the one-file read above: the spelling and the
   // twin check below ask what it listed.
@@ -122,8 +142,8 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   const folded = foldReplyKey(key);
   const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
   if (twins.length > 0) {
-    throw new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread. `
-      + `Rename or remove one of them first (\`rvr lint\` lists such pairs).`, 'INVALID_INPUT');
+    throw new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
+      + `(their keys differ only by case or Unicode form). Rename or remove one of them first.`, 'INVALID_INPUT');
   }
 
   const dir = storeDirOf(store);

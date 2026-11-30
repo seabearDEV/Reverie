@@ -928,8 +928,8 @@ server.tool(
   async ({ key, text, type, commit, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
-      const resolved = resolveTypedName(key, scope).key;
-      const outcome = replyTo({ key: resolved, text, type, commit }, scope);
+      const typed = resolveTypedName(key, scope);
+      const outcome = replyTo({ key: typed.key, typed: typed.name, text, type, commit }, scope);
       const projectFile = projectStoreInUse();
       const byteCount = Buffer.byteLength(text, 'utf8');
       // As reverie_set: never echo the text back.

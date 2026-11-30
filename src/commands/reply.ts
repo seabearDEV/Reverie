@@ -17,17 +17,18 @@ export interface ReplyOptions {
   global?: boolean | undefined;
 }
 
-/** The typed name as an entry key: through the aliases, as `set` resolves it (-G: the global map only, #284). */
-export function replyKey(name: string, global: boolean | undefined): string {
-  return resolveTypedName(name, global ? 'global' : undefined).key;
+/** The typed name: through the aliases, as `set` resolves it (-G: the global map only, #284). */
+export function replyKey(name: string, global: boolean | undefined): { key: string; name: string } {
+  const r = resolveTypedName(name, global ? 'global' : undefined);
+  return { key: r.key, name: r.name };
 }
 
-export function replyEntry(key: string, text: string, options: ReplyOptions = {}): ReplyOutcome | undefined {
-  debug('replyEntry called', { key, options });
+export function replyEntry(typed: { key: string; name: string }, text: string, options: ReplyOptions = {}): ReplyOutcome | undefined {
+  debug('replyEntry called', { key: typed.key, options });
   const scope = options.global ? 'global' as const : undefined;
   let outcome: ReplyOutcome;
   try {
-    outcome = replyTo({ key, text, type: options.type, commit: options.commit }, scope);
+    outcome = replyTo({ key: typed.key, typed: typed.name, text, type: options.type, commit: options.commit }, scope);
   } catch (err) {
     if (err instanceof ReplyRefusal) {
       printError(err.message, err.code);

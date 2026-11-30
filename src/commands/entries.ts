@@ -1433,15 +1433,11 @@ async function removeOrphaned(key: string, force: boolean, scope: Scope | undefi
     }
   }
   const outcome = removeOrphanedThreads(key, scope);
-  for (const left of outcome.left) printWarning(replyLeftNote(left));
+  if (outcome.done > 0) for (const left of outcome.left) printWarning(replyLeftNote(left));
   if (outcome.done === 0) {
     // An entry was written since, and owns the thread now; or nothing could go.
-    if (outcome.left.length === 0) {
-      printWarning(`Entry '${key}' not found.`);
-    } else {
-      recordErrorCode('IO');
-      process.exitCode = 1;
-    }
+    if (outcome.left.length === 0) printWarning(`Entry '${key}' not found.`);
+    else printError(`No reply to '${key}' could be removed: ${outcome.left.map(l => `${displayPath(l.path)} (${l.reason})`).join(', ')}.`, 'IO');
     return;
   }
   printSuccess(`Removed ${repliesPhrase(outcome.done)} to '${key}', whose entry is gone.`);

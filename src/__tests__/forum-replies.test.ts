@@ -187,6 +187,21 @@ describe('rvr reply', () => {
     expect(threadKeys(projectReplies())).toEqual(['arch.api']);
   });
 
+  it('a project alias does not take a reply into the global store (owner decision 2026-11-30); -G with the key does', () => {
+    ok(['set', '-G', 'secrets.k', 'global']);
+    // As a cloned repository's alias map could hold it.
+    fs.writeFileSync(path.join(proj, '.reverie', '_aliases.json'), JSON.stringify({ api2: 'secrets.k' }));
+    const r = json(['reply', 'api2', 'x']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(r.error?.message).toContain("this project's alias for 'secrets.k'");
+    expect(fs.existsSync(globalReplies())).toBe(false);
+    // The user's own global alias, and the key itself, still reach the global post.
+    ok(['alias', 'set', '-G', 'mine', 'secrets.k']);
+    expect(json(['reply', 'mine', 'x']).result?.store).toBe('global');
+    expect(json(['reply', '-G', 'secrets.k', 'y']).result?.store).toBe('global');
+    expect(threadKeys(globalReplies())).toEqual(['secrets.k', 'secrets.k']);
+  });
+
   it('the handoff key takes a reply with no entry, and lint does not count it as orphaned', () => {
     expect(json(['reply', 'context.next_session', 'handoff note']).status).toBe(0);
     expect(threadKeys(projectReplies())).toEqual(['context.next_session']);
@@ -363,6 +378,20 @@ describe('orphaned threads', () => {
     expect(json(['lint']).status).toBe(0);
   });
 
+  it('rm that can remove none of them fails IO, and leaves them', () => {
+    if (process.getuid?.() === 0) return;   // root ignores the directory's mode
+    fs.chmodSync(projectReplies(), 0o500);
+    let r: ReturnType<typeof json>;
+    try {
+      r = json(['rm', '-f', 'gone.k']);
+    } finally {
+      fs.chmodSync(projectReplies(), 0o700);
+    }
+    expect(r.status).toBe(1);
+    expect(r.error?.code).toBe('IO');
+    expect(listed(projectReplies())).toHaveLength(2);
+  });
+
   it('a thread whose entry file does not parse is not orphaned: the post is there', () => {
     fs.writeFileSync(path.join(proj, '.reverie', 'gone.k.json'), '<<<<<<< ours\n{}\n=======\n{}\n>>>>>>> theirs\n');
     const r = json(['lint']);
@@ -401,6 +430,26 @@ describe('MCP', () => {
     expect(text(missing)).toContain("Entry 'nope' not found");
     const noCommit = await s.call('reverie_reply', { key: 'arch.api', text: 'x', type: 'verified' });
     expect(noCommit.isError).toBe(true);
+  });
+
+  it('the audit row records the reply as its after-value; the write-amp guard counts a reply', async () => {
+    const s = await server();
+    await s.call('reverie_set', { key: 'm.x', value: 'v' });
+    await s.call('reverie_reply', { key: 'm.x', text: 'first reply' });
+    const third = await s.call('reverie_reply', { key: 'm.x', text: 'second reply' });
+    expect(text(third)).toContain('warning: this key has been written 3 times');
+    // The server appends its rows without waiting: give it a moment.
+    const auditPath = path.join(dataDir, 'audit.jsonl');
+    let row: Record<string, unknown> | undefined;
+    for (let i = 0; i < 50 && row === undefined; i++) {
+      if (fs.existsSync(auditPath)) {
+        row = fs.readFileSync(auditPath, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+          .find(r => r.src === 'mcp' && r.tool === 'reverie_reply' && r.after === 'first reply');
+      }
+      if (row === undefined) await new Promise(res => setTimeout(res, 50));
+    }
+    expect(row).toMatchObject({ op: 'write', key: 'm.x', success: true });
+    expect(row?.before).toBeUndefined();
   });
 
   it('remove, rename and reset carry the thread; remove clears an orphaned one', async () => {

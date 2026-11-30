@@ -423,10 +423,10 @@ reverie
       text = (await readStdin()).toString('utf8').trimEnd();
     }
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedKey = commands.replyKey(key, options.global);
+    const typed = commands.replyKey(key, options.global);
     await withCliInstrumentation(
-      { tool: 'reverie_reply', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: text, params: { key: resolvedKey, type: options.type, ...(options.commit !== undefined && { commit: options.commit }) } },
-      () => commands.replyEntry(resolvedKey, text, options)
+      { tool: 'reverie_reply', key: typed.key, rawKey: key, keyResolved: true, scope, writeValue: text, params: { key: typed.key, type: options.type, ...(options.commit !== undefined && { commit: options.commit }) } },
+      () => commands.replyEntry(typed, text, options)
     );
   });
 
