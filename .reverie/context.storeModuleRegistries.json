@@ -1,0 +1,7 @@
+{
+  "value": "A new named export from store.ts that a widely imported module uses breaks every suite that mocks '../store' with a factory (alias, commands, lint, mcp-advanced, mcp-server, storage…): bun checks named imports strictly, so the file fails to link and is reported as one \"(unnamed)\" fail. Pattern instead: a registry the store fills as it loads (keyCollision.registerStoredKeysSource, unreadable's registerUnreadableSource, replyStoreDirs.registerReplyStoreDirs); a mocked store registers nothing, and callers treat that as \"no store\". The registry must be a LEAF module with no imports: utils/debug.ts → formatting → interpolate → storage → store, so store.ts runs midway through most utils modules' import chains, and a `let` it assigns in such a module is still in its TDZ (ReferenceError at load, seen in #320).",
+  "meta": {
+    "created": 1796068650627,
+    "updated": 1796068650627
+  }
+}
