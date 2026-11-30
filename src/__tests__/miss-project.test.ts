@@ -15,7 +15,7 @@ import * as path from 'path';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession } from './helpers/mcpSession';
 
-interface Row { tool?: string; hit?: boolean; resolution?: string; project?: string; projectId?: string; src?: string }
+interface Row { tool?: string; hit?: boolean; scope?: string; resolution?: string; project?: string; projectId?: string; src?: string }
 
 const CLI = path.resolve('dist/index.js');
 const SESSION = 'miss-project-226';
@@ -77,7 +77,10 @@ afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('CLI miss rows carry the project (#226)', () => {
   it('a miss in project A closed by a write-back in project B names A, as the miss read\'s telemetry row does', () => {
-    expect(rvr(projectA, 'get', 'arch.missing226')).not.toBe(0);
+    // From a subdirectory: the row names the project store's directory, not the working directory.
+    const sub = path.join(projectA, 'sub');
+    fs.mkdirSync(sub);
+    expect(rvr(sub, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(projectB, 'set', 'arch.found226', 'v')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
@@ -114,11 +117,27 @@ describe('CLI miss rows carry the project (#226)', () => {
     expect('projectId' in miss[0]).toBe(false);
     expect(missRead('cli').project).toBeUndefined();
   });
+
+  it('a -G miss inside project A is not A\'s: no project fields, though the telemetry row names A with scope global', () => {
+    expect(rvr(projectA, 'get', '-G', 'arch.onlyglobal226')).not.toBe(0);
+    expect(rvr(projectA, 'set', '-G', 'arch.onlyglobal226', 'v')).toBe(0);
+
+    const miss = rows('miss-paths.jsonl');
+    expect(miss).toHaveLength(1);
+    expect(miss[0].resolution).toBe('writeback');
+    expect('project' in miss[0]).toBe(false);
+    expect('projectId' in miss[0]).toBe(false);
+    const read = missRead('cli');
+    expect([read.scope, read.project]).toEqual(['global', projectA]);
+  });
 });
 
 describe('MCP miss rows carry the project (#226)', () => {
   it('a miss in the server\'s project names it, as the miss read\'s telemetry row does', async () => {
-    const session = await openMcpSession({ cwd: projectA, env: env() });
+    // Started in a subdirectory: the row names the project store's directory, not the working directory.
+    const sub = path.join(projectA, 'sub');
+    fs.mkdirSync(sub);
+    const session = await openMcpSession({ cwd: sub, env: env() });
     try {
       expect((await session.call('reverie_get', { key: 'arch.missing226' })).isError).toBe(true);
       expect((await session.call('reverie_set', { key: 'arch.found226', value: 'v' })).isError).toBeFalsy();
@@ -134,5 +153,24 @@ describe('MCP miss rows carry the project (#226)', () => {
     expect(read.project).toBe(projectA);
     expect(read.projectId).toBe('github.com/owner/repoa');
     expect([miss[0].project, miss[0].projectId]).toEqual([read.project, read.projectId]);
+  });
+
+  it('a scope:"global" miss inside the server\'s project writes no project fields', async () => {
+    const session = await openMcpSession({ cwd: projectA, env: env() });
+    try {
+      expect((await session.call('reverie_get', { key: 'arch.onlyglobal226', scope: 'global' })).isError).toBe(true);
+      expect((await session.call('reverie_set', { key: 'arch.onlyglobal226', value: 'v', scope: 'global' })).isError).toBeFalsy();
+    } finally {
+      session.close();
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const miss = rows('miss-paths.jsonl');
+    expect(miss).toHaveLength(1);
+    expect(miss[0].resolution).toBe('writeback');
+    expect('project' in miss[0]).toBe(false);
+    expect('projectId' in miss[0]).toBe(false);
+    const read = missRead('mcp');
+    expect([read.scope, read.project]).toEqual(['global', projectA]);
   });
 });

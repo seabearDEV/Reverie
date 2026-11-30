@@ -538,7 +538,10 @@ server.tool = ((...args: any[]) => {
       // Miss-path tracking: feed every call to the tracker — except a config
       // call (#206), whose key is a setting name: it is not a lookup, so it
       // opens no miss window and closes none. A window keeps the project of
-      // the call that opened it, the telemetry row's (#226 slice 2).
+      // the call that opened it, the telemetry row's (#226 slice 2) — but
+      // only when that read looked in the project store: a global-scope miss
+      // inside a project is not that project's.
+      const missProject = resolvedScope === 'project' ? project : undefined;
       const closedPaths = !keyIsEntryKey(name) ? [] : missTracker.onToolCall({
         session: getSessionId(),
         tool: name,
@@ -549,8 +552,8 @@ server.tool = ((...args: any[]) => {
         responseSize,
         agent: resolveAgentIdentity().agent,
         agentDetected: resolveAgentIdentity().agentDetected,
-        project,
-        ...(project !== undefined && { projectId: getProjectId(project) }),
+        project: missProject,
+        ...(missProject !== undefined && { projectId: getProjectId(missProject) }),
       });
       for (const mp of closedPaths) {
         void appendMissPath(mp);

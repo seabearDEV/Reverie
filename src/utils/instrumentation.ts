@@ -551,7 +551,10 @@ export async function withCliInstrumentation<T>(
     // A config call is not a lookup (#206): its key is a setting name, so it
     // opens no miss window and closes none. A window keeps the project of
     // the invocation that opened it, the telemetry row's (#226 slice 2): a
-    // later invocation that closes it may run in another directory.
+    // later invocation that closes it may run in another directory. Only a
+    // read that looked in the project store has one: a -G miss inside a
+    // project is not that project's.
+    const missProject = resolvedScope === 'project' ? project : undefined;
     try {
       const closedPaths = !keyIsEntryKey(ctx.tool) ? [] : trackCliMissPath({
         tool: ctx.tool,
@@ -562,8 +565,8 @@ export async function withCliInstrumentation<T>(
         responseSize: responseSize ?? 0,
         agent: resolveAgentIdentity().agent,
         agentDetected: resolveAgentIdentity().agentDetected,
-        project,
-        ...(project !== undefined && { projectId: getProjectId(project) }),
+        project: missProject,
+        ...(missProject !== undefined && { projectId: getProjectId(missProject) }),
       });
       for (const mp of closedPaths) {
         void appendMissPath(mp);
