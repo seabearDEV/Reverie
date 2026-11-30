@@ -11,6 +11,7 @@ import { startResponseMeasure, addResponseBytes, endResponseMeasure } from './re
 import { resolveAgentIdentity } from './agentIdentity';
 import { ProjectResolutionError, autoWriteRefused } from '../projectResolution';
 import { projectStoreInUse } from './paths';
+import { getProjectId } from './projectId';
 import { isStoreIoError } from './storeWriteError';
 import { KeyCollisionError } from './keyCollision';
 import { loadConfig } from '../config';
@@ -488,6 +489,7 @@ export async function withCliInstrumentation<T>(
     // Telemetry. #305 L49: the project store the store uses, not what a
     // lookup finds (a legacy file that could not be migrated is none).
     const projectFile = projectStoreInUse();
+    const project = projectFile ? path.dirname(projectFile) : undefined;
     const resolvedScope: 'project' | 'global' | undefined = scope === 'auto'
       ? (projectFile ? 'project' : 'global')
       : scope;
@@ -505,7 +507,7 @@ export async function withCliInstrumentation<T>(
       responseSize,
       success,
       ...(errorCode !== undefined && { errorCode }),
-      project: projectFile ? path.dirname(projectFile) : undefined,
+      project,
       refusedReason,
       rescuedByExplicitGlobal,
       writeAmpWarning: writeAmp ? true : undefined,
@@ -547,7 +549,9 @@ export async function withCliInstrumentation<T>(
     // session bridges invocations (trackCliMissPath no-ops otherwise —
     // a window that dies with a one-shot process would log pure noise).
     // A config call is not a lookup (#206): its key is a setting name, so it
-    // opens no miss window and closes none.
+    // opens no miss window and closes none. A window keeps the project of
+    // the invocation that opened it, the telemetry row's (#226 slice 2): a
+    // later invocation that closes it may run in another directory.
     try {
       const closedPaths = !keyIsEntryKey(ctx.tool) ? [] : trackCliMissPath({
         tool: ctx.tool,
@@ -558,6 +562,8 @@ export async function withCliInstrumentation<T>(
         responseSize: responseSize ?? 0,
         agent: resolveAgentIdentity().agent,
         agentDetected: resolveAgentIdentity().agentDetected,
+        project,
+        ...(project !== undefined && { projectId: getProjectId(project) }),
       });
       for (const mp of closedPaths) {
         void appendMissPath(mp);

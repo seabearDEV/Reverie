@@ -190,6 +190,8 @@ export function trackCliMissPath(call: {
   responseSize: number;
   agent?: string | undefined;
   agentDetected?: boolean | undefined;
+  project?: string | undefined;
+  projectId?: string | undefined;
 }, now = Date.now()): MissPath[] {
   if (!isSharedSession()) return [];
   const closed = updateSessionState(getSessionId(), now, (state) => {
