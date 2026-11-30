@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-30 — #318 merged (6fcf6eb; O1 yes). Forum slice 2 is #319 (miss rows carry the project): review + its one fix round cc65c57 done; waits on the owner's merge. Owner to say whether #319's three older review items go on #305 Found after freeze. PICK UP: if #319 is merged, slice 3 (reply verb + cascades; read #318's \"Left for later slices\") or 4/5, per docs/design-189-forum-threads.md. One PR per session. Order: project.inFlight.",
+  "value": "2026-11-30 — #319 merged (f5bf821). Forum slice 3 is #320 (reply verb, cascades, orphan lint): review, two fix rounds (2nd owner-approved), confirmations done; waits on the owner's merge. New on #305: L61, L62 (next PR in their area), F17, F18. PICK UP: if #320 is merged, slice 4 or 5 per docs/design-189-forum-threads.md; read #320's \"Left for later slices\". One PR per session. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796063816584
+    "updated": 1796074147313
   }
 }
