@@ -864,17 +864,23 @@ server.tool(
       // #305 L17: an entry file that is simply not valid is removed; a
       // conflict stays refused (getValue throws for it).
       const invalid = invalidEntryFile(() => resolveScopeForWrite(scope), resolvedKey);
-      if (invalid !== undefined || getValue(resolvedKey, scope) !== undefined) {
-        assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
-      } else if (orphanedRepliesUnder(resolvedKey, scope) > 0) {
-        // #189 (owner decision 2026-11-30): replies whose entry is gone are
-        // removed by a removal of their key.
+      if (invalid === undefined && orphanedRepliesUnder(resolvedKey, scope) > 0) {
+        // #189 (owner decision 2026-11-30): replies whose entry is gone from
+        // the store this removal writes are removed by a removal of their
+        // key, though the other store may hold an entry there.
         const outcome = removeOrphanedThreads(resolvedKey, scope);
         const leftLines = outcome.left.map(l => `warning: ${replyLeftNote(l)}`);
         if (outcome.done === 0) {
           return outcome.left.length === 0 ? errorResponse(`Key '${key}' not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
         }
-        return textResponse([`Removed: ${repliesPhrase(outcome.done)} to ${resolvedKey}, whose entry is gone`, ...leftLines].join('\n'));
+        const lines = [`Removed: ${repliesPhrase(outcome.done)} to ${resolvedKey}, whose entry is gone`, ...leftLines];
+        if (getValue(resolvedKey, scope) !== undefined) {
+          lines.push(`note: '${resolvedKey}' is still an entry in the global store: remove it there with scope: "global".`);
+        }
+        return textResponse(lines.join('\n'));
+      }
+      if (invalid !== undefined || getValue(resolvedKey, scope) !== undefined) {
+        assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
       }
       // #305 L22: the entries stored under this one, which the tree cannot show, go with it.
       let hidden: string[] = [];
@@ -1847,9 +1853,9 @@ server.tool(
       const { kept, replies, repliesLeft } = resetSections(type, target);
       const lines = [`${TYPE_LABELS[type]} reset to empty state.`];
       // #189: the reply threads go with the entries.
-      if (replies > 0) lines.push(`Also removed: ${replies} repl${replies === 1 ? 'y' : 'ies'}.`);
+      if (replies > 0) lines.push(`Also removed: ${repliesPhrase(replies)}.`);
       for (const p of kept) lines.push(`warning: ${p} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
-      for (const l of repliesLeft) lines.push(`warning: ${l.path} was left: ${l.reason}.`);
+      for (const l of repliesLeft) lines.push(`warning: ${replyLeftNote(l)}`);
       return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;

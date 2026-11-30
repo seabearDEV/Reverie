@@ -1338,10 +1338,11 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   const invalid = invalidEntryFile(() => resolveScopeForWrite(scope), key);
   if (!invalid) {
     const existing = getValue(key, scope);
+    // #189 (owner decision 2026-11-30): replies whose entry is gone from the
+    // store a removal writes — a merge, a cascade that failed — are removed
+    // by `rm` of their key, though the other store may hold an entry there.
+    if (orphanedRepliesUnder(key, scope) > 0) return removeOrphaned(key, force, scope, existing !== undefined);
     if (existing === undefined) {
-      // #189 (owner decision 2026-11-30): replies whose entry is gone — a
-      // merge, a cascade that failed — are removed by `rm` of their key.
-      if (orphanedRepliesUnder(key, scope) > 0) return removeOrphaned(key, force, scope);
       printWarning(`Entry '${key}' not found.`);
       return;
     }
@@ -1423,7 +1424,7 @@ export async function removeEntry(key: string, force = false, global?: boolean):
  * it) are left in the store a removal writes — an orphaned thread. They go,
  * after the same prompt; `orphaned: true` in the result says no entry did.
  */
-async function removeOrphaned(key: string, force: boolean, scope: Scope | undefined): Promise<{ key: string; removed: true; replies: number; orphaned: true } | undefined> {
+async function removeOrphaned(key: string, force: boolean, scope: Scope | undefined, elsewhere: boolean): Promise<{ key: string; removed: true; replies: number; orphaned: true } | undefined> {
   if (!force && process.stdin.isTTY) {
     const count = orphanedRepliesUnder(key, scope);
     const answer = await askConfirmation(`No entry '${key}', but ${repliesPhrase(count)} to it ${count === 1 ? 'is' : 'are'} left. Remove ${count === 1 ? 'it' : 'them'}? [y/N] `);
@@ -1441,6 +1442,8 @@ async function removeOrphaned(key: string, force: boolean, scope: Scope | undefi
     return;
   }
   printSuccess(`Removed ${repliesPhrase(outcome.done)} to '${key}', whose entry is gone.`);
+  // The lookup found an entry in the other store, which this removal does not write.
+  if (elsewhere) printWarning(`'${key}' is still an entry in the global store: pass --global to remove it there.`);
   return { key, removed: true, replies: outcome.done, orphaned: true };
 }
 

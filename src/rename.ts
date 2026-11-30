@@ -35,7 +35,7 @@ import { isValidEntryKey } from './utils/directoryStore';
 import { assertAliasNamesFree, assertNoAliasHides } from './utils/aliasNames';
 import { aliasTarget, aliasesPointingAt, defaultScopeInProject, repointAliases, typedContext, withAlias } from './utils/nameResolver';
 import type { GlobalAliasLeft } from './alias';
-import { REPLY_KEY_MAX_BYTES, moveReplyFiles, repliesMovingWith, type CascadeOutcome, type ReplyMove } from './utils/replies';
+import { REPLY_KEY_MAX_BYTES, cascadeNotRun, moveReplyFiles, repliesMovingWith, type CascadeOutcome, type ReplyMove } from './utils/replies';
 import { debug } from './utils/debug';
 
 export type { GlobalAliasLeft } from './alias';
@@ -289,7 +289,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       result.replies = moveReplyFiles(replyMoves.dir, replyMoves.moves);
     } catch (err) {
       debug(`replies not moved: ${String(err)}`);
-      result.replies = { done: 0, left: replyMoves.moves.map(m => ({ path: m.name, reason: String(err) })) };
+      result.replies = cascadeNotRun(replyMoves.dir, replyMoves.moves.map(m => m.name), err);
     }
   }
   return result;

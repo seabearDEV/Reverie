@@ -48,5 +48,8 @@ export function replyEntry(typed: { key: string; name: string }, text: string, o
     else console.error(`warning: ${outcome.warning}`);
   }
   printSuccess(`Reply added to '${outcome.key}' in the ${outcome.store} store (${outcome.type}, by ${outcome.by}).`);
-  return outcome;
+  // The warning is in warnings[] already; the result is what was written.
+  const written: ReplyOutcome = { ...outcome };
+  delete written.warning;
+  return written;
 }

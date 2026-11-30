@@ -32,7 +32,9 @@ function storeDirOf(id: 'project' | 'global'): string {
   if (dir === undefined) throw new Error('No store is registered for replies');
   return dir;
 }
+import fs from 'fs';
 import path from 'path';
+import { ensureDataDirectoryExists } from './utils/paths';
 
 /** A reply that cannot be written as asked. Nothing was written. */
 export class ReplyRefusal extends Error {
@@ -147,6 +149,13 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   }
 
   const dir = storeDirOf(store);
+  // A store that has never been written has no directory yet; only the
+  // handoff key, which takes a reply with no post, can meet one. Made as a
+  // first write makes it (writeReply does not make the store directory).
+  if (found === undefined && store === 'global' && !fs.existsSync(dir)) {
+    ensureDataDirectoryExists();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
   const committer = resolveCommitter({ dir, configured: loadConfig().committer });
   const agent = resolveAgentIdentity().agent;
   let reply;
@@ -154,9 +163,13 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
     reply = writeReply(dir, { key, type, text: req.text, by: committer.handle, agent, commit: req.commit });
   } catch (err) {
     if (isSystemError(err)) throw toStoreWriteError(err, true);
+    // The store directory gone (ensureRepliesDir's ENOENT): the filesystem's refusal, IO.
+    const cause = err instanceof Error ? err.cause : undefined;
+    if (isSystemError(cause)) throw toStoreWriteError(cause, true);
     const message = err instanceof Error ? err.message : String(err);
     if (message.startsWith('Refusing to write a reply:')) {
-      throw new StoreUnreadableError([{ kind: 'reply', path: path.join(dir, REPLIES_DIR), reason: 'read' }], 'write');
+      throw new StoreUnreadableError([{ kind: 'reply', path: path.join(dir, REPLIES_DIR), reason: 'read' }], 'write',
+        `Refusing to write a reply to '${key}'`);
     }
     throw new ReplyRefusal(message, 'INVALID_INPUT');
   }
@@ -169,17 +182,40 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
 // ── Orphaned threads ──────────────────────────────────────────────────
 
 /**
- * The replies `rm <key>` would remove when no entry has the key: the threads
- * of the key and of keys under it, in the store a removal in `scope` writes,
- * that no stored key owns. Unlocked: for the prompt and the "not found"
- * answer. None when the store cannot be resolved (the caller reports "not
- * found", as before).
+ * The keys whose threads stay in a store when nothing is removed: every key
+ * it holds, readable or not, and the handoff key, whose notes have no post
+ * by design (slice 6) — unless `key`, the one being removed, is that key.
+ */
+function owners(held: string[], key: string): string[] {
+  return foldReplyKey(key) === foldReplyKey(HANDOFF_KEY) ? held : [...held, HANDOFF_KEY];
+}
+
+/** Whether the store `id` holds an entry at `key` or under it, readable or not (case and Unicode form aside). */
+function holdsUnder(held: readonly string[], key: string): boolean {
+  const k = foldReplyKey(key);
+  return held.some(h => {
+    const f = foldReplyKey(h);
+    return f === k || f.startsWith(`${k}.`);
+  });
+}
+
+/**
+ * The replies `rm <key>` removes when the store a removal in `scope` writes
+ * holds no entry at the key or under it — though the other store may — an
+ * orphaned thread: the threads of the key and of keys under it that no
+ * stored key owns. Unlocked: for the prompt and the choice of path. 0 when
+ * the store cannot be resolved, or holds an entry there (`rm` removes that,
+ * with its thread). Reads nothing more when `_replies/` names no such thread.
  */
 export function orphanedRepliesUnder(key: string, scope: Scope | undefined): number {
   try {
     const id = resolveScopeForWrite(scope);
+    const dir = storeDirOf(id);
+    if (repliesGoingWith(dir, [key], []).length === 0) return 0;
     loadEntries(id);   // keysHeld asks the store's last scan
-    return repliesGoingWith(storeDirOf(id), [key], keysHeld(id)).length;
+    const held = keysHeld(id);
+    if (holdsUnder(held, key)) return 0;
+    return repliesGoingWith(dir, [key], owners(held, key)).length;
   } catch {
     return 0;
   }
@@ -195,9 +231,16 @@ export function orphanedRepliesUnder(key: string, scope: Scope | undefined): num
 export function repliesGoingWithRemoval(key: string, scope: Scope | undefined, exact: boolean): number {
   try {
     const id = resolveScopeForWrite(scope);
+    const dir = storeDirOf(id);
+    if (repliesGoingWith(dir, [key], [], exact).length === 0) return 0;
     loadEntries(id);
+    const held = keysHeld(id);
     const stays = (k: string): boolean => exact ? k !== key : k !== key && !k.startsWith(`${key}.`);
-    return repliesGoingWith(storeDirOf(id), [key], keysHeld(id).filter(stays), exact).length;
+    const kept = held.filter(stays);
+    // As the removal decides it (storage.ts threadOwners): the handoff
+    // thread stays unless its post goes.
+    if (!held.includes(HANDOFF_KEY)) kept.push(HANDOFF_KEY);
+    return repliesGoingWith(dir, [key], kept, exact).length;
   } catch {
     return 0;
   }
@@ -206,7 +249,8 @@ export function repliesGoingWithRemoval(key: string, scope: Scope | undefined, e
 /**
  * Remove the orphaned threads `orphanedRepliesUnder` counts. Decided from the
  * store as it stands under its lock, so an entry written since keeps its
- * thread; the files go after.
+ * thread (and an entry at the key or under it means nothing is orphaned
+ * there); the files go after.
  */
 export function removeOrphanedThreads(key: string, scope: Scope | undefined): CascadeOutcome {
   const id = resolveScopeForWrite(scope);
@@ -215,7 +259,8 @@ export function removeOrphanedThreads(key: string, scope: Scope | undefined): Ca
     // No project view: the project store is the global store's directory.
     const store = id === 'project' ? (project ?? global) : global;
     const held = [...store.keys, ...store.unreadable.flatMap(f => (f.kind === 'entry' && f.key !== undefined ? [f.key] : []))];
-    return repliesGoingWith(dir, [key], held);
+    if (holdsUnder(held, key)) return [];
+    return repliesGoingWith(dir, [key], owners(held, key));
   });
   return removeReplyFiles(dir, names);
 }

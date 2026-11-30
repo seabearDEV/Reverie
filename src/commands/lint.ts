@@ -237,9 +237,11 @@ interface OrphanedThread {
 }
 
 /** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
-function orphanFix(key = '<key>'): string {
+function orphanFix(global: boolean, key = '<key>'): string {
   const bin = getBinaryName();
-  return `\`${bin} rm ${key}\` removes them; \`${bin} set ${key} <value>\` gives them an entry again.`;
+  // The global store's threads are reached with -G: outside a project a removal without it refuses.
+  const g = global ? ' -G' : '';
+  return `\`${bin} rm${g} ${key}\` removes them; \`${bin} set${g} ${key} <value>\` gives them an entry again.`;
 }
 
 function orphanHeadline(n: number): string {
@@ -259,15 +261,16 @@ function describeOrphan(t: OrphanedThread): string {
  * with no post. Reply files that cannot be read are reported with the
  * store's other unreadable files.
  */
-function lintReplies(global: boolean | undefined): { orphans: OrphanedThread[]; unreadable: UnreadableFile[] } {
+function lintReplies(global: boolean | undefined): { orphans: OrphanedThread[]; unreadable: UnreadableFile[]; inGlobal: boolean } {
   const id = global || !findProjectFile() ? 'global' : 'project';
+  const inGlobal = id === 'global';
   let dir: string | undefined;
   try {
     dir = replyStoreDir(id);
   } catch {
     dir = undefined;
   }
-  if (dir === undefined) return { orphans: [], unreadable: [] };
+  if (dir === undefined) return { orphans: [], unreadable: [], inGlobal };
   const scan = scanReplies(dir);
   const held = new Set([
     ...storedKeysOf(id),
@@ -281,7 +284,7 @@ function lintReplies(global: boolean | undefined): { orphans: OrphanedThread[]; 
   const unreadable: UnreadableFile[] = scan.unreadable.map(r => ({
     kind: 'reply' as const, path: r.path, reason: r.reason, ...(r.key !== undefined && { key: r.key }),
   }));
-  return { orphans, unreadable };
+  return { orphans, unreadable, inGlobal };
 }
 
 function loadCustomSchema(): string[] | null {
@@ -409,7 +412,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     }
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
-    if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(t.key) }));
+    if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -426,7 +429,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (overEntries.length > 0) {
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     } else if (orphans.length > 0) {
-      failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(orphans.length === 1 ? orphans[0].key : undefined)}`);
+      failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
     }
     return;
   }
@@ -478,7 +481,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (orphans.length > 0) {
     console.log(color.red(color.bold(`\n${orphanHeadline(orphans.length)}:\n`)));
     for (const t of orphans) console.log(`  ${color.red(describeOrphan(t))}`);
-    console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(orphans.length === 1 ? orphans[0].key : undefined)}`)}`);
+    console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;

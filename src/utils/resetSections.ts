@@ -13,7 +13,7 @@
  * directory stays and is named.
  */
 import { updateAll, type Scope } from '../store';
-import { allReplyNames, removeReplyFiles, removeStrayRepliesPath } from './replies';
+import { allReplyNames, cascadeNotRun, removeReplyFiles, removeStrayRepliesPath } from './replies';
 import { replyStoreDir } from './replyStoreDirs';
 import { debug } from './debug';
 
@@ -74,7 +74,7 @@ export function resetSections(type: ResetSection, scope?: Scope): ResetOutcome {
       repliesLeft.push(...outcome.left);
     } catch (err) {
       debug(`replies not reset: ${String(err)}`);
-      repliesLeft.push(...replyNames.map(name => ({ path: name, reason: String(err) })));
+      repliesLeft.push(...cascadeNotRun(dir, replyNames, err).left);
     }
   }
   return { kept: entries ? kept : [], replies, repliesLeft };

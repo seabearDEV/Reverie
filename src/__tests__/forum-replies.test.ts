@@ -160,6 +160,8 @@ describe('rvr reply', () => {
     const unknown = by({ RVR_COMMITTER: undefined });
     expect(unknown.result?.by).toBe('unknown');
     expect(unknown.warnings?.map(w => w.code)).toContain('COMMITTER_UNKNOWN');
+    // Said once, in warnings[]; the result is what was written.
+    expect(unknown.result).not.toHaveProperty('warning');
     expect(rvr(['reply', 'arch.api', 'x'], { env: { RVR_COMMITTER: undefined } }).stderr).toContain('config set committer');
 
     expect(json(['config', 'set', 'committer', 'Bob@Example.com']).status).toBe(0);
@@ -200,6 +202,14 @@ describe('rvr reply', () => {
     expect(json(['reply', 'mine', 'x']).result?.store).toBe('global');
     expect(json(['reply', '-G', 'secrets.k', 'y']).result?.store).toBe('global');
     expect(threadKeys(globalReplies())).toEqual(['secrets.k', 'secrets.k']);
+  });
+
+  it('a handoff note to a global store never written makes the store directory', () => {
+    fs.rmSync(path.join(dataDir, 'store'), { recursive: true, force: true });
+    const r = json(['reply', '-G', 'context.next_session', 'note']);
+    expect(r.status, JSON.stringify(r.error)).toBe(0);
+    expect(r.result?.store).toBe('global');
+    expect(threadKeys(globalReplies())).toEqual(['context.next_session']);
   });
 
   it('the handoff key takes a reply with no entry, and lint does not count it as orphaned', () => {
@@ -392,11 +402,49 @@ describe('orphaned threads', () => {
     expect(listed(projectReplies())).toHaveLength(2);
   });
 
+  it('a project orphan whose key the global store holds: rm removes the orphans and leaves the global entry', () => {
+    ok(['set', '-G', 'g.k', 'global']);
+    ok(['set', 'g.k', 'project']);
+    ok(['reply', 'g.k', 'on the project post']);
+    fs.unlinkSync(path.join(proj, '.reverie', 'g.k.json'));
+    expect(json(['lint']).result?.orphanedReplies).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'g.k', fix: expect.stringContaining('rm g.k') }),
+    ]));
+    const r = json(['rm', '-f', 'g.k']);
+    expect(r.result).toEqual({ key: 'g.k', removed: true, replies: 1, orphaned: true });
+    expect((r.warnings ?? []).map(w => w.message).join('\n')).toContain("'g.k' is still an entry in the global store");
+    expect(threadKeys(projectReplies())).toEqual(['gone.k', 'gone.k']);
+    expect(rvr(['get', '-G', 'g.k', '-p']).stdout.trim()).toBe('global');
+  });
+
+  it('a global orphan: lint -G names `rm -G`, which removes it', () => {
+    ok(['set', '-G', 'gg.k', 'v']);
+    ok(['reply', '-G', 'gg.k', 'x']);
+    fs.unlinkSync(path.join(dataDir, 'store', 'gg.k.json'));
+    const lint = json(['lint', '-G']);
+    expect(lint.result?.orphanedReplies).toEqual([expect.objectContaining({ key: 'gg.k', fix: expect.stringContaining('rm -G gg.k') })]);
+    expect(json(['rm', '-G', '-f', 'gg.k']).result).toEqual({ key: 'gg.k', removed: true, replies: 1, orphaned: true });
+    expect(listed(globalReplies())).toEqual([]);
+  });
+
   it('a thread whose entry file does not parse is not orphaned: the post is there', () => {
     fs.writeFileSync(path.join(proj, '.reverie', 'gone.k.json'), '<<<<<<< ours\n{}\n=======\n{}\n>>>>>>> theirs\n');
     const r = json(['lint']);
     expect(r.error?.code).toBe('STORE_UNREADABLE');
     expect(r.result?.orphanedReplies).toBeUndefined();
+  });
+});
+
+describe('handoff notes with no post', () => {
+  it('stay when the namespace they sit in is removed; rm of the handoff key takes them', () => {
+    ok(['set', 'context.other', 'o']);
+    ok(['reply', 'context.next_session', 'note']);
+    expect(json(['rm', '-f', 'context']).status).toBe(0);
+    expect(threadKeys(projectReplies())).toEqual(['context.next_session']);
+    // Nothing under `context` now, and the handoff thread is no orphan of it.
+    expect(rvr(['rm', '-f', 'context']).stdout).toContain("Entry 'context' not found.");
+    expect(json(['rm', '-f', 'context.next_session']).result).toEqual({ key: 'context.next_session', removed: true, replies: 1, orphaned: true });
+    expect(listed(projectReplies())).toEqual([]);
   });
 });
 
@@ -435,7 +483,8 @@ describe('MCP', () => {
   it('the audit row records the reply as its after-value; the write-amp guard counts a reply', async () => {
     const s = await server();
     await s.call('reverie_set', { key: 'm.x', value: 'v' });
-    await s.call('reverie_reply', { key: 'm.x', text: 'first reply' });
+    const second = await s.call('reverie_reply', { key: 'm.x', text: 'first reply' });
+    expect(text(second)).not.toContain('warning');
     const third = await s.call('reverie_reply', { key: 'm.x', text: 'second reply' });
     expect(text(third)).toContain('warning: this key has been written 3 times');
     // The server appends its rows without waiting: give it a moment.

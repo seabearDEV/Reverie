@@ -547,6 +547,11 @@ function eachReplyFile(dir: string, names: readonly string[], act: (filePath: st
   return outcome;
 }
 
+/** A cascade that could not start (the test-checkout guard, say): every file left, by its path. */
+export function cascadeNotRun(dir: string, names: readonly string[], err: unknown): CascadeOutcome {
+  return { done: 0, left: names.map(name => ({ path: path.join(dir, REPLIES_DIR, name), reason: errnoReason(err) })) };
+}
+
 /** Remove the named reply files (repliesGoingWith, allReplyNames). */
 export function removeReplyFiles(dir: string, names: readonly string[]): CascadeOutcome {
   return eachReplyFile(dir, names, filePath => {
