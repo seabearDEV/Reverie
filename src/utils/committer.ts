@@ -75,8 +75,8 @@ export interface ResolveCommitterOptions {
   readGitEmail?: (dir: string) => string | undefined;
 }
 
-export const UNKNOWN_COMMITTER_WARNING = 'Could not tell who is writing: set RVR_COMMITTER, or git\'s user.email for this repository. '
-  + 'The reply is attributed to "unknown".';
+export const UNKNOWN_COMMITTER_WARNING = 'Could not tell who is writing: set RVR_COMMITTER, git\'s user.email for this repository, '
+  + 'or the committer setting (`config set committer <email or name>`). The reply is attributed to "unknown".';
 
 /** The committer for a write: the first source that names one, else `unknown` with a warning. */
 export function resolveCommitter(opts: ResolveCommitterOptions = {}): Committer {

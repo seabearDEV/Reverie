@@ -147,7 +147,7 @@ describe('Config', () => {
 
   describe('saveConfig', () => {
     it('writes the sparse form to the config path via atomic write (#213)', () => {
-      saveConfig({ colors: true, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160 });
+      saveConfig({ colors: true, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160, committer: '' });
 
       // #159 write-side: tmp path carries a random suffix and the write uses
       // the no-follow exclusive flag ('wx'). Match the shape, not the exact
@@ -280,8 +280,8 @@ describe('Config', () => {
       const first = loadConfig();
       const second = loadConfig();
 
-      expect(first).toEqual({ colors: false, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160 });
-      expect(second).toEqual({ colors: false, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160 });
+      expect(first).toEqual({ colors: false, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160, committer: '' });
+      expect(second).toEqual({ colors: false, theme: 'dark', max_backups: 10, import_max_bytes: 50 * 1024 * 1024, bootstrap_max_response_bytes: 28 * 1024, bootstrap_gist_chars: 160, committer: '' });
       expect(configReads()).toBe(1);
     });
 

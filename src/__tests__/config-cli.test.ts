@@ -57,7 +57,7 @@ describe('#213: rvr config', () => {
     expect(env.ok).toBe(true);
     expect(env.result).toEqual({
       colors: true, theme: 'default', max_backups: 10, import_max_bytes: 52428800,
-      bootstrap_max_response_bytes: 28672, bootstrap_gist_chars: 160,
+      bootstrap_max_response_bytes: 28672, bootstrap_gist_chars: 160, committer: '',
     });
     expect(fs.existsSync(configPath)).toBe(false);
   });

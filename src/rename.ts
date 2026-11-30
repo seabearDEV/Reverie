@@ -35,6 +35,8 @@ import { isValidEntryKey } from './utils/directoryStore';
 import { assertAliasNamesFree, assertNoAliasHides } from './utils/aliasNames';
 import { aliasTarget, aliasesPointingAt, defaultScopeInProject, repointAliases, typedContext, withAlias } from './utils/nameResolver';
 import type { GlobalAliasLeft } from './alias';
+import { REPLY_KEY_MAX_BYTES, cascadeNotRun, moveReplyFiles, repliesMovingWith, type CascadeOutcome, type ReplyMove } from './utils/replies';
+import { debug } from './utils/debug';
 
 export type { GlobalAliasLeft } from './alias';
 
@@ -65,6 +67,12 @@ export interface RenameResult {
   requested?: 'project' | undefined;
   /** The store the source was found in: a default-scope rename of a global entry copies it into the project. */
   sourceStore: 'project' | 'global';
+  /**
+   * #189: the threads that moved with the entries, when any did. A rename
+   * that copies a global entry into the project moves none: the global post
+   * stays, and its thread with it.
+   */
+  replies?: CascadeOutcome | undefined;
 }
 
 /**
@@ -101,6 +109,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
   const ctx = typedContext(scope);
   const fallsThrough = defaultScopeInProject(ctx, writeScope);
   let result: RenameResult = { moved: [], flagged: [], globalAliasesLeft: [], sourceStore: writeScope };
+  let replyMoves: { dir: string; moves: ReplyMove[] } | undefined;
 
   try {
     updateUnderBothLocks(writeScope, (target, other) => {
@@ -244,6 +253,23 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       const theirs = other ? [{ store: other.scope, aliases: other.data.aliases }] : [];
       assertNoAliasHides(moved.map(([, to]) => to), writeScope === 'project' ? [own, ...theirs] : [...theirs, own]);
 
+      // #189: the threads move with their posts, decided here, under the
+      // lock, and done once the write commits. Only within one store: a
+      // global entry renamed into the project is copied, and its thread
+      // stays with the global post. A new key too long to take replies is
+      // refused before anything is written.
+      replyMoves = undefined;
+      if (found.store === target) {
+        const remaining = [...storedKeys(target).filter(k => !movingSet.has(k)), ...moved.map(([, to]) => to)];
+        const plan = repliesMovingWith(target.dir, moved, remaining);
+        if (plan.tooLong.length > 0) {
+          const { from, to, count } = plan.tooLong[0];
+          throw new RenameRefusal(`Cannot rename '${from}' to '${to}': '${from}' has ${count} repl${count === 1 ? 'y' : 'ies'}, `
+            + `and '${to}' is too long to take replies (over ${REPLY_KEY_MAX_BYTES} bytes). Nothing was renamed.`, 'INVALID_INPUT');
+        }
+        if (plan.moves.length > 0) replyMoves = { dir: target.dir, moves: plan.moves };
+      }
+
       result = { moved, flagged, globalAliasesLeft, sourceStore: found.store.scope, ...(scope === 'project' ? { requested: 'project' as const } : {}) };
       return { ...target.data, entries, _meta: meta, aliases, confirm };
     });
@@ -255,6 +281,16 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       throw new RenameRefusal(`'${keyInPath(err, newKey)}' is too long for a file name on this filesystem; nothing was renamed.`, 'INVALID_INPUT');
     }
     throw err;
+  }
+  if (replyMoves !== undefined) {
+    // After the commit: a move that fails leaves the reply under the old key,
+    // where lint reports an orphaned thread. Never fails the rename.
+    try {
+      result.replies = moveReplyFiles(replyMoves.dir, replyMoves.moves);
+    } catch (err) {
+      debug(`replies not moved: ${String(err)}`);
+      result.replies = cascadeNotRun(replyMoves.dir, replyMoves.moves.map(m => m.name), err);
+    }
   }
   return result;
 }

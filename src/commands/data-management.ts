@@ -13,6 +13,7 @@ import { maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
+import { repliesPhrase, replyLeftNote } from '../utils/replies';
 import { assertNotTestCheckout } from '../utils/directoryStore';
 import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
 import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
@@ -468,11 +469,14 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
 
     // #305 L16 (owner decision 2026-11-28): see resetSections. The backup
     // above holds the bytes of every file it removes.
-    const { kept } = resetSections(type as ResetSection, target);
-    if (type === 'entries' || type === 'all') printSuccess('Entries have been reset to an empty state');
+    const { kept, replies, repliesLeft } = resetSections(type as ResetSection, target);
+    // #189: the reply threads go with the entries.
+    const withReplies = replies > 0 ? `, with ${repliesPhrase(replies)}` : '';
+    if (type === 'entries' || type === 'all') printSuccess(`Entries have been reset to an empty state${withReplies}`);
     if (type === 'aliases' || type === 'all') printSuccess('Aliases have been reset to an empty state');
     if (type === 'confirm' || type === 'all') printSuccess('Confirm keys have been reset to an empty state');
     for (const p of kept) printWarning(`${displayPath(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+    for (const l of repliesLeft) printWarning(replyLeftNote(l));
   } catch (error) {
     handleError('Error resetting data:', error);
   }

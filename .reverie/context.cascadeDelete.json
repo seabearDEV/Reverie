@@ -1,7 +1,7 @@
 {
-  "value": "Removing an entry (CLI removeEntry, MCP reverie_remove) cascades ALIASES that point at the key or its children — not confirmation flags. Since #244 (2026-11-25) a removal leaves flags listed and warns: a flag gates its name in every project, so dropping it could ungate another project's entry. Clear one with `rvr confirm remove`. Since #267, `rm ns.k` also deletes the hidden `ns.k.sub` of an entry+namespace pair. A namespace rm whose delete fails exits 1 (IO) and skips the alias cascade (#277). Don't write defensive alias cleanup after a remove.",
+  "value": "Removing an entry (CLI removeEntry, MCP reverie_remove) cascades ALIASES that point at the key or its children — not confirmation flags. Since #244 (2026-11-25) a removal leaves flags listed and warns: a flag gates its name in every project, so dropping it could ungate another project's entry. Clear one with `rvr confirm remove`. Since #267, `rm ns.k` also deletes the hidden `ns.k.sub` of an entry+namespace pair. A namespace rm whose delete fails exits 1 (IO) and skips the alias cascade (#277). Don't write defensive alias cleanup after a remove. Since #320 the reply thread (_replies/) follows its post: rm takes it, rename moves it, data reset entries empties it, copy takes none; decided under the store lock, done after the commit, a failure leaves files that lint reports as an orphaned thread.",
   "meta": {
     "created": 1775757928074,
-    "updated": 1795726085487
+    "updated": 1796068655597
   }
 }

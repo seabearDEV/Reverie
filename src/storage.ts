@@ -6,9 +6,12 @@ import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
 import { debug } from './utils/debug';
 import { Scope, loadEntries, saveEntries, updateEntries, updateStore, loadEntriesMerged, hasProjectStore, getEntryFast, setEntryFast } from './store';
+import { cascadeNotRun, foldReplyKey, removeReplyFiles, repliesGoingWith, type CascadeOutcome } from './utils/replies';
+import { HANDOFF_KEY } from './utils/handoff';
+import { replyStoreDir } from './utils/replyStoreDirs';
 import { isValidEntryKey } from './utils/directoryStore';
 import { resolveScopeForWrite, ProjectResolutionError } from './projectResolution';
-import { StoreUnreadableError, markUnreadableShown, noteWriteRefused, readForWrite } from './utils/unreadable';
+import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, noteWriteRefused, readForWrite } from './utils/unreadable';
 import { isJsonMode, failJson, recordErrorCode } from './utils/output';
 import { assertAliasNamesFree, entryKeysIn, otherStoreEntryKeys } from './utils/aliasNames';
 import { aliasesPointingAt } from './utils/nameResolver';
@@ -360,6 +363,70 @@ export interface RemoveOptions {
    * that file, with the aliases pointing at the key.
    */
   invalidFile?: boolean;
+  /**
+   * Told what happened to the replies of what was removed (#189): the
+   * thread goes with its post, after the store write. Not called when
+   * nothing was removed.
+   */
+  onReplies?: (outcome: CascadeOutcome) => void;
+}
+
+/**
+ * The store directory replies are kept in for a write to `scope`, or
+ * undefined when it cannot be had: then no thread is touched, and `lint`
+ * reports what is left. (A store module mocked in a test registers none.)
+ */
+function replyDirOf(scope: 'project' | 'global'): string | undefined {
+  try {
+    return replyStoreDir(scope);
+  } catch (err) {
+    debug(`no reply directory for ${scope}: ${String(err)}`);
+    return undefined;
+  }
+}
+
+/**
+ * The reply files that go with a removal, decided inside the store write
+ * from the keys the store keeps (`remaining`): see repliesGoingWith. Never
+ * fails the write: a thread that cannot be listed is left for lint.
+ */
+function repliesGoing(dir: string | undefined, removed: string, remaining: () => Iterable<string>, exact: boolean): string[] {
+  if (dir === undefined) return [];
+  try {
+    return repliesGoingWith(dir, [removed], remaining(), exact);
+  } catch (err) {
+    debug(`replies of ${removed} not listed: ${String(err)}`);
+    return [];
+  }
+}
+
+/**
+ * Who keeps a thread after a removal, as the store stands under its lock:
+ * `kept`, the keys the write leaves; every entry file the scan under the
+ * lock could not read but `gone` (the invalid file `rm` deletes) — the write
+ * leaves those on disk, and an unreadable post still owns its thread; and
+ * the handoff key unless one of `taken`, the keys the write deletes, is that
+ * key (case and Unicode form aside): its notes have no post by design
+ * (slice 6), and only a removal of the handoff entry itself takes them.
+ */
+function threadOwners(scope: 'project' | 'global', kept: string[], taken: string[], gone?: string): string[] {
+  const unreadable = listUnreadableFiles(scope).flatMap(f => (f.kind === 'entry' && f.key !== undefined && f.key !== gone ? [f.key] : []));
+  const owners = [...kept, ...unreadable];
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  if (!taken.some(k => foldReplyKey(k) === handoff)) owners.push(HANDOFF_KEY);
+  return owners;
+}
+
+/** Remove the reply files decided on, once the store write has committed; tell the caller. */
+function cascadeReplies(dir: string | undefined, names: string[], options: RemoveOptions): void {
+  if (dir === undefined || names.length === 0) return;
+  let outcome: CascadeOutcome;
+  try {
+    outcome = removeReplyFiles(dir, names);
+  } catch (err) {
+    outcome = cascadeNotRun(dir, names, err);
+  }
+  options.onReplies?.(outcome);
 }
 
 export function removeValue(typedKey: string, scope?: Scope, options: RemoveOptions = {}): boolean {
@@ -388,12 +455,20 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
     // aliases, unnamed. The store refuses under its lock if the file is no
     // longer simply invalid — a merge may have left conflict markers since
     // the caller looked (removeUnreadableOnly).
+    // The thread of that key goes with it (#189), and nothing under it.
+    const dir = replyDirOf(effectiveScope);
+    let replies: string[] = [];
     updateStore(current => {
       const meta = { ...(current._meta ?? {}) };
       delete meta[key];
       const aliases = Object.fromEntries(Object.entries(current.aliases).filter(([, target]) => target !== key));
+      replies = repliesGoing(dir, key, () => {
+        const held = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])];
+        return threadOwners(effectiveScope, held, [key], key);
+      }, true);
       return { ...current, _meta: meta, aliases, removeUnreadable: [key], removeUnreadableOnly: ['parse'] };
     }, effectiveScope);
+    cascadeReplies(dir, replies, options);
     return true;
   }
   // Nothing under this key: nothing to write. #267: an entry stored under
@@ -404,7 +479,11 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
   // loaded above is already stale, and saving it would delete every entry
   // another process wrote since.
   let removed = false;
+  // #189: the threads of the key and of everything under it go with them.
+  const dir = replyDirOf(effectiveScope);
+  let replies: string[] = [];
   updateStore(current => {
+    const heldBefore = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])];
     const inTree = removeNestedValue(current.entries, key);
     // #267: named in `removed`, the key goes with every entry stored under
     // it, the ones the tree cannot show included: `rm ns.k` takes a hidden
@@ -419,8 +498,19 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
     // another writer land between the two.
     const aliases = { ...current.aliases };
     for (const [alias] of aliasesPointingAt(aliases, key)) delete aliases[alias];
+    // What the store keeps: the tree as it now stands, and the hidden keys
+    // not under the one removed. A key that still folds to a thread keeps it.
+    replies = repliesGoing(dir, key, () => {
+      const kept = [
+        ...Object.keys(flattenObject(current.entries)),
+        ...(current.hidden ?? []).filter(k => k !== key && !k.startsWith(`${key}.`)),
+      ];
+      const stays = new Set(kept);
+      return threadOwners(effectiveScope, kept, heldBefore.filter(k => !stays.has(k)));
+    }, false);
     return { ...current, _meta: meta, aliases, removed: [key] };
   }, effectiveScope);
+  if (removed) cascadeReplies(dir, replies, options);
   return removed;
 }
 

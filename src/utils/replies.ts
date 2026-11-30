@@ -32,7 +32,8 @@ import path from 'path';
 import { atomicWriteFileSync } from './atomicWrite';
 import { COMMITTER_HANDLE_RE } from './committer';
 import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
-import { classifyUnparseable, type UnreadableReason } from './unreadable';
+import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
+import { getBinaryName } from './binaryName';
 
 /** The replies directory inside a store. */
 export const REPLIES_DIR = '_replies';
@@ -390,6 +391,249 @@ export function writeReply(dir: string, input: NewReply): Reply {
     return reply;
   }
   throw new Error('Could not find a free reply filename');
+}
+
+// ── Cascades ───────────────────────────────────────────────────────────
+// A thread follows its post (slice 3): `rm` takes it, `rename` moves it,
+// `data reset` empties `_replies/`. What goes is decided from filenames
+// alone, under the store's lock, by the write that changes the post; the
+// files are touched after that write commits. A failure there leaves reply
+// files behind, which `lint` reports as an orphaned thread, and never loses
+// a reply the post still has.
+
+/** The reply filenames in `_replies/`; none when it is missing or cannot be listed (lint reports that). */
+function replyNamesIn(dir: string): { name: string; parts: ReplyName }[] {
+  const listed = listNames(dir);
+  if ('unreadable' in listed) return [];
+  const out: { name: string; parts: ReplyName }[] = [];
+  for (const name of listed.names) {
+    const parts = parseReplyFilename(name);
+    if (parts) out.push({ name, parts });
+  }
+  return out;
+}
+
+/** The folded keys of `keys`: the threads they hold. */
+function foldedSet(keys: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const k of keys) out.add(foldReplyKey(k));
+  return out;
+}
+
+/**
+ * The reply files that go with a removal: each one whose key, folded, is one
+ * of `removed` or (unless `exact`) under one — `removed.` and anything after
+ * it — except a thread a key in `remaining` still folds to. Two stored keys
+ * that differ only by Unicode normalization share a thread, and it stays
+ * while either is there. Names only; no file is read.
+ */
+export function repliesGoingWith(dir: string, removed: readonly string[], remaining: Iterable<string>, exact = false): string[] {
+  if (removed.length === 0) return [];
+  const gone = removed.map(foldReplyKey);
+  const kept = foldedSet(remaining);
+  return replyNamesIn(dir)
+    .filter(({ parts }) => {
+      const k = foldReplyKey(parts.key);
+      if (kept.has(k)) return false;
+      return gone.some(g => k === g || (!exact && k.startsWith(`${g}.`)));
+    })
+    .map(({ name }) => name)
+    .sort();
+}
+
+/** One reply file a rename moves: its name now, and its name in the new thread. */
+export interface ReplyMove {
+  name: string;
+  to: string;
+}
+
+export interface ReplyMovePlan {
+  moves: ReplyMove[];
+  /** Threads that cannot move: the new key is too long to take replies. */
+  tooLong: { from: string; to: string; count: number }[];
+}
+
+/**
+ * The reply files a rename moves: for each `[from, to]`, the replies to
+ * `from` become replies to `to`, under the same name past its last `@` — the
+ * name is not rebuilt, so a clone's reply whose key is longer than this
+ * version writes (parseReplyFilename takes it) still moves. A thread a key in
+ * `remaining` (the store's keys once the rename is done) still folds to
+ * stays. A destination too long to take replies is reported in `tooLong`,
+ * for the caller to refuse before anything is written.
+ */
+export function repliesMovingWith(dir: string, moved: readonly (readonly [string, string])[], remaining: Iterable<string>): ReplyMovePlan {
+  const plan: ReplyMovePlan = { moves: [], tooLong: [] };
+  if (moved.length === 0) return plan;
+  const kept = foldedSet(remaining);
+  const target = new Map<string, readonly [string, string]>();
+  for (const pair of moved) {
+    const k = foldReplyKey(pair[0]);
+    if (!kept.has(k)) target.set(k, pair);
+  }
+  if (target.size === 0) return plan;
+  const counts = new Map<string, number>();
+  for (const { name, parts } of replyNamesIn(dir)) {
+    const pair = target.get(foldReplyKey(parts.key));
+    if (!pair) continue;
+    const [from, to] = pair;
+    if (!keyTakesReplies(to)) {
+      counts.set(from, (counts.get(from) ?? 0) + 1);
+      continue;
+    }
+    plan.moves.push({ name, to: `${to}${name.slice(name.lastIndexOf('@'))}` });
+  }
+  for (const [from, count] of counts) plan.tooLong.push({ from, to: target.get(foldReplyKey(from))![1], count });
+  plan.moves.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return plan;
+}
+
+/** Every file in `_replies/` named like a reply: what `data reset` removes. */
+export function allReplyNames(dir: string): string[] {
+  return replyNamesIn(dir).map(({ name }) => name).sort();
+}
+
+/** What a cascade did. */
+export interface CascadeOutcome {
+  /** Reply files removed or moved. */
+  done: number;
+  /** Files left where they were, each with why: a directory named like a reply, a taken name, a refusal from the filesystem. */
+  left: { path: string; reason: string }[];
+}
+
+function errnoReason(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code ?? (err instanceof Error ? err.message : String(err));
+}
+
+/**
+ * The cascade's file operations: `_replies/` must still be a directory, and
+ * is never made. Each name is lstat'd first, so a directory named like a
+ * reply stays (and is named) and a symbolic link is acted on as a link,
+ * never through it.
+ */
+function eachReplyFile(dir: string, names: readonly string[], act: (filePath: string, name: string) => string | undefined): CascadeOutcome {
+  const outcome: CascadeOutcome = { done: 0, left: [] };
+  if (names.length === 0) return outcome;
+  assertNotTestCheckout(dir);
+  const repliesDir = path.join(dir, REPLIES_DIR);
+  if (repliesDirState(dir).state !== 'dir') {
+    for (const name of names) outcome.left.push({ path: path.join(repliesDir, name), reason: `${REPLIES_DIR} is not a directory the store can use` });
+    return outcome;
+  }
+  for (const name of names) {
+    const filePath = path.join(repliesDir, name);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;   // gone already
+      outcome.left.push({ path: filePath, reason: errnoReason(err) });
+      continue;
+    }
+    if (st.isDirectory()) {
+      outcome.left.push({ path: filePath, reason: 'a directory, which the store does not remove' });
+      continue;
+    }
+    try {
+      const refused = act(filePath, name);
+      if (refused !== undefined) outcome.left.push({ path: filePath, reason: refused });
+      else outcome.done++;
+    } catch (err) {
+      outcome.left.push({ path: filePath, reason: errnoReason(err) });
+    }
+  }
+  if (outcome.done > 0) writeGeneration++;
+  return outcome;
+}
+
+/** A cascade that could not start (the test-checkout guard, say): every file left, by its path. */
+export function cascadeNotRun(dir: string, names: readonly string[], err: unknown): CascadeOutcome {
+  return { done: 0, left: names.map(name => ({ path: path.join(dir, REPLIES_DIR, name), reason: errnoReason(err) })) };
+}
+
+/** Remove the named reply files (repliesGoingWith, allReplyNames). */
+export function removeReplyFiles(dir: string, names: readonly string[]): CascadeOutcome {
+  return eachReplyFile(dir, names, filePath => {
+    fs.unlinkSync(filePath);
+    return undefined;
+  });
+}
+
+/** Move reply files to their new names (repliesMovingWith). A name already taken is left alone. */
+export function moveReplyFiles(dir: string, moves: readonly ReplyMove[]): CascadeOutcome {
+  const to = new Map(moves.map(m => [m.name, m.to]));
+  return eachReplyFile(dir, moves.map(m => m.name), (filePath, name) => {
+    const dest = path.join(path.dirname(filePath), to.get(name)!);
+    try {
+      fs.lstatSync(dest);
+      return `${path.basename(dest)} is taken`;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    fs.renameSync(filePath, dest);
+    return undefined;
+  });
+}
+
+/**
+ * `data reset` of the entries: when `_replies` is a symbolic link or a file,
+ * it goes, as a link (#305 L16: a link in a store file's place goes, never
+ * its target). Returns whether it removed one.
+ */
+export function removeStrayRepliesPath(dir: string): boolean {
+  const p = path.join(dir, REPLIES_DIR);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(p);
+  } catch {
+    return false;
+  }
+  if (st.isDirectory()) return false;
+  assertNotTestCheckout(dir);
+  fs.unlinkSync(p);
+  writeGeneration++;
+  return true;
+}
+
+/** `1 reply`, `3 replies`. */
+export function repliesPhrase(n: number): string {
+  return `${n} repl${n === 1 ? 'y' : 'ies'}`;
+}
+
+/** What a command says about a reply file a cascade left where it was. */
+export function replyLeftNote(left: { path: string; reason: string }): string {
+  return `${displayPath(left.path)} was left: ${left.reason}. \`${getBinaryName()} lint\` reports replies whose entry is gone.`;
+}
+
+// ── Lint ───────────────────────────────────────────────────────────────
+
+export interface ReplyScan {
+  /** Every thread named in `_replies/`, readable or not, by foldReplyKey. */
+  threads: Map<string, { key: string; count: number }>;
+  /** Reply files that cannot be used, and `_replies/` itself when it cannot be read. */
+  unreadable: UnreadableReply[];
+}
+
+/** Read every reply file in the store at `dir`, for `lint`. */
+export function scanReplies(dir: string): ReplyScan {
+  const scan: ReplyScan = { threads: new Map(), unreadable: [] };
+  const listed = listNames(dir);
+  if ('unreadable' in listed) {
+    scan.unreadable.push(listed.unreadable);
+    return scan;
+  }
+  for (const name of [...listed.names].sort()) {
+    const parts = parseReplyFilename(name);
+    if (!parts) continue;
+    const k = foldReplyKey(parts.key);
+    const thread = scan.threads.get(k);
+    if (thread) thread.count++;
+    else scan.threads.set(k, { key: parts.key, count: 1 });
+    const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
+    if (!('text' in r)) scan.unreadable.push(r);
+  }
+  return scan;
 }
 
 // ── Index ──────────────────────────────────────────────────────────────

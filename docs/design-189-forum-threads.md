@@ -1,7 +1,7 @@
 # Design: Forum threads — replies, the handoff, conflict resolution, open questions, compaction
 
 **Issues:** [#189](https://github.com/seabearDEV/reverie/issues/189) (replies), [#215](https://github.com/seabearDEV/reverie/issues/215) steps 2–3 (routine collisions, resolution path), [#226](https://github.com/seabearDEV/reverie/issues/226) (open questions), [#227](https://github.com/seabearDEV/reverie/issues/227) (compaction) · **Umbrella:** [#186](https://github.com/seabearDEV/reverie/issues/186)
-**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slice 1, the store layer, is implemented; no command writes or shows a reply yet.
+**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer) and 3 (the reply verb, cascades, orphan lint) are implemented; nothing shows a reply yet (slice 4).
 **Scope:** all four issues ship in v1.4.0. This document orders the work; it does not move any of it.
 **Builds on:** #188 (front page), #222 (an unreadable store file is an error), #216 and #224 (key collisions are refused).
 
@@ -51,23 +51,25 @@ Two points need an explicit yes beyond picking options:
 
 **Cache.** The store's directory-mtime fast skip is untouched. Replies get their own index (count, last date and handle, open questions, unfolded changes), built from filenames only, behind its own mtime token on `_replies/`. An atomic write creates its temp file beside the target, so a new reply moves the mtime of `_replies/` and not the store's. Cost per `context`: one extra stat when nothing changed, one readdir when something did. Reply writes do not bump the epoch.
 
-**Verb.** `rvr reply <key> [--type note|verified|changed|question] [--commit <sha>] <text>` and `reverie_reply`. The key must be an existing leaf, except the handoff key. A reply lands in the store that holds its post.
+**Verb.** `rvr reply <key> [--type note|verified|changed|question] [--commit <sha>] <text>` and `reverie_reply`. The key must be an existing leaf, except the handoff key. A reply lands in the store that holds its post. The verb refuses where `set` refuses (an unresolved project). Two stored keys that fold to one thread are refused, naming both; on a disk that keeps both forms, NFC and NFD spellings would otherwise share a thread. No short flag for `--type` (`context.shortFlagAudit`).
 
 **`get`** (per O2). Reply text is never interpolated and `run` cannot reach it.
 
 **Front page.** `(3 replies, last 2026-08-28 by kory)` after the age tag on an index line, sized through the same path as the age tag so the budget sees it.
 
-**Identity** (resolved at write time only, `src/utils/committer.ts`): `RVR_COMMITTER`, then `git -C <store> config --get user.email`, then a config key (wired with the verb, slice 3), then `unknown` with a warning. git is asked the way `src/utils/trackedKeys.ts` asks it (#315): only inside a work tree, from the home directory, no shell, a timeout. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
+**Identity** (resolved at write time only, `src/utils/committer.ts`): `RVR_COMMITTER`, then `git -C <store> config --get user.email`, then the `committer` setting (`rvr config set committer <email or name>`, owner decision 2026-11-30), then `unknown` with a warning. git is asked the way `src/utils/trackedKeys.ts` asks it (#315): only inside a work tree, from the home directory, no shell, a timeout. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
 
 **Handle** (O1, pinned by tests in slice 1): the identity is put in Unicode NFC, trimmed and lower-cased; the 4 hex are the start of its SHA-256. The short name is the part before the last `@` (all of it when there is none), kept to `[a-z0-9]` and cut at 16 characters; a GitHub noreply address gives its user name; nothing left gives `user`. So `Ada.Lovelace@example.com` is `adalovelace-e814`. `unknown` has no hash, so no real identity produces it. A key takes replies up to 178 UTF-8 bytes: the reply filename, with the longest handle and the write's temp suffix, must fit in 255.
 
-**Lifecycle.** `rename` moves the thread; `remove` cascades; `copy` does not copy replies; `data reset` deletes them; export and import gain a `replies` section. Backups already recurse.
+**Lifecycle.** `rename` moves the thread; `remove` cascades; `copy` does not copy replies; `data reset` deletes them; export and import gain a `replies` section. Backups already recurse. Each cascade is decided from filenames under the store's lock and done after the write commits. A failure leaves the files behind for lint and never loses a reply the post still has. A thread a remaining key still folds to stays. A rename moves by renaming the key part only, so a clone's over-long key still moves; it refuses a new key too long to take replies. A default-scope rename of a global entry copies it, and the thread stays with the global post.
 
-**An unreadable reply file** is a new kind beside entry and sidecar. `get` and `lint` report it. It never blocks the post.
+**Orphans** (owner decisions 2026-11-30): a thread whose key no stored entry owns (a merge, a failed cascade, until slice 10 an import that replaces) fails `lint` with `INVALID_INPUT`. A new entry at that key would take it as its own. The handoff key is exempt. `rm <key>` removes the orphaned thread of the key and of keys under it when the store it writes holds no entry there, even if the other store does (it then says so). An entry file the store cannot read still owns its thread, so no cascade or orphan removal takes that thread. Handoff notes with no post are no orphans: a removal of the namespace they sit in leaves them, and only a removal of the handoff key itself takes them.
+
+**An unreadable reply file** is a new kind beside entry and sidecar (`reply`; `_replies` itself has no key). `get` (slice 4) and `lint` report it, and no other command warns: the store's scans never list one. It never blocks the post.
 
 **Guard and logs.** The write-amp guard counts a reply as a write to the parent key (#189). The reply tool joins `classifyOp`. Audit `before` must not capture the post.
 
-**Handshake budget.** The tool count is pinned at 19 by a test. The built-in instructions are 2,022 of 2,048 bytes, and the tool descriptions are close to their 3,000-byte cap (about 2,800 by the planning pass's count, not re-measured), so the reply clause has to replace words in the hand-off step, not add to them.
+**Handshake budget.** The tool count is pinned by a test, at 21 with `reverie_reply`. Its description brought the total to 2,984 of 3,000 bytes. The built-in instructions are 2,022 of 2,048 bytes, so the reply clause (slice 6) has to replace words in the hand-off step, not add to them.
 
 ## #215 step 2 — the handoff and status entries
 

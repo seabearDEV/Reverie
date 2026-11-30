@@ -47,6 +47,8 @@ import {
 import { fileURLToPath } from "url";
 import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
 import { resetSections } from "./utils/resetSections";
+import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome } from "./utils/replies";
+import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads } from "./reply";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
@@ -465,7 +467,8 @@ server.tool = ((...args: any[]) => {
       let after: string | undefined;
       if (isWrite && success && !BULK_OPS.has(name)) {
         after = deriveAfterValue(name, {
-          writeValue: params.value as string | undefined,
+          // #189: a reply's text is its after-value.
+          writeValue: (name === 'reverie_reply' ? params.text : params.value) as string | undefined,
           before,
           copySourceValue,
           aliasPath: params.path as string | undefined,
@@ -861,6 +864,21 @@ server.tool(
       // #305 L17: an entry file that is simply not valid is removed; a
       // conflict stays refused (getValue throws for it).
       const invalid = invalidEntryFile(() => resolveScopeForWrite(scope), resolvedKey);
+      if (invalid === undefined && orphanedRepliesUnder(resolvedKey, scope) > 0) {
+        // #189 (owner decision 2026-11-30): replies whose entry is gone from
+        // the store this removal writes are removed by a removal of their
+        // key, though the other store may hold an entry there.
+        const outcome = removeOrphanedThreads(resolvedKey, scope);
+        const leftLines = outcome.left.map(l => `warning: ${replyLeftNote(l)}`);
+        if (outcome.done === 0) {
+          return outcome.left.length === 0 ? errorResponse(`Key '${key}' not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
+        }
+        const lines = [`Removed: ${repliesPhrase(outcome.done)} to ${resolvedKey}, whose entry is gone`, ...leftLines];
+        if (getValue(resolvedKey, scope) !== undefined) {
+          lines.push(`note: '${resolvedKey}' is still an entry in the global store: remove it there with scope: "global".`);
+        }
+        return textResponse(lines.join('\n'));
+      }
       if (invalid !== undefined || getValue(resolvedKey, scope) !== undefined) {
         assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
       }
@@ -871,7 +889,8 @@ server.tool(
         const id = resolveScopeForWrite(scope);
         if (invalid === undefined) hidden = hiddenKeysUnder(id, storedSpellingOf(id, resolvedKey) ?? resolvedKey);
       } catch { /* the removal reports an unresolved project */ }
-      const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined });
+      let replies: CascadeOutcome | undefined;
+      const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined, onReplies: o => { replies = o; } });
       if (!removed) {
         return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
       }
@@ -881,6 +900,10 @@ server.tool(
       const kept = flagsListedUnder(resolvedKey, scope);
       const lines = [`Removed: ${resolvedKey}`];
       if (hidden.length > 0) lines.push(`Also removed, hidden under it: ${hidden.join(', ')}`);
+      // #189: the thread went with it.
+      const goneReplies = replies?.done ?? 0;
+      if (goneReplies > 0) lines.push(`Also removed: ${repliesPhrase(goneReplies)}`);
+      for (const l of replies?.left ?? []) lines.push(`warning: ${replyLeftNote(l)}`);
       if (kept.length > 0) lines.push(`Confirmation flags kept (a flag gates its name in every project): ${kept.join(', ')}`);
       // #305 L32: a global alias of what was removed from the project is left; say so.
       const left = globalAliasesLeftByRemoval(resolvedKey, scope);
@@ -892,6 +915,45 @@ server.tool(
       // #305 L17: the invalid file was repaired since the call looked; nothing was removed.
       if (err instanceof StoreFileChangedError) return errorResponse(err.message);
       return errorResponse(`Error removing entry: ${String(err)}`);
+    }
+  }
+);
+
+// --- reverie_reply ---
+// #189 (forum slice 3): one reply to an entry's thread, shared with `rvr reply` (reply.ts).
+server.tool(
+  "reverie_reply",
+  "Add an append-only reply to an entry's thread; replies never load at bootstrap. Types: note, verified (names a commit), changed, question.",
+  {
+    key: z.string().describe("Entry key"),
+    text: z.string().describe("The reply"),
+    type: z.enum(REPLY_TYPES).optional().describe("Default note"),
+    commit: z.string().optional().describe("Commit SHA (verified only)"),
+    scope: SCOPE_PARAM,
+  },
+  async ({ key, text, type, commit, scope: scopeParam }) => {
+    try {
+      const scope = toScope(scopeParam);
+      const typed = resolveTypedName(key, scope);
+      const outcome = replyTo({ key: typed.key, typed: typed.name, text, type, commit }, scope);
+      const projectFile = projectStoreInUse();
+      const byteCount = Buffer.byteLength(text, 'utf8');
+      // As reverie_set: never echo the text back.
+      const lines = [
+        `Replied: ${outcome.key} (${outcome.type}, ${byteCount}B, by ${outcome.by}) → ${outcome.store}${outcome.store === 'project' && projectFile ? ` (${projectFile})` : ''}`,
+      ];
+      if (outcome.warning !== undefined) lines.push(`warning: ${outcome.warning}`);
+      // #189: a reply counts as a write to its entry for the write-amp guard (#101).
+      const ampResult = recordWrite(getSessionId(), outcome.key, Date.now(), writeAmpStore(outcome.store, projectFile));
+      if (ampResult) {
+        lines.push(`warning: ${formatWriteAmpWarning(ampResult)}`);
+        emitGuardrailSignals({ writeAmpWarning: true, writeAmpCount: ampResult.count });
+      }
+      return textResponse(lines.join('\n'));
+    } catch (err) {
+      if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
+      if (err instanceof ReplyRefusal) return errorResponse(err.message, err.code);
+      return errorResponse(`Error writing reply: ${String(err)}`);
     }
   }
 );
@@ -1015,7 +1077,11 @@ server.tool(
 
       // #260: a global alias of what moved was left alone, or an alias hides the new key; say so.
       const notes = renameNotes(renamed).map(n => `\nnote: ${n}`).join('');
-      return textResponse(`Renamed: ${resolvedOld} -> ${newKey}${notes}`);
+      // #189: the threads moved with their entries.
+      const movedReplies = renamed.replies?.done ?? 0;
+      const replyLines = (movedReplies > 0 ? `\nAlso moved: ${repliesPhrase(movedReplies)}` : '')
+        + (renamed.replies?.left ?? []).map(l => `\nwarning: ${replyLeftNote(l)}`).join('');
+      return textResponse(`Renamed: ${resolvedOld} -> ${newKey}${replyLines}${notes}`);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // #216 / #224 / #247: the refusal is complete on its own.
@@ -1784,9 +1850,12 @@ server.tool(
         if (err instanceof ProjectResolutionError) throw err;
         return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
       }
-      const { kept } = resetSections(type, target);
+      const { kept, replies, repliesLeft } = resetSections(type, target);
       const lines = [`${TYPE_LABELS[type]} reset to empty state.`];
+      // #189: the reply threads go with the entries.
+      if (replies > 0) lines.push(`Also removed: ${repliesPhrase(replies)}.`);
       for (const p of kept) lines.push(`warning: ${p} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+      for (const l of repliesLeft) lines.push(`warning: ${replyLeftNote(l)}`);
       return textResponse(lines.join('\n'));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;

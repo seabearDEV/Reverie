@@ -46,6 +46,8 @@ export const BULK_OPS = new Set(['reverie_import', 'reverie_reset']);
  */
 export function captureValue(tool: string, key: string | undefined, scope: Scope, keyResolved = false): string | undefined {
   if (!key || BULK_OPS.has(tool)) return undefined;
+  // #189: a reply changes no entry. Its row records the reply, never the post.
+  if (tool === 'reverie_reply') return undefined;
   try {
     // A config tool's key is a setting: its value before is the setting's
     // effective value, not a store entry that happens to share the name (#273).
@@ -108,7 +110,7 @@ export interface AfterValueInputs {
  * keep this the single home.
  */
 export function deriveAfterValue(tool: string, inputs: AfterValueInputs): string | undefined {
-  if (tool === 'reverie_set' || tool === 'reverie_config_set') return sanitizeValue(inputs.writeValue);
+  if (tool === 'reverie_set' || tool === 'reverie_config_set' || tool === 'reverie_reply') return sanitizeValue(inputs.writeValue);
   if (tool === 'reverie_copy') return inputs.copySourceValue;
   if (tool === 'reverie_rename') return inputs.before; // Rename preserves the value
   if (tool === 'reverie_remove' || tool === 'reverie_alias_remove' || tool === 'reverie_config_unset') return undefined; // Deleted
@@ -436,12 +438,19 @@ export async function withCliInstrumentation<T>(
     // the warning is advisory and must never fail the command, so the
     // whole block is best-effort.
     // A stored value takes a slot (see valueStored above).
+    // #189: a reply counts as a write to its entry, in the store it landed
+    // in — which, in the default scope, may be the global one.
     let writeAmp: WriteAmpResult | null = null;
-    if (ctx.tool === 'reverie_set' && ctx.key && valueStored) {
+    const counted = ctx.tool === 'reverie_set' || ctx.tool === 'reverie_reply';
+    if (counted && ctx.key && valueStored) {
       try {
         // Counted per store: the same key in another project, or in the
         // global store, is another entry.
-        writeAmp = recordCliWrite(ctx.key, Date.now(), writeAmpStore(scope, projectStoreInUse()));
+        const replied = ctx.tool === 'reverie_reply' && result !== null && typeof result === 'object'
+          ? (result as { key?: unknown; store?: unknown }) : undefined;
+        const landed: Scope = replied?.store === 'project' || replied?.store === 'global' ? replied.store : scope;
+        const countedKey = typeof replied?.key === 'string' ? replied.key : ctx.key;
+        writeAmp = recordCliWrite(countedKey, Date.now(), writeAmpStore(landed, projectStoreInUse()));
       } catch { /* guardrail bookkeeping must not break a set */ }
       if (writeAmp) {
         const message = formatWriteAmpWarning(writeAmp);

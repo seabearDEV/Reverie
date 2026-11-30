@@ -50,6 +50,22 @@ function missRead(src: string): Row {
   return found[0];
 }
 
+/**
+ * The MCP server appends its rows without waiting for them, and closing a
+ * session kills the process: wait for the miss row and the miss read's
+ * telemetry row while it runs. Waiting after the close lost the race on a
+ * loaded CI runner (#320).
+ */
+async function mcpRowsLanded(): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const read = rows('telemetry.jsonl').some(r => r.tool === 'reverie_get' && r.hit === false && r.src === 'mcp');
+      if (read && rows('miss-paths.jsonl').length > 0) return;
+    } catch { /* a line still being written */ }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
 function makeProject(dir: string, origin?: string): void {
   fs.mkdirSync(path.join(dir, '.reverie'), { recursive: true });
   if (origin !== undefined) {
@@ -141,6 +157,7 @@ describe('MCP miss rows carry the project (#226)', () => {
     try {
       expect((await session.call('reverie_get', { key: 'arch.missing226' })).isError).toBe(true);
       expect((await session.call('reverie_set', { key: 'arch.found226', value: 'v' })).isError).toBeFalsy();
+      await mcpRowsLanded();
     } finally {
       session.close();
     }
@@ -160,6 +177,7 @@ describe('MCP miss rows carry the project (#226)', () => {
     try {
       expect((await session.call('reverie_get', { key: 'arch.onlyglobal226', scope: 'global' })).isError).toBe(true);
       expect((await session.call('reverie_set', { key: 'arch.onlyglobal226', value: 'v', scope: 'global' })).isError).toBeFalsy();
+      await mcpRowsLanded();
     } finally {
       session.close();
     }
