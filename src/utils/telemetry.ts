@@ -98,6 +98,11 @@ export interface MissPath {
   agent?: string | undefined;
   /** Agent came from env fingerprinting, not explicit RVR_AGENT_NAME (#138). */
   agentDetected?: boolean | undefined;
+  /** The project store in use when the miss happened, as on a telemetry row
+   *  (#226 slice 2): its directory, and the canonical identity of #141.
+   *  Absent when no project was in use, and on rows written before. */
+  project?: string | undefined;
+  projectId?: string | undefined;
 }
 
 export function getMissPathsPath(): string {
@@ -127,6 +132,8 @@ export interface OpenMissWindow {
   explorationBytes: number;
   agent?: string | undefined;
   agentDetected?: boolean | undefined;
+  project?: string | undefined;
+  projectId?: string | undefined;
 }
 
 const MISS_WINDOW_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
@@ -150,6 +157,10 @@ export class MissWindowTracker {
     responseSize: number;
     agent?: string | undefined;
     agentDetected?: boolean | undefined;
+    /** The project of this call. Kept only by the window this call opens:
+     *  a window closed from another project still names the one it missed in. */
+    project?: string | undefined;
+    projectId?: string | undefined;
   }): MissPath[] {
     const now = Date.now();
     const closed: MissPath[] = [];
@@ -199,6 +210,8 @@ export class MissWindowTracker {
           explorationBytes: 0,
           agent: params.agent,
           agentDetected: params.agentDetected,
+          ...(params.project !== undefined && { project: params.project }),
+          ...(params.projectId !== undefined && { projectId: params.projectId }),
         });
       }
     }
@@ -250,6 +263,8 @@ export class MissWindowTracker {
       resolvedAt: now,
       agent: w.agent,
       ...(w.agentDetected && { agentDetected: true }),
+      ...(w.project !== undefined && { project: w.project }),
+      ...(w.projectId !== undefined && { projectId: w.projectId }),
     };
   }
 }

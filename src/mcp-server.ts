@@ -61,6 +61,7 @@ import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./
 import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
 import { logToolCall, computeStats, classifyOp, getTelemetryPath, getMissPathsPath, TelemetryExtras, MissWindowTracker, appendMissPath, getSessionId, extractNamespace, keyIsEntryKey } from "./utils/telemetry";
+import { getProjectId } from "./utils/projectId";
 import { resolveAgentIdentity } from "./utils/agentIdentity";
 import { logAudit, queryAuditLog, sanitizeParams, getAuditPath } from "./utils/audit";
 import { formatStatsReport } from "./commands/statsReport";
@@ -492,6 +493,7 @@ server.tool = ((...args: any[]) => {
       // Telemetry (enriched, moved here so we have duration + metrics).
       // #305 L49: the project store the store uses, as the audit row says.
       const projectFile = projectStoreInUse();
+      const project = projectFile ? path.dirname(projectFile) : undefined;
       const telemetryExtras: TelemetryExtras = {
         duration,
         hit,
@@ -499,7 +501,7 @@ server.tool = ((...args: any[]) => {
         responseSize,
         success,
         ...(errorCode !== undefined && { errorCode }),
-        project: projectFile ? path.dirname(projectFile) : undefined,
+        project,
         refusedReason,
         rescuedByExplicitGlobal,
         selfRef,
@@ -535,7 +537,11 @@ server.tool = ((...args: any[]) => {
 
       // Miss-path tracking: feed every call to the tracker — except a config
       // call (#206), whose key is a setting name: it is not a lookup, so it
-      // opens no miss window and closes none.
+      // opens no miss window and closes none. A window keeps the project of
+      // the call that opened it, the telemetry row's (#226 slice 2) — but
+      // only when that read looked in the project store: a global-scope miss
+      // inside a project is not that project's.
+      const missProject = resolvedScope === 'project' ? project : undefined;
       const closedPaths = !keyIsEntryKey(name) ? [] : missTracker.onToolCall({
         session: getSessionId(),
         tool: name,
@@ -546,6 +552,8 @@ server.tool = ((...args: any[]) => {
         responseSize,
         agent: resolveAgentIdentity().agent,
         agentDetected: resolveAgentIdentity().agentDetected,
+        project: missProject,
+        ...(missProject !== undefined && { projectId: getProjectId(missProject) }),
       });
       for (const mp of closedPaths) {
         void appendMissPath(mp);

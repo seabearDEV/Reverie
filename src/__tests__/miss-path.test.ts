@@ -204,6 +204,78 @@ describe('MissWindowTracker', () => {
     expect(flushed[0].agentDetected).toBe(true);
   });
 
+  // #226 slice 2: a miss row names the project the miss happened in.
+  describe('the project of a miss', () => {
+    const A = { project: '/work/a', projectId: 'github.com/o/a' };
+    const B = { project: '/work/b', projectId: 'github.com/o/b' };
+    const miss = (tracker: MissWindowTracker, at: { project?: string; projectId?: string } = A, session = 's1') =>
+      tracker.onToolCall({ session, tool: 'reverie_get', namespace: 'arch', key: 'arch.mcp', op: 'read', hit: false, responseSize: 0, ...at });
+
+    it('a writeback, a hit and a flush all keep the project of the call that opened the window, not the closing call', () => {
+      const writeback = new MissWindowTracker();
+      miss(writeback);
+      const [w] = writeback.onToolCall({ session: 's1', tool: 'reverie_set', namespace: 'arch', key: 'arch.mcp', op: 'write', hit: undefined, responseSize: 0, ...B });
+      expect(w.resolution).toBe('writeback');
+      expect([w.project, w.projectId]).toEqual([A.project, A.projectId]);
+
+      const hit = new MissWindowTracker();
+      miss(hit);
+      const [h] = hit.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'files', key: 'files.x', op: 'read', hit: true, responseSize: 0, ...B });
+      expect(h.resolution).toBe('moved_on');
+      expect([h.project, h.projectId]).toEqual([A.project, A.projectId]);
+
+      const flush = new MissWindowTracker();
+      miss(flush);
+      flush.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'arch', key: 'arch.other', op: 'read', hit: false, responseSize: 0, ...B });
+      const [f] = flush.flushAll();
+      expect(f.resolution).toBe('timeout');
+      expect([f.project, f.projectId]).toEqual([A.project, A.projectId]);
+    });
+
+    it('a window swept by the timeout keeps its project too', () => {
+      const tracker = new MissWindowTracker();
+      const t0 = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+      try {
+        miss(tracker);
+        clock.mockReturnValue(t0 + 6 * 60 * 1000);
+        const [t] = tracker.onToolCall({ session: 's2', tool: 'reverie_get', namespace: 'files', key: 'files.x', op: 'read', hit: true, responseSize: 0, ...B });
+        expect(t.resolution).toBe('timeout');
+        expect([t.project, t.projectId]).toEqual([A.project, A.projectId]);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('a miss with no project in use writes no project fields', () => {
+      const tracker = new MissWindowTracker();
+      miss(tracker, {});
+      const [row] = tracker.onToolCall({ session: 's1', tool: 'reverie_set', namespace: 'arch', key: 'arch.mcp', op: 'write', hit: undefined, responseSize: 0, ...B });
+      expect('project' in row).toBe(false);
+      expect('projectId' in row).toBe(false);
+    });
+
+    it('the project rides in an exported window, and a window restored without one closes without one', () => {
+      const first = new MissWindowTracker();
+      miss(first);
+      const exported = first.exportOpenWindows();
+      expect(exported[0]).toMatchObject(A);
+
+      const second = new MissWindowTracker();
+      second.restoreOpenWindows(exported);
+      expect(second.flushAll()[0]).toMatchObject(A);
+
+      const old = new MissWindowTracker();
+      const before = { ...exported[0] };
+      delete before.project;
+      delete before.projectId;
+      old.restoreOpenWindows([before]);
+      const [row] = old.flushAll();
+      expect('project' in row).toBe(false);
+      expect('projectId' in row).toBe(false);
+    });
+  });
+
   it('returns empty array when no windows are open', () => {
     const tracker = new MissWindowTracker();
     expect(tracker.flushAll()).toHaveLength(0);

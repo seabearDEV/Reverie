@@ -1,7 +1,7 @@
 {
-  "value": "2026-11-29 — Ledger done: #317 merged (6b54e5f), every #305 box ticked; F12–F13 added. Forum slice 1 (store layer: utils/replies.ts, utils/committer.ts) is #318: review, fix round and confirmation pass done; waits on the owner's merge and yes to the O1 handle rule at the top of #318. PICK UP: if #318 is merged, start slice 2 (miss rows carry the project) or slice 3 (reply verb + cascades; read #318's \"Left for later slices\" first), per docs/design-189-forum-threads.md. One PR per session. Order: project.inFlight.",
+  "value": "2026-11-30 — #318 merged (6fcf6eb; O1 yes). Forum slice 2 is #319 (miss rows carry the project): review + its one fix round cc65c57 done; waits on the owner's merge. Owner to say whether #319's three older review items go on #305 Found after freeze. PICK UP: if #319 is merged, slice 3 (reply verb + cascades; read #318's \"Left for later slices\") or 4/5, per docs/design-189-forum-threads.md. One PR per session. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1795987519479
+    "updated": 1796063816584
   }
 }
