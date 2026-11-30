@@ -1427,7 +1427,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
 async function removeOrphaned(key: string, force: boolean, scope: Scope | undefined, elsewhere: boolean): Promise<{ key: string; removed: true; replies: number; orphaned: true } | undefined> {
   if (!force && process.stdin.isTTY) {
     const count = orphanedRepliesUnder(key, scope);
-    const answer = await askConfirmation(`No entry '${key}', but ${repliesPhrase(count)} to it ${count === 1 ? 'is' : 'are'} left. Remove ${count === 1 ? 'it' : 'them'}? [y/N] `);
+    const where = elsewhere ? ' in the project store' : '';
+    const answer = await askConfirmation(`No entry '${key}'${where}, but ${repliesPhrase(count)} to it ${count === 1 ? 'is' : 'are'} left there. Remove ${count === 1 ? 'it' : 'them'}? [y/N] `);
     if (answer.toLowerCase() !== 'y') {
       console.log('Aborted.');
       return;
