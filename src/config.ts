@@ -16,10 +16,15 @@ interface Config {
   import_max_bytes: number;
   bootstrap_max_response_bytes: number;
   bootstrap_gist_chars: number;
+  /** #189: who replies are from when neither RVR_COMMITTER nor git's user.email names anyone. Empty: not set. */
+  committer: string;
 }
 
 const VALID_THEMES = ['default', 'dark', 'light'] as const;
-export const VALID_CONFIG_KEYS = ['colors', 'theme', 'max_backups', 'import_max_bytes', 'bootstrap_max_response_bytes', 'bootstrap_gist_chars'] as const;
+export const VALID_CONFIG_KEYS = ['colors', 'theme', 'max_backups', 'import_max_bytes', 'bootstrap_max_response_bytes', 'bootstrap_gist_chars', 'committer'] as const;
+
+/** Longest identity `committer` takes: an email address is at most 254. */
+const COMMITTER_MAX_CHARS = 254;
 
 // 50 MB — a generous ceiling for any realistic Reverie store. Real stores
 // are KB-scale; this catches pathological inputs (misplaced heap dump,
@@ -53,6 +58,7 @@ const defaultConfig: Config = {
   import_max_bytes: DEFAULT_IMPORT_MAX_BYTES,
   bootstrap_max_response_bytes: DEFAULT_BOOTSTRAP_MAX_RESPONSE_BYTES,
   bootstrap_gist_chars: DEFAULT_BOOTSTRAP_GIST_CHARS,
+  committer: '',
 };
 
 // config.json holds only the settings the user changed (#213); every other
@@ -248,6 +254,7 @@ function resolveConfig(raw: RawConfig): Config {
       ? raw.bootstrap_max_response_bytes
       : defaultConfig.bootstrap_max_response_bytes,
     bootstrap_gist_chars: positiveInt(raw.bootstrap_gist_chars) ? raw.bootstrap_gist_chars : defaultConfig.bootstrap_gist_chars,
+    committer: typeof raw.committer === 'string' ? raw.committer : defaultConfig.committer,
   };
 }
 
@@ -472,6 +479,14 @@ export function setConfigSetting(key: string, value: string | boolean): ConfigCh
       return invalid(`Invalid bootstrap_gist_chars: '${value}'. Must be a positive integer (characters).`);
     }
     next = { bootstrap_gist_chars: num };
+  } else if (key === 'committer') {
+    // An identity, as RVR_COMMITTER takes one: replies carry only its
+    // handle (utils/committer.ts). This file is never committed.
+    const val = String(value).trim();
+    if (!val || val.length > COMMITTER_MAX_CHARS) {
+      return invalid(`Invalid committer: '${String(value)}'. Give an email address or a name, 1 to ${COMMITTER_MAX_CHARS} characters (\`${getBinaryName()} config unset committer\` clears it).`);
+    }
+    next = { committer: val };
   } else {
     return unknownKey(key);
   }

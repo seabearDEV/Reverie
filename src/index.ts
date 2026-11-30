@@ -404,6 +404,32 @@ reverie
     );
   });
 
+// Reply command (#189, forum slice 3)
+reverie
+  .command('reply <key> [text...]')
+  .description('Reply to an entry: an append-only note in its thread, never in the bootstrap')
+  .option('--type <type>', 'note, verified, changed or question', 'note')
+  .option('--commit <sha>', 'The commit a verified reply checked')
+  .option('-G, --global', 'Reply to an entry in the global store')
+  .action(async (key: string, textArray: string[], options: { type?: string, commit?: string, global?: boolean }) => {
+    let text = textArray.join(' ');
+    if (textArray.length === 0) {
+      // As `set`: the text from stdin when it is not a terminal.
+      if (process.stdin.isTTY) {
+        printError('Missing reply text. Pass it as arguments or pipe it in.', 'INVALID_INPUT');
+        process.exitCode = 1;
+        return;
+      }
+      text = (await readStdin()).toString('utf8').trimEnd();
+    }
+    const scope = options.global ? 'global' as const : undefined;
+    const resolvedKey = commands.replyKey(key, options.global);
+    await withCliInstrumentation(
+      { tool: 'reverie_reply', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: text, params: { key: resolvedKey, type: options.type, ...(options.commit !== undefined && { commit: options.commit }) } },
+      () => commands.replyEntry(resolvedKey, text, options)
+    );
+  });
+
 // ── Alias subcommand group ────────────────────────────────────────────
 
 const aliasCommand = reverie

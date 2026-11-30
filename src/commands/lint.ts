@@ -1,6 +1,10 @@
 import { getEntriesFlat, entryStoreOf, Scope } from '../storage';
 import { color } from '../formatting';
 import { findProjectFile, hasProjectStore } from '../store';
+import { foldReplyKey, repliesPhrase, scanReplies } from '../utils/replies';
+import { replyStoreDir } from '../utils/replyStoreDirs';
+import { HANDOFF_KEY } from '../utils/handoff';
+import type { UnreadableFile } from '../utils/unreadable';
 import { aliasesOverEntriesIn } from '../alias';
 import type { AliasOverEntry } from '../utils/aliasNames';
 import { projectTrackedPairs, TRACKED_PAIR_FIX } from '../utils/trackedKeys';
@@ -226,6 +230,60 @@ function findEntryNamespacePairs(global: boolean | undefined): EntryNamespacePai
     .map(([entry, under]) => ({ entry, under: under.sort() }));
 }
 
+/** A thread whose entry is gone (#189): replies no key in their store owns. */
+interface OrphanedThread {
+  key: string;
+  count: number;
+}
+
+/** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
+function orphanFix(key = '<key>'): string {
+  const bin = getBinaryName();
+  return `\`${bin} rm ${key}\` removes them; \`${bin} set ${key} <value>\` gives them an entry again.`;
+}
+
+function orphanHeadline(n: number): string {
+  return `${n} thread${n === 1 ? '' : 's'} of replies ${n === 1 ? 'has' : 'have'} no entry`;
+}
+
+function describeOrphan(t: OrphanedThread): string {
+  return `'${t.key}' (${repliesPhrase(t.count)})`;
+}
+
+/**
+ * #189: the reply threads of the one store lint looks at, as the case and
+ * entry/namespace checks look at it. Replies whose key no stored entry
+ * folds to are an orphaned thread — a merge that removed the post on one
+ * side while the other replied, or a cascade that failed — and a new entry
+ * at that key would take them as its own. The handoff key takes replies
+ * with no post. Reply files that cannot be read are reported with the
+ * store's other unreadable files.
+ */
+function lintReplies(global: boolean | undefined): { orphans: OrphanedThread[]; unreadable: UnreadableFile[] } {
+  const id = global || !findProjectFile() ? 'global' : 'project';
+  let dir: string | undefined;
+  try {
+    dir = replyStoreDir(id);
+  } catch {
+    dir = undefined;
+  }
+  if (dir === undefined) return { orphans: [], unreadable: [] };
+  const scan = scanReplies(dir);
+  const held = new Set([
+    ...storedKeysOf(id),
+    ...listUnreadableFiles(id).flatMap(f => (f.kind === 'entry' && f.key !== undefined ? [f.key] : [])),
+  ].map(foldReplyKey));
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const orphans = [...scan.threads.entries()]
+    .filter(([k]) => !held.has(k) && k !== handoff)
+    .map(([, t]) => t)
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const unreadable: UnreadableFile[] = scan.unreadable.map(r => ({
+    kind: 'reply' as const, path: r.path, reason: r.reason, ...(r.key !== undefined && { key: r.key }),
+  }));
+  return { orphans, unreadable };
+}
+
 function loadCustomSchema(): string[] | null {
   const projectFile = findProjectFile();
   if (!projectFile) return null;
@@ -292,7 +350,10 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // is looked up project-first, and that scan registers the project store's
   // unreadable files. Listed after them, `lint -G` failed on a project file
   // whenever a global entry held a reference.
-  const unreadable = listUnreadableFiles();
+  // #189: and the reply files of the one store the reply check reads.
+  const replies = lintReplies(options.global);
+  const unreadable = [...listUnreadableFiles(), ...replies.unreadable];
+  const orphans = replies.orphans;
 
   const seedIssues = options.seedQuality ? checkSeedQuality(flat, storeOf) : [];
 
@@ -348,6 +409,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     }
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
+    if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(t.key) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -363,6 +425,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
     } else if (overEntries.length > 0) {
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
+    } else if (orphans.length > 0) {
+      failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(orphans.length === 1 ? orphans[0].key : undefined)}`);
     }
     return;
   }
@@ -408,6 +472,15 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     }
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (orphans.length > 0) {
+    console.log(color.red(color.bold(`\n${orphanHeadline(orphans.length)}:\n`)));
+    for (const t of orphans) console.log(`  ${color.red(describeOrphan(t))}`);
+    console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(orphans.length === 1 ? orphans[0].key : undefined)}`)}`);
+    console.log('');
+    if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 

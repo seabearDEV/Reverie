@@ -29,6 +29,8 @@ import { isJsonMode, setResult, failJson, addWarning, recordErrorCode, type Erro
 import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
 import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
+import { repliesPhrase, replyLeftNote, type CascadeOutcome } from '../utils/replies';
+import { orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
 
 function toScope(global?: boolean  ): Scope | undefined {
   return global ? 'global' : undefined;
@@ -1320,7 +1322,7 @@ export async function editEntry(key: string, options: { decrypt?: boolean, globa
   }
 }
 
-export async function removeEntry(key: string, force = false, global?: boolean): Promise<{ key: string; removed: true; hidden?: string[] } | undefined> {
+export async function removeEntry(key: string, force = false, global?: boolean): Promise<{ key: string; removed: true; hidden?: string[]; replies?: number; orphaned?: true } | undefined> {
   debug('removeEntry called', { key, force, global });
   const scope = toScope(global);
 
@@ -1337,6 +1339,9 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   if (!invalid) {
     const existing = getValue(key, scope);
     if (existing === undefined) {
+      // #189 (owner decision 2026-11-30): replies whose entry is gone — a
+      // merge, a cascade that failed — are removed by `rm` of their key.
+      if (orphanedRepliesUnder(key, scope) > 0) return removeOrphaned(key, force, scope);
       printWarning(`Entry '${key}' not found.`);
       return;
     }
@@ -1350,7 +1355,10 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     : `, with the ${hidden.length === 1 ? 'entry' : `${hidden.length} entries`} hidden under it: ${hidden.map(k => `'${k}'`).join(', ')}`;
 
   if (!force && process.stdin.isTTY) {
-    const answer = await askConfirmation(`Remove '${key}'${withHidden}? [y/N] `);
+    // #189: the thread goes with its entry; the prompt says so.
+    const replyCount = repliesGoingWithRemoval(invalid?.key ?? key, scope, invalid !== undefined);
+    const andReplies = replyCount > 0 ? ` and ${repliesPhrase(replyCount)}` : '';
+    const answer = await askConfirmation(`Remove '${key}'${withHidden}${andReplies}? [y/N] `);
     if (answer.toLowerCase() !== 'y') {
       console.log('Aborted.');
       return;
@@ -1363,8 +1371,9 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases', 'confirm']);
 
   let removed: boolean;
+  let replies: CascadeOutcome | undefined;
   try {
-    removed = removeValue(invalid?.key ?? key, scope, { invalidFile: invalid !== undefined });
+    removed = removeValue(invalid?.key ?? key, scope, { invalidFile: invalid !== undefined, onReplies: o => { replies = o; } });
   } catch (err) {
     // #305 L17: the invalid file was repaired while the prompt waited.
     if (!(err instanceof StoreFileChangedError)) throw err;
@@ -1392,9 +1401,13 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   // list is read in every project, so a flag listed under this key may be
   // what gates another project's entry of the same name — which this removal
   // cannot see. As with rename (#234), only `confirm remove` clears a flag.
+  // #189: the thread went with it, after the store write.
+  const goneReplies = replies?.done ?? 0;
+  const withReplies = goneReplies > 0 ? `, and ${goneReplies === 1 ? 'its reply' : `its ${repliesPhrase(goneReplies)}`}` : '';
   printSuccess(invalid
-    ? `Entry '${key}' removed successfully (${displayPath(invalid.path)} was not a valid store file)${withHidden}.`
-    : `Entry '${key}' removed successfully${withHidden}.`);
+    ? `Entry '${key}' removed successfully (${displayPath(invalid.path)} was not a valid store file)${withHidden}${withReplies}.`
+    : `Entry '${key}' removed successfully${withHidden}${withReplies}.`);
+  for (const left of replies?.left ?? []) printWarning(replyLeftNote(left));
   const kept = flagsListedUnder(key, scope);
   if (kept.length > 0) {
     printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
@@ -1402,7 +1415,37 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   // #305 L32: a global alias of what was removed from the project is left; say so.
   const removeGlobalAlias = (alias: string) => `\`${getBinaryName()} alias remove -G ${alias}\``;
   for (const note of removalNotes(globalAliasesLeftByRemoval(key, scope), 'auto', removeGlobalAlias)) printWarning(note);
-  return { key, removed: true, ...(hidden.length > 0 && { hidden }) };
+  return { key, removed: true, ...(hidden.length > 0 && { hidden }), ...(goneReplies > 0 && { replies: goneReplies }) };
+}
+
+/**
+ * #189: `rm <key>` where no entry has the key but replies to it (or under
+ * it) are left in the store a removal writes — an orphaned thread. They go,
+ * after the same prompt; `orphaned: true` in the result says no entry did.
+ */
+async function removeOrphaned(key: string, force: boolean, scope: Scope | undefined): Promise<{ key: string; removed: true; replies: number; orphaned: true } | undefined> {
+  if (!force && process.stdin.isTTY) {
+    const count = orphanedRepliesUnder(key, scope);
+    const answer = await askConfirmation(`No entry '${key}', but ${repliesPhrase(count)} to it ${count === 1 ? 'is' : 'are'} left. Remove ${count === 1 ? 'it' : 'them'}? [y/N] `);
+    if (answer.toLowerCase() !== 'y') {
+      console.log('Aborted.');
+      return;
+    }
+  }
+  const outcome = removeOrphanedThreads(key, scope);
+  for (const left of outcome.left) printWarning(replyLeftNote(left));
+  if (outcome.done === 0) {
+    // An entry was written since, and owns the thread now; or nothing could go.
+    if (outcome.left.length === 0) {
+      printWarning(`Entry '${key}' not found.`);
+    } else {
+      recordErrorCode('IO');
+      process.exitCode = 1;
+    }
+    return;
+  }
+  printSuccess(`Removed ${repliesPhrase(outcome.done)} to '${key}', whose entry is gone.`);
+  return { key, removed: true, replies: outcome.done, orphaned: true };
 }
 
 /**
@@ -1478,7 +1521,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
   }
 }
 
-export function renameEntry(oldKey: string, newKey: string, aliasMode = false, newAlias?: string, global?: boolean): { from: string; to: string; kind: string; alias?: string } | undefined {
+export function renameEntry(oldKey: string, newKey: string, aliasMode = false, newAlias?: string, global?: boolean): { from: string; to: string; kind: string; alias?: string; replies?: number } | undefined {
   debug('renameEntry called', { oldKey, newKey, aliasMode, newAlias, global });
   const scope = toScope(global);
 
@@ -1541,8 +1584,11 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
   // As setAlias reports it; the alias went in with the rename.
   if (newAlias) console.log(`Alias '${newAlias}' added successfully.`);
 
-  printSuccess(`Entry '${oldKey}' renamed to '${newKey}'.`);
+  // #189: the threads moved with their entries.
+  const movedReplies = renamed.replies?.done ?? 0;
+  printSuccess(`Entry '${oldKey}' renamed to '${newKey}'${movedReplies > 0 ? `, with ${repliesPhrase(movedReplies)}` : ''}.`);
   // #260: a global alias of what moved was left alone, or an alias hides the new key; say so.
   for (const note of renameNotes(renamed)) printWarning(note);
-  return { from: oldKey, to: newKey, kind: 'entry', ...(newAlias ? { alias: newAlias } : {}) };
+  for (const left of renamed.replies?.left ?? []) printWarning(replyLeftNote(left));
+  return { from: oldKey, to: newKey, kind: 'entry', ...(newAlias ? { alias: newAlias } : {}), ...(movedReplies > 0 ? { replies: movedReplies } : {}) };
 }

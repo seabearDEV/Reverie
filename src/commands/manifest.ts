@@ -29,7 +29,7 @@ export interface Manifest {
 }
 
 /**
- * Static MCP-tool → CLI-command map. The 20 MCP tools and their CLI
+ * Static MCP-tool → CLI-command map. The 21 MCP tools and their CLI
  * equivalents (see arch.mcp / arch.cli). Lets an agent that knows one surface
  * translate to the other.
  */
@@ -39,6 +39,7 @@ export const MCP_CLI_MAP: Record<string, string> = {
   reverie_set: 'set',
   reverie_find: 'find',
   reverie_remove: 'remove',
+  reverie_reply: 'reply',
   reverie_copy: 'copy',
   reverie_rename: 'rename',
   reverie_alias_set: 'alias set',

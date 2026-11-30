@@ -162,6 +162,16 @@ const removeDef: CommandDef = {
   description: 'Remove an entry',
 };
 
+const replyDef: CommandDef = {
+  flags: {
+    '--type': 'note, verified, changed or question',
+    '--commit': 'The commit a verified reply checked',
+    '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'],
+  },
+  argType: 'dataKey',
+  description: 'Reply to an entry',
+};
+
 const CLI_TREE: Record<string, CommandDef> = {
   set: setDef, s: setDef,
   get: getDef, g: getDef,
@@ -192,6 +202,7 @@ const CLI_TREE: Record<string, CommandDef> = {
   edit: editDef, e: editDef,
   rename: renameDef, rn: renameDef,
   remove: removeDef, rm: removeDef,
+  reply: replyDef,
   alias: {
     flags: {},
     argType: null,

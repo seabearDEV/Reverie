@@ -29,6 +29,7 @@ const DEFAULTS = {
   import_max_bytes: 52428800,
   bootstrap_max_response_bytes: 28672,
   bootstrap_gist_chars: 160,
+  committer: '',
 };
 /** What v1.2.0–v1.3.0 wrote on first run: every default of the day. */
 const V130_FILE = { colors: true, theme: 'default', max_backups: 10, import_max_bytes: 52428800, bootstrap_max_response_bytes: 38912 };

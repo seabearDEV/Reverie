@@ -15,7 +15,12 @@ import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
 
-export type UnreadableKind = 'entry' | 'aliases' | 'confirm';
+/**
+ * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
+ * scans never list one — only `lint` and the reply commands read them — so
+ * no other command warns about a broken reply, and none blocks its post.
+ */
+export type UnreadableKind = 'entry' | 'aliases' | 'confirm' | 'reply';
 
 /**
  * `conflict`: git conflict markers. `parse`: anything else that fails to
@@ -28,7 +33,7 @@ export interface UnreadableFile {
   kind: UnreadableKind;
   /** Absolute path of the file on disk. */
   path: string;
-  /** The entry's dotted key, for kind 'entry'. */
+  /** The entry's dotted key, for kind 'entry'; the key a reply's filename names, for kind 'reply'. */
   key?: string;
   reason: UnreadableReason;
 }
@@ -69,11 +74,18 @@ export function displayPath(p: string): string {
 
 function subject(f: UnreadableFile): string {
   if (f.kind === 'entry') return `entry '${f.key ?? path.basename(f.path, '.json')}'`;
+  if (f.kind === 'reply') return f.key !== undefined ? `a reply to '${f.key}'` : 'the replies directory';
   return f.kind === 'aliases' ? 'the alias map' : 'the confirmation list';
+}
+
+/** `_replies` itself, as opposed to a reply file in it. */
+function isRepliesDir(f: UnreadableFile): boolean {
+  return f.kind === 'reply' && f.key === undefined;
 }
 
 /** `<path> has unresolved git conflict markers` / `<path> is not a valid store file` / `<path> is not a regular file …`. */
 export function describeUnreadable(f: UnreadableFile): string {
+  if (isRepliesDir(f)) return `${displayPath(f.path)} is not a directory the store can read (a symbolic link, a file, or a directory without permission)`;
   const why = f.reason === 'conflict' ? 'has unresolved git conflict markers'
     : f.reason === 'read' ? 'is not a regular file the store can read (a symbolic link, a directory, or a file without read permission)'
     : 'is not a valid store file';
@@ -90,6 +102,14 @@ export function describeUnreadable(f: UnreadableFile): string {
  */
 export function resolutionHint(f: UnreadableFile): string {
   if (f.reason === 'conflict') return conflictHint(displayPath(f.path));
+  if (isRepliesDir(f)) {
+    return `Replace ${displayPath(f.path)} with a directory, or delete it by hand (the store does not follow a symbolic link or read through a file in its place).`;
+  }
+  // A reply is a file of its own, append-only, that nothing else refers to.
+  if (f.kind === 'reply') {
+    return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it')
+      : `Restore ${displayPath(f.path)} from version control or a backup, or delete it: a reply is a file of its own that nothing else refers to.`;
+  }
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
@@ -153,6 +173,7 @@ function sharedHints(files: UnreadableFile[]): string[] {
 /** What the store is doing without the file. */
 function consequence(f: UnreadableFile): string {
   if (f.kind === 'entry') return `${subject(f)} is not being read`;
+  if (f.kind === 'reply') return f.key !== undefined ? `it is left out of the thread of '${f.key}'` : 'no replies are being read';
   return f.kind === 'aliases' ? 'no aliases are being read' : 'every entry is treated as requiring confirmation to run';
 }
 
@@ -188,7 +209,7 @@ function buildMessage(files: UnreadableFile[], attempted: 'read' | 'write', lead
     return `Refusing to write ${subject(f)}: ${describeUnreadable(f)}${more}. Nothing was written. ${resolutionHint(f)} Then retry.`;
   }
   // "Both sides" is true of a conflict only; a truncated file has no sides.
-  const lost = f.kind === 'entry' ? (f.reason === 'conflict' ? 'both sides of it' : 'what is left of it')
+  const lost = f.kind === 'entry' || f.kind === 'reply' ? (f.reason === 'conflict' ? 'both sides of it' : 'what is left of it')
     : f.kind === 'aliases' ? 'every alias in it' : 'every confirmation flag in it';
   return `Refusing to write ${subject(f)}: ${describeUnreadable(f)}${more}, and writing would discard ${lost}. Nothing was written. ${resolutionHint(f)} Then retry.`;
 }
@@ -264,7 +285,9 @@ export function bootstrapUnreadableLines(files: UnreadableFile[]): string[] {
     `!! ${n} store file${n === 1 ? '' : 's'} cannot be read. ${n === 1 ? 'It is' : 'They are'} NOT shown below and NOT missing — do not write over ${n === 1 ? 'it' : 'them'}:`,
   ];
   for (const f of bootstrapListed(files)) {
-    const what = f.kind === 'entry' ? (f.key ?? path.basename(f.path, '.json')) : f.kind === 'aliases' ? '(alias map)' : '(confirmation list)';
+    const what = f.kind === 'entry' ? (f.key ?? path.basename(f.path, '.json'))
+      : f.kind === 'reply' ? (f.key !== undefined ? `(reply to ${f.key})` : '(replies directory)')
+      : f.kind === 'aliases' ? '(alias map)' : '(confirmation list)';
     lines.push(`   ${what} — ${describeUnreadable(f)}`);
   }
   if (n > BOOTSTRAP_LIST_CAP) lines.push(`   … and ${n - BOOTSTRAP_LIST_CAP} more`);
@@ -388,7 +411,7 @@ export function assertSidecarsWritable(target: () => string, kinds: ('aliases' |
   const source = sources.get(sourceId);
   if (!source) return;
   source.refresh?.();
-  const broken = source.list().filter(f => f.kind !== 'entry' && kinds.includes(f.kind));
+  const broken = source.list().filter(f => (f.kind === 'aliases' || f.kind === 'confirm') && kinds.includes(f.kind));
   if (broken.length > 0) throw new StoreUnreadableError(broken, 'write');
 }
 

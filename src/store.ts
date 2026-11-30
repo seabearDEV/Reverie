@@ -22,6 +22,7 @@ import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
 import { registerStoredKeysSource } from './utils/keyCollision';
+import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -339,6 +340,20 @@ function projectStoreRefusal(): ProjectResolutionError {
 export function assertProjectScope(scope?: Scope): void {
   if (scope === 'project') requireProjectStore();
 }
+
+/**
+ * The directory of the store a write in `scope` lands in, as the store layer
+ * uses it (paths.ts, with its checks on the project directory): for what
+ * lives beside the entries and outside the store's own files, the reply
+ * threads (#189). Project scope with no project store is refused.
+ */
+export function storeDirOf(scope: 'project' | 'global'): string {
+  if (scope === 'global') return getGlobalStoreDirPath();
+  requireProjectStore();
+  return projectStoreDirPath!;
+}
+
+registerReplyStoreDirs(storeDirOf);
 
 function resolveStore(scope?: Scope  ): ScopedStore {
   // Project scope — named, or an auto write resolveScopeForWrite resolved to
