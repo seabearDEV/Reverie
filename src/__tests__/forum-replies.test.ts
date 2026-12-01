@@ -574,6 +574,8 @@ describe('the front page', () => {
     const plain = rvr(['context', '--plain']).stdout;
     expect(lineOf(plain, 'project.status')).toMatch(new RegExp(`^project\\.status: shipping${tag(1).source}`));
     expect(lineOf(plain, 'arch.api')).toMatch(new RegExp(`^arch\\.api: the api${tag(2).source}`));
+    // The default render, the one agents read (colour is off when piped).
+    expect(lineOf(rvr(['context']).stdout, 'arch.api')).toMatch(new RegExp(`^arch\\.api: the api${tag(2).source}`));
 
     const r = json(['context']);
     expect((r.result?.entries as Record<string, unknown>)['project.status']).toBe('shipping');

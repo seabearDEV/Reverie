@@ -302,6 +302,8 @@ context.releaseTagStaleLocal: Release-tag hazard hit 2026-06-09 during v1.2.1: a
 
 The gist is the entry's first line, cut at a word boundary within `bootstrap_gist_chars` (default 160) — a maximum: the size budget can narrow it, see below. `[+1.0K]` is what opening the entry costs; the age tag is the usual one. An entry that fits on one line renders whole, exactly as before. Open an entry with `reverie_get <key>` / `rvr get <key>`, or a whole namespace with `rvr get context -v`. The footer repeats the hint: `[tier: standard (89 entries: 24 in full, 65 indexed) — open an entry with rvr get <key>, or use --tier full for everything]`.
 
+An entry with replies (`rvr reply`) ends its line, pinned or indexed, with ` (3 replies, last 2026-08-28 by kory-3fa2)` after the age tag: the count, the newest reply's date (UTC) and its writer's handle. The size budget counts it as part of the line.
+
 Write entries so the first sentence stands alone — it *is* the gist. `rvr lint --seed-quality` flags entries that don't.
 
 ### Relationship to the size budget (#100, #188, #211)
@@ -315,7 +317,7 @@ When the projected response would exceed `bootstrap_max_response_bytes` (default
 
 Output order on both surfaces is handoff banner, entries, aliases, notices, tier footer (#212): the banner leads so a harness that truncates a large result to a short preview still shows it, and the notices sit beside the footer that carries the fetch hint. The default budget (28KB) is sized to the Claude Code Bash tool's 30,000-character inline limit — output past it is saved to a file and the model sees a 2KB preview.
 
-`tier: "full"` opts out of all of it. In JSON output the notices appear in `warnings[]` and as `result.degraded`, `result.demotedNamespaces`, `result.shedNamespaces`; `result.gistChars` is present when the gists were narrowed (0 = keys only); `result.entries` holds the values rendered in full and `result.index` the gists (`{ gist, bytes, truncated }`).
+`tier: "full"` opts out of all of it. In JSON output the notices appear in `warnings[]` and as `result.degraded`, `result.demotedNamespaces`, `result.shedNamespaces`; `result.gistChars` is present when the gists were narrowed (0 = keys only); `result.entries` holds the values rendered in full and `result.index` the gists (`{ gist, bytes, truncated }`); `result.replies` is present when a rendered entry has replies (`{ count, last, by }` per key, `last` an ISO time).
 
 ### Configuring the budget and gist length
 
