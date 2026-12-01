@@ -5,6 +5,8 @@
 // in get-thread.test.ts.
 
 import * as fs from 'fs';
+// The object utils/replies.ts calls through (its default import): the one a spy has to be on.
+import fsModule from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { threadFor, threadJson, threadLines, threadPointer } from '../utils/threadView';
@@ -52,6 +54,10 @@ describe('threadLines', () => {
 
   it('a first line that is empty leaves no trailing space', () => {
     expect(threadLines([reply({ text: '\nbelow' })])).toEqual(['Replies (1):', '- 2026-08-28 23:30Z ada-e814 (note):', '  below']);
+  });
+
+  it('an empty line inside a reply stays empty: no line is only its indent (review of #327, N3)', () => {
+    expect(threadLines([reply({ text: 'a\n\nb\n' })])).toEqual(['Replies (1):', '- 2026-08-28 23:30Z ada-e814 (note): a', '', '  b', '']);
   });
 
   it('prints the text as stored: no reference resolved, no escape interpreted', () => {
@@ -142,6 +148,23 @@ describe('threadFor', () => {
     const view = threadFor('project', 'arch.api');
     expect(view.replies).toEqual([]);
     expect(view.unreadable.map(u => u.reason)).toEqual(['parse']);
+  });
+
+  it('a reply file gone since the directory was listed is no reply, and not a broken one (review of #327, N2)', () => {
+    put('project', 'arch.api', 'still here', T0);
+    const here = fs.readdirSync(path.join(dirs.project!, REPLIES_DIR));
+    const gone = replyFilename({ key: 'arch.api', created: T0 + MINUTE, type: 'note', by: 'ada-e814', id: 'ffffff' });
+    // What a removal, a rename or a fold in another process leaves a reader
+    // with: a name the listing gave and no file behind it.
+    const listing = vi.spyOn(fsModule, 'readdirSync').mockReturnValue([...here, gone] as never);
+    try {
+      const view = threadFor('project', 'arch.api');
+      expect(listing).toHaveBeenCalled();
+      expect(view.replies.map(r => r.text)).toEqual(['still here']);
+      expect(view.unreadable).toEqual([]);
+    } finally {
+      listing.mockRestore();
+    }
   });
 
   it('a `_replies` that is a symbolic link is the one unreadable file, with no key, and nothing is read through it', () => {

@@ -58,10 +58,10 @@ function replyTime(created: number): string {
 /**
  * The lines under a post: `Replies (2):`, then one `- <time> <writer>
  * (<type>[ <commit>]): <text>` per reply. A reply's further lines are
- * indented, so no text in a reply starts a line the way a reply does. A
- * carriage return breaks a line as a newline does: on a terminal it would
- * otherwise put what follows it at the start of the line. None when there
- * are no replies.
+ * indented (an empty one stays empty), so no text in a reply starts a line
+ * the way a reply does. A carriage return breaks a line as a newline does:
+ * on a terminal it would otherwise put what follows it at the start of the
+ * line. None when there are no replies.
  */
 export function threadLines(replies: readonly Reply[]): string[] {
   if (replies.length === 0) return [];
@@ -70,7 +70,7 @@ export function threadLines(replies: readonly Reply[]): string[] {
     const [first, ...rest] = r.text.split(/\r\n|\r|\n/);
     const what = r.commit !== undefined ? `${r.type} ${r.commit}` : r.type;
     lines.push(`- ${replyTime(r.created)} ${r.by} (${what}):${first === '' ? '' : ` ${first}`}`);
-    for (const line of rest) lines.push(`  ${line}`);
+    for (const line of rest) lines.push(line === '' ? '' : `  ${line}`);
   }
   return lines;
 }

@@ -89,6 +89,27 @@ function put(dir: string, key: string, replyText: string, created: number, over:
   return name;
 }
 
+/** An entry last written 400 days ago, as the store would have left it: its reads carry the age tag `[400d]`. */
+function putOldEntry(key: string, value: string): void {
+  const then = Date.now() - 400 * 86_400_000 - 3_600_000;
+  fs.writeFileSync(path.join(proj, '.reverie', `${key}.json`), JSON.stringify({ value, meta: { created: then, updated: then } }, null, 2));
+}
+
+/**
+ * A stand-in for the clipboard command, first on PATH, so `--copy` never
+ * touches the real one: it keeps what it is given in a file, or fails.
+ * Returns the PATH to run with and the file.
+ */
+function clipboardShim(works: boolean): { PATH: string; copied: string } {
+  const dir = path.join(root, works ? 'clip-ok' : 'clip-fails');
+  const copied = path.join(dir, 'copied');
+  fs.mkdirSync(dir);
+  for (const name of ['pbcopy', 'xclip', 'xsel']) {
+    fs.writeFileSync(path.join(dir, name), works ? `#!/bin/sh\ncat > '${copied}'\n` : '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+  }
+  return { PATH: `${dir}${path.delimiter}${process.env.PATH ?? ''}`, copied };
+}
+
 async function server(extra: Record<string, string | undefined> = {}): Promise<McpSession> {
   session = await openMcpSession({ cwd: proj, env: env(extra) });
   return session;
@@ -180,7 +201,7 @@ describe('rvr get opens the thread', () => {
       ],
     });
     // -s and -p change nothing about the thread in JSON.
-    expect(json(['get', 'arch.api', '-s']).result?._replies).toEqual(r.result?._replies);
+    for (const flag of ['-s', '-p']) expect(json(['get', 'arch.api', flag]).result, flag).toEqual(r.result);
   });
 
   it('--source shows the stored text, then the same thread', () => {
@@ -263,6 +284,40 @@ describe('rvr get opens the thread', () => {
       expect(rvr(['get', key, '-p'])).toEqual({ stdout: `value of ${key}\n`, stderr: '', status: 0 });
       expect(json(['get', key]).result).toEqual({ [key]: `value of ${key}` });
     }
+  });
+
+  it('the staleness warning stays with the post: the thread comes after it (review of #327, N4)', () => {
+    putOldEntry('arch.old', 'an old one');
+    put(projectReplies(), 'arch.old', 'first', T0);
+    expect(rvr(['get', 'arch.old']).stdout)
+      .toMatch(new RegExp(`^arch\\.old: an old one\\n\\S+ Entry not updated recently \\[400d\\]\\n\\nReplies \\(1\\):\\n- 2026-08-28 23:30Z ${WHO} \\(note\\): first\\n$`));
+  });
+
+  it.skipIf(process.platform === 'win32')('--copy: a copy that works prints no thread; one that fails shows the value, and the thread with it (review of #327, S1)', () => {
+    const pw = path.join(root, 'pw');
+    fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
+    ok(['set', 'secret.k', 'the secret', '-e', '--password-file', pw]);
+    twoReplies(projectReplies());
+    put(projectReplies(), 'secret.k', 'first', T0);
+
+    const works = clipboardShim(true);
+    for (const [args, value] of [[['get', 'arch.api', '-c'], 'the api'], [['get', 'arch.api', '-c', '-p'], 'the api'], [['get', 'secret.k', '-d', '--password-file', pw, '-c'], 'the secret']] as const) {
+      const r = rvr([...args], { env: { PATH: works.PATH } });
+      expect(r.status, args.join(' ')).toBe(0);
+      expect(r.stdout, args.join(' ')).toMatch(/^\S+ Copied to clipboard\.\n$/);
+      expect(r.stderr, args.join(' ')).toBe('');
+      expect(fs.readFileSync(works.copied, 'utf8'), args.join(' ')).toBe(value);
+    }
+
+    // The copy fails: the value is printed instead, as before, and where the
+    // value is printed its thread follows (-p: the pointer).
+    const fails = clipboardShim(false);
+    const shown = rvr(['get', 'arch.api', '-c'], { env: { PATH: fails.PATH } });
+    expect(shown.stdout).toBe(`arch.api: the api\n\n${THREAD.join('\n')}\n`);
+    expect(shown.stderr).toContain('Failed to copy');
+    const plain = rvr(['get', 'arch.api', '-c', '-p'], { env: { PATH: fails.PATH } });
+    expect(plain.stdout).toBe('the api\n');
+    expect(plain.stderr).toContain("note: 'arch.api' has 2 replies ");
   });
 
   it('an encrypted entry: the thread follows the masked value, and the decrypted one', () => {
@@ -420,6 +475,34 @@ describe('MCP', () => {
     expect(text(await s.call('reverie_get', { key: 'arch.api', scope: 'project' }))).toBe(projectText);
     expect(text(await s.call('reverie_get', { key: 'arch.api', scope: 'global' })))
       .toBe(`arch.api: the global api\n\nReplies (2):\n- 2026-08-28 23:30Z ${WHO} (note): to the global post\n- 2026-08-28 23:31Z ${WHO} (note): and another`);
+  });
+
+  it('an entry only the global store holds shows the global thread, not replies the project holds at that key (review of #327, S2)', async () => {
+    ok(['set', '-G', 'g.k', 'global only']);
+    put(globalReplies(), 'g.k', 'to the global post', T0);
+    put(projectReplies(), 'g.k', 'orphaned in the project', T0);
+    const s = await server();
+    const expected = `g.k: global only\n\nReplies (1):\n- 2026-08-28 23:30Z ${WHO} (note): to the global post`;
+    expect(text(await s.call('reverie_get', { key: 'g.k' }))).toBe(expected);
+    expect(text(await s.call('reverie_get', { key: 'g.k', scope: 'global' }))).toBe(expected);
+  });
+
+  it('the age tag and the alias-over-entry warning stay with the post: the thread comes after them (review of #327, S3)', async () => {
+    putOldEntry('arch.old', 'an old one');
+    put(projectReplies(), 'arch.old', 'to the old one', T0);
+    // An alias named as an entry is: only a merge or a hand edit leaves one (#300).
+    ok(['set', 'k1', 'the target']);
+    ok(['set', 'deploy', 'the hidden entry']);
+    fs.writeFileSync(path.join(proj, '.reverie', '_aliases.json'), JSON.stringify({ deploy: 'k1' }, null, 2));
+    put(projectReplies(), 'k1', 'to the target', T0);
+    put(projectReplies(), 'deploy', 'to the hidden entry', T0);
+    const s = await server();
+    expect(text(await s.call('reverie_get', { key: 'arch.old' })))
+      .toBe(`arch.old: an old one [400d]\n\nReplies (1):\n- 2026-08-28 23:30Z ${WHO} (note): to the old one`);
+    const lines = text(await s.call('reverie_get', { key: 'deploy' })).split('\n');
+    expect(lines[0]).toBe('k1: the target');
+    expect(lines[1]).toMatch(/^warning: .*'deploy'/);
+    expect(lines.slice(2)).toEqual(['', 'Replies (1):', `- 2026-08-28 23:30Z ${WHO} (note): to the target`]);
   });
 
   it('reply text is not interpolated, and a note about the post comes before the replies', async () => {
