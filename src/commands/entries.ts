@@ -18,7 +18,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, StoreFileChangedError, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -30,6 +30,7 @@ import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
 import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { repliesPhrase, replyLeftNote, type CascadeOutcome } from '../utils/replies';
+import { threadFor, threadJson, threadLines, threadPointer } from '../utils/threadView';
 import { orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
 
 function toScope(global?: boolean  ): Scope | undefined {
@@ -1018,6 +1019,32 @@ function displaySubtree(key: string, value: Record<string, CodexValue>, aliasMap
   displayFlatEntries(flat, aliasMap, options, from);
 }
 
+/**
+ * #189 slice 4: the thread of the one entry a `get` read, after its post
+ * (threadView.ts). `text` prints the replies under it; `plain` (-p) leaves
+ * stdout the bare value and points at the thread on stderr; `json` returns
+ * what joins the result as `_replies`. A reply file that cannot be read is
+ * warned about in every mode and never fails the read.
+ */
+function showThread(key: string, store: EntryStore, mode: 'text' | 'plain' | 'json'): { _replies?: ReturnType<typeof threadJson> } {
+  const thread = threadFor(store, key);
+  for (const file of thread.unreadable) {
+    const message = unreadableWarning(file);
+    if (mode === 'json') addWarning(message, 'STORE_UNREADABLE');
+    else console.error(`warning: ${message}`);
+  }
+  if (thread.replies.length === 0) return {};
+  if (mode === 'json') return { _replies: threadJson(thread.replies) };
+  if (mode === 'plain') {
+    const pointer = threadPointer(key, thread.replies);
+    if (pointer !== undefined) console.error(pointer);
+    return {};
+  }
+  console.log('');
+  for (const line of threadLines(thread.replies)) console.log(line);
+  return {};
+}
+
 export async function getEntry(key?: string, options: GetOptions = {}): Promise<void> {
   debug('getEntry called', { key, options });
 
@@ -1090,7 +1117,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
           return;
         }
       }
-      setResult({ [key]: displayVal });
+      setResult({ [key]: displayVal, ...showThread(key, found.store, 'json') });
     }
     return;
   }
@@ -1184,6 +1211,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     } else {
       displayEntries({ [key]: decryptedDisplay }, aliasMap);
     }
+    showThread(key, found.store, options.plain ? 'plain' : 'text');
     return;
   }
 
@@ -1218,6 +1246,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
 
   if (options.plain) {
     console.log(isEncrypted(strValue) ? '[encrypted]' : displayValue);
+    showThread(key, found.store, 'plain');
     return;
   }
 
@@ -1229,6 +1258,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
   if (staleTag) {
     printWarning(`Entry not updated recently${staleTag}`);
   }
+
+  showThread(key, found.store, 'text');
 }
 
 export async function editEntry(key: string, options: { decrypt?: boolean, global?: boolean, passwordFile?: string } = {}): Promise<void> {

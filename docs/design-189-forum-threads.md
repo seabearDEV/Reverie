@@ -1,7 +1,7 @@
 # Design: Forum threads — replies, the handoff, conflict resolution, open questions, compaction
 
 **Issues:** [#189](https://github.com/seabearDEV/reverie/issues/189) (replies), [#215](https://github.com/seabearDEV/reverie/issues/215) steps 2–3 (routine collisions, resolution path), [#226](https://github.com/seabearDEV/reverie/issues/226) (open questions), [#227](https://github.com/seabearDEV/reverie/issues/227) (compaction) · **Umbrella:** [#186](https://github.com/seabearDEV/reverie/issues/186)
-**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer), 3 (the reply verb, cascades, orphan lint) and 5 (front-page reply counts) are implemented; nothing opens a thread yet (slice 4).
+**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer), 3 (the reply verb, cascades, orphan lint), 4 (`get` opens the thread) and 5 (front-page reply counts) are implemented, which is all of #189.
 **Scope:** all four issues ship in v1.4.0. This document orders the work; it does not move any of it.
 **Builds on:** #188 (front page), #222 (an unreadable store file is an error), #216 and #224 (key collisions are refused).
 
@@ -53,7 +53,7 @@ Two points need an explicit yes beyond picking options:
 
 **Verb.** `rvr reply <key> [--type note|verified|changed|question] [--commit <sha>] <text>` and `reverie_reply`. The key must be an existing leaf, except the handoff key. A reply lands in the store that holds its post. The verb refuses where `set` refuses (an unresolved project). Two stored keys that fold to one thread are refused, naming both; on a disk that keeps both forms, NFC and NFD spellings would otherwise share a thread. No short flag for `--type` (`context.shortFlagAudit`).
 
-**`get`** (per O2). Reply text is never interpolated and `run` cannot reach it.
+**`get`** (per O2). A `get` of one entry prints the post as before, then `Replies (2):` and one line per reply, oldest first: `- 2026-08-28 14:03Z kory-3fa2 (verified 1a2b3c4): <text>`, the time in UTC. A reply's further lines are indented, so no reply text starts a line the way a reply does. `-p` keeps stdout the bare value and says on stderr that there are replies; `--json` adds `result._replies` (`{ type, by, created, text, agent?, commit? }` each, `created` an ISO time) only when there are some. The replies are those of the store that holds the entry, as the read found it. A listing, a subtree and a key with no entry open no thread, and until the handoff slice that includes the handoff key with notes and no post. Reply text is printed as stored: it is never interpolated and `run` cannot reach it. A store without `_replies/` reads byte for byte as before.
 
 **Front page.** ` (3 replies, last 2026-08-28 by kory-3fa2)` after the age tag on every line, pinned or indexed (owner decision 2026-12-01), sized through the same path as the age tag so the budget sees it. The date is the newest reply's, in UTC; the writer is the full handle. A key takes the thread of the store that holds its entry, as a read finds it: a project entry over a global one does not take the global post's. JSON adds `result.replies` (`{ count, last, by }` per key), beside the entries, so `.entries[key]` stays a string. A store without `_replies/` renders byte for byte as before, and an unreadable `_replies/` shows no counts and no warning.
 
@@ -65,7 +65,7 @@ Two points need an explicit yes beyond picking options:
 
 **Orphans** (owner decisions 2026-11-30): a thread whose key no stored entry owns (a merge, a failed cascade, until slice 10 an import that replaces) fails `lint` with `INVALID_INPUT`. A new entry at that key would take it as its own. The handoff key is exempt. `rm <key>` removes the orphaned thread of the key and of keys under it when the store it writes holds no entry there, even if the other store does (it then says so). An entry file the store cannot read still owns its thread, so no cascade or orphan removal takes that thread. Handoff notes with no post are no orphans: a removal of the namespace they sit in leaves them, and only a removal of the handoff key itself takes them.
 
-**An unreadable reply file** is a new kind beside entry and sidecar (`reply`; `_replies` itself has no key). `get` (slice 4) and `lint` report it, and no other command warns: the store's scans never list one. It never blocks the post.
+**An unreadable reply file** is a new kind beside entry and sidecar (`reply`; `_replies` itself has no key). `get` of its entry and `lint` report it, and no other command warns: the store's scans never list one. It never blocks the post: `get` warns (stderr, `warnings[]` with `STORE_UNREADABLE`, a block of its own over MCP), leaves the file out and still succeeds. The count `get` prints is of the replies it shows; the front page counts filenames, so the two differ while a reply file cannot be read.
 
 **Guard and logs.** The write-amp guard counts a reply as a write to the parent key (#189). The reply tool joins `classifyOp`. Audit `before` must not capture the post.
 

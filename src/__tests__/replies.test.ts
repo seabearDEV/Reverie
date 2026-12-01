@@ -17,6 +17,7 @@ import {
   parseReplyFilename,
   readThread,
   replyFilename,
+  scanReplies,
   serializeReplyFile,
   summarizeReplyNames,
   writeReply,
@@ -220,6 +221,28 @@ describe('writeReply and readThread', () => {
     const before = fs.existsSync(path.join(checkoutStore, REPLIES_DIR));
     expect(() => writeReply(checkoutStore, { key: 'k', type: 'note', text: 'x', by: WHO })).toThrow(/#274/);
     expect(fs.existsSync(path.join(checkoutStore, REPLIES_DIR))).toBe(before);
+  });
+});
+
+describe('a reply file gone since the directory was listed (review of #327, N2)', () => {
+  it('is no reply and no unreadable file, for a thread read and for lint\'s scan; a file that is there and broken still is one', () => {
+    plant(name(), body());
+    const broken = plant(name({ id: 'bbbbbb' }), '{');
+    // What a removal, a rename or a fold in another process leaves a reader
+    // with: a name the listing gave and no file behind it.
+    const gone = name({ id: 'ffffff', created: T0 + 1000 });
+    const here = fs.readdirSync(path.join(store, REPLIES_DIR));
+    const listing = vi.spyOn(fs, 'readdirSync').mockReturnValue([...here, gone] as never);
+
+    const t = readThread(store, 'arch.store');
+    expect(t.replies.map(r => r.text)).toEqual(['hello']);
+    expect(t.unreadable).toEqual([{ path: broken, reason: 'parse', key: 'arch.store' }]);
+
+    const scan = scanReplies(store);
+    expect(scan.unreadable).toEqual([{ path: broken, reason: 'parse', key: 'arch.store' }]);
+    // The scan counts names, so the listed one is still counted.
+    expect(scan.threads.get('arch.store')?.count).toBe(3);
+    expect(listing).toHaveBeenCalledTimes(2);
   });
 });
 

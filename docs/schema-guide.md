@@ -302,7 +302,7 @@ context.releaseTagStaleLocal: Release-tag hazard hit 2026-06-09 during v1.2.1: a
 
 The gist is the entry's first line, cut at a word boundary within `bootstrap_gist_chars` (default 160) — a maximum: the size budget can narrow it, see below. `[+1.0K]` is what opening the entry costs; the age tag is the usual one. An entry that fits on one line renders whole, exactly as before. Open an entry with `reverie_get <key>` / `rvr get <key>`, or a whole namespace with `rvr get context -v`. The footer repeats the hint: `[tier: standard (89 entries: 24 in full, 65 indexed) — open an entry with rvr get <key>, or use --tier full for everything]`.
 
-An entry with replies (`rvr reply`) ends its line, pinned or indexed, with ` (3 replies, last 2026-08-28 by kory-3fa2)` after the age tag: the count, the newest reply's date (UTC) and its writer's handle. The size budget counts it as part of the line.
+An entry with replies (`rvr reply`) ends its line, pinned or indexed, with ` (3 replies, last 2026-08-28 by kory-3fa2)` after the age tag: the count, the newest reply's date (UTC) and its writer's handle. The size budget counts it as part of the line. The replies themselves never load here: opening the entry (`rvr get <key>` / `reverie_get`) prints them after the post, oldest first (`get -p` keeps stdout the bare value; `get --json` adds `result._replies`).
 
 Write entries so the first sentence stands alone — it *is* the gist. `rvr lint --seed-quality` flags entries that don't.
 

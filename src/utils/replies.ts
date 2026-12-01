@@ -207,7 +207,7 @@ export interface Reply {
 /**
  * A reply file that exists but cannot be used, or `_replies/` itself when it
  * is not a directory the store can read. Becomes a kind of UnreadableFile
- * when `get` and `lint` report it (slices 3–4).
+ * when `lint` (commands/lint.ts) and `get` (threadView.ts) report it.
  */
 export interface UnreadableReply {
   path: string;
@@ -251,15 +251,21 @@ function listNames(dir: string): { names: string[] } | { unreadable: UnreadableR
   }
 }
 
-/** Read one reply file whose name parsed: the reply, or why it is unreadable. */
-function readReply(filePath: string, name: string, parts: ReplyName): Reply | UnreadableReply {
+/**
+ * Read one reply file whose name parsed: the reply, or why it is unreadable.
+ * Undefined when the file is gone since the directory was listed — another
+ * process removed its entry, moved it, or folded the thread: no reply is
+ * there, and nothing is broken.
+ */
+function readReply(filePath: string, name: string, parts: ReplyName): Reply | UnreadableReply | undefined {
   const unreadable = (reason: UnreadableReason): UnreadableReply => ({ path: filePath, reason, key: parts.key });
   let raw: string;
   try {
     // Never through a link (#159), never a directory (#283).
     if (!fs.lstatSync(filePath).isFile()) return unreadable('read');
     raw = fs.readFileSync(filePath, 'utf8');
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     return unreadable('read');
   }
   const file = parseReplyFile(raw);
@@ -292,6 +298,7 @@ export function readThread(dir: string, key: string): Thread {
     const parts = parseReplyFilename(name);
     if (!parts || foldReplyKey(parts.key) !== folded) continue;
     const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
+    if (r === undefined) continue;
     if ('text' in r) replies.push(r);
     else unreadable.push(r);
   }
@@ -631,7 +638,7 @@ export function scanReplies(dir: string): ReplyScan {
     if (thread) thread.count++;
     else scan.threads.set(k, { key: parts.key, count: 1 });
     const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
-    if (!('text' in r)) scan.unreadable.push(r);
+    if (r !== undefined && !('text' in r)) scan.unreadable.push(r);
   }
   return scan;
 }
