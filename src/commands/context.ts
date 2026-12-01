@@ -8,7 +8,7 @@ import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
-import { handoffStoreOf } from '../reply';
+import { handoffStoreOf, isHandoffKey } from '../reply';
 import { threadFor } from '../utils/threadView';
 import { foldReplyKey, formatReplyTag, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
@@ -243,7 +243,9 @@ const ENCRYPTED_DISPLAY = '[encrypted]';
  * Each key's reply thread for a front page of `scope` (#189 slice 5), from
  * the store that holds the key's entry as a read finds it (entryStoreOf) and
  * never from the other one: a project entry laid over a global one does not
- * take the global post's thread. Undefined when no store in view has a
+ * take the global post's thread. The handoff key's thread is the one store
+ * its replies go to in `scope` (handoffStoreOf), as `get` and the banner
+ * read it, wherever its post is (#215 step 2). Undefined when no store in view has a
  * thread, so a store without `_replies/` costs a stat or two. Never fails the
  * bootstrap: a lookup that cannot run tags nothing.
  */
@@ -255,9 +257,10 @@ export function threadLookup(scope: Scope | undefined): ((key: string) => Thread
     const byStore = new Map(ids.map(id => [id, threadSummariesOf(id)] as const));
     if ([...byStore.values()].every(m => m.size === 0)) return undefined;
     const storeOf = entryStoreOf(scope);
+    const handoffStore = handoffStoreOf(scope);
     return key => {
       try {
-        return byStore.get(storeOf(key))?.get(foldReplyKey(key));
+        return byStore.get(isHandoffKey(key) ? handoffStore : storeOf(key))?.get(foldReplyKey(key));
       } catch (err) {
         debug(`no reply thread for ${key}: ${String(err)}`);
         return undefined;

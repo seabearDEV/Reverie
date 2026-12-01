@@ -59,8 +59,8 @@ function env(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv 
   return e as NodeJS.ProcessEnv;
 }
 
-function rvr(args: string[], opts: { env?: Record<string, string | undefined> } = {}) {
-  const r = spawnSync('bun', [CLI, ...args], { cwd: proj, env: env(opts.env), input: '' });
+function rvr(args: string[], opts: { env?: Record<string, string | undefined>; cwd?: string } = {}) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd: opts.cwd ?? proj, env: env(opts.env), input: '' });
   return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
 }
 
@@ -76,7 +76,7 @@ interface Envelope {
   warnings?: { code: string; message: string }[];
 }
 
-function json(args: string[], opts: { env?: Record<string, string | undefined> } = {}): Envelope & { status: number | null } {
+function json(args: string[], opts: { env?: Record<string, string | undefined>; cwd?: string } = {}): Envelope & { status: number | null } {
   const r = rvr(['--json', ...args], opts);
   return { ...(JSON.parse(r.stdout) as Envelope), status: r.status };
 }
@@ -320,6 +320,20 @@ describe('the banner leads with the newest of the post and the notes', () => {
     expect(ns.find(n => n.ns === 'context')?.entries).toBe(1);
   });
 
+  it('a global-only post the banner does not show takes its count from the handoff store, as get does (confirmation pass)', () => {
+    ok(['set', HK, 'ten-day-old global post', '-G']);
+    const old = Date.now() - 10 * DAY;
+    fs.writeFileSync(path.join(dataDir, 'store', `${HK}.json`), JSON.stringify({ value: 'ten-day-old global post', meta: { created: old, updated: old } }, null, 2));
+    put(projectReplies(), HK, 'a fresh project note', Date.now() - MINUTE);
+    put(globalReplies(), HK, 'a global note', Date.now() - 2 * MINUTE, { by: KORY });
+    const out = rvr(['context', '--plain']).stdout;
+    expect(out.split('\n').slice(0, 3)).toEqual([`→ Handoff from previous session (1m ago, by ${WHO}):`, '  a fresh project note', '']);
+    const line = out.split('\n').find(l => l.startsWith(`${HK}:`));
+    expect(line).toMatch(new RegExp(`^context\\.next_session: ten-day-old global post.* \\(1 reply, last \\S+ by ${WHO}\\)$`));
+    expect((json(['context']).result?.replies as Record<string, { count: number; by: string }>)[HK]).toMatchObject({ count: 1, by: WHO });
+    expect(rvr(['get', HK]).stdout).toContain(`${WHO} (note): a fresh project note`);
+  });
+
   it('the earlier list stops at 5 and counts the rest, in text and JSON (owner decision 2026-12-01)', () => {
     for (let i = 1; i <= 6; i++) put(projectReplies(), HK, `note ${i}`, Date.now() - i * HOUR, { by: `w${i}-0000` });
     put(projectReplies(), HK, 'the lead', Date.now() - MINUTE);
@@ -347,6 +361,15 @@ describe('the banner leads with the newest of the post and the notes', () => {
       .toEqual(['  newer global', `  Earlier, last 7 days (reverie_get ${HK} scope:"global"):`]);
     expect(text(await s.call('reverie_context', {})).split('\n').slice(3, 5))
       .toEqual(['  newer project', `  Earlier, last 7 days (reverie_get ${HK}):`]);
+  });
+
+  it('the size report sizes the scoped hint the -G front page prints (confirmation pass, S4)', () => {
+    put(globalReplies(), HK, 'older global', Date.now() - 2 * HOUR, { by: KORY });
+    put(globalReplies(), HK, 'newer global', Date.now() - HOUR);
+    const inside = json(['context', '--size-only', '-G']).result?.overheadBytes as number;
+    const outside = json(['context', '--size-only', '-G'], { cwd: root }).result?.overheadBytes as number;
+    // Inside a project the hint names -G; outside, a plain get already reads the global store.
+    expect(inside - outside).toBe(Buffer.byteLength(' -G'));
   });
 
   it('notes with no post make a banner of their own, which the size report counts', () => {
