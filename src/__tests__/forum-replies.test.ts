@@ -555,3 +555,40 @@ describe('MCP', () => {
     expect(listed(projectReplies())).toEqual([]);
   });
 });
+
+// Slice 5: reply counts on the front page, through the built CLI and a
+// running server. The composer and the store routing are pinned in-process
+// by front-page-replies.test.ts.
+describe('the front page', () => {
+  const tag = (n: number): RegExp => new RegExp(` \\(${n} repl${n === 1 ? 'y' : 'ies'}, last \\d{4}-\\d{2}-\\d{2} by ${committerHandle(ADA)}\\)$`);
+  const lineOf = (out: string, key: string): string | undefined => out.split('\n').find(l => l.startsWith(`${key}: `));
+
+  it('rvr context tags a pinned and an index line; JSON carries result.replies; each store keeps its threads', () => {
+    ok(['set', 'project.status', 'shipping']);
+    ok(['set', '-G', 'arch.api', 'global twin']);
+    ok(['reply', 'project.status', 'noted']);
+    ok(['reply', 'arch.api', 'checked']);
+    ok(['reply', 'arch.api', '--type', 'question', 'why?']);
+    ok(['reply', '-G', 'arch.api', 'on the global twin']);
+
+    const plain = rvr(['context', '--plain']).stdout;
+    expect(lineOf(plain, 'project.status')).toMatch(new RegExp(`^project\\.status: shipping${tag(1).source}`));
+    expect(lineOf(plain, 'arch.api')).toMatch(new RegExp(`^arch\\.api: the api${tag(2).source}`));
+
+    const r = json(['context']);
+    expect((r.result?.entries as Record<string, unknown>)['project.status']).toBe('shipping');
+    const replies = r.result?.replies as Record<string, { count: number; last: string; by: string }>;
+    expect(Object.keys(replies).sort()).toEqual(['arch.api', 'project.status']);
+    expect(replies['arch.api']).toMatchObject({ count: 2, by: committerHandle(ADA) });
+    expect(Number.isNaN(Date.parse(replies['arch.api'].last))).toBe(false);
+
+    expect(lineOf(rvr(['context', '-G', '--plain']).stdout, 'arch.api')).toMatch(new RegExp(`^arch\\.api: global twin${tag(1).source}`));
+  });
+
+  it('reverie_context shows a reply another process wrote since the last call', async () => {
+    const s = await server();
+    expect(lineOf(text(await s.call('reverie_context', {})), 'arch.api')).toBe('arch.api: the api');
+    ok(['reply', 'arch.api', 'from the CLI']);
+    expect(lineOf(text(await s.call('reverie_context', {})), 'arch.api')).toMatch(new RegExp(`^arch\\.api: the api${tag(1).source}`));
+  });
+});

@@ -52,7 +52,8 @@ export interface ShedDecision {
 /**
  * Compute the byte cost of rendering a single entry as a `${k}: ${v}${ageTag}\n`
  * line. Caller passes a function to look up the age tag because staleness
- * metadata lives outside this module.
+ * metadata lives outside this module. `ageTag` is the whole suffix the line
+ * renders with: the age tag, then the reply tag (#189 slice 5).
  */
 export function entryRenderBytes(k: string, v: string, ageTag: string): number {
   // Use Buffer.byteLength to correctly count UTF-8 bytes (not UTF-16 code
