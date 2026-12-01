@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-01 — PR #327 open (Forum slice 4, `get` opens the thread; closes #189): reviewed, one fix round, CI green, waiting for the owner's merge. F21 to F24 added to #305 (F22 needs the owner's word on its class). PICK UP: once #327 is merged, slice 6 (the handoff thread) per docs/design-189-forum-threads.md; read \"Left for later\" in #327 and #320. One PR per session. Order: project.inFlight.",
+  "value": "2026-12-01 — PR #327 open (Forum slice 4, `get` opens the thread; closes #189): reviewed, one fix round, CI green on b3bc170, waiting for the owner's merge. F21 to F24 added to #305 (F22 needs the owner's word on its class). PICK UP: once #327 is merged, slice 6 (the handoff thread) per docs/design-189-forum-threads.md; read \"Left for later\" in #327 and #320. One PR per session. Order: project.inFlight.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796155494852
+    "updated": 1796156061514
   }
 }
