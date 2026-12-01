@@ -236,7 +236,7 @@ const ENCRYPTED_DISPLAY = '[encrypted]';
  * the store that holds the key's entry as a read finds it (entryStoreOf) and
  * never from the other one: a project entry laid over a global one does not
  * take the global post's thread. Undefined when no store in view has a
- * thread, so a store without `_replies/` costs one lstat. Never fails the
+ * thread, so a store without `_replies/` costs a stat or two. Never fails the
  * bootstrap: a lookup that cannot run tags nothing.
  */
 export function threadLookup(scope: Scope | undefined): ((key: string) => ThreadSummary | undefined) | undefined {
@@ -293,7 +293,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
 
   // Reply counts (#189 slice 5) go on every line, pinned or indexed (owner
   // decision 2026-12-01), after the age tag, and the budget sizes each line
-  // with both.
+  // with both. Looked up with Object.hasOwn: a key may be named `toString`.
   const threads: Record<string, ThreadSummary> = {};
   if (opts.threads) {
     for (const k of Object.keys(entries)) {
@@ -312,7 +312,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // every index line's gist (every key still visible), then drop by the #100
   // priority order.
   if (opts.tier !== 'full') {
-    const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (k in threads ? formatReplyTag(threads[k]) : '');
+    const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
       if (k in full) display[k] = full[k];
@@ -357,7 +357,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
 
   const order = Object.keys(entries).filter(k => k in full || k in index);
   const replies: Record<string, ThreadSummary> = {};
-  for (const k of order) if (k in threads) replies[k] = threads[k];
+  for (const k of order) if (Object.hasOwn(threads, k)) replies[k] = threads[k];
   const gistShrunk = gistChars !== opts.gistChars;
   return {
     tier: opts.tier,
@@ -395,7 +395,7 @@ export interface ContextLine {
 export function contextLines(payload: ContextPayload, meta: Record<string, number>): ContextLine[] {
   return payload.order.map(k => {
     const ageTag = getStalenessTag(k, meta);
-    const replyTag = k in payload.replies ? formatReplyTag(payload.replies[k]) : '';
+    const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
     return k in payload.full
       ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
       : { key: k, text: formatIndexText(payload.index[k]), ageTag, replyTag, kind: 'index' as const };

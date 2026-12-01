@@ -587,6 +587,16 @@ describe('the front page', () => {
     expect(lineOf(rvr(['context', '-G', '--plain']).stdout, 'arch.api')).toMatch(new RegExp(`^arch\\.api: global twin${tag(1).source}`));
   });
 
+  it('reverie_context routes by its scope: the project store by default, the global store with scope "global" (review of #326, S1)', async () => {
+    ok(['set', '-G', 'arch.api', 'global twin']);
+    ok(['reply', 'arch.api', 'p1']);
+    ok(['reply', 'arch.api', 'p2']);
+    ok(['reply', '-G', 'arch.api', 'g1']);
+    const s = await server();
+    expect(lineOf(text(await s.call('reverie_context', {})), 'arch.api')).toMatch(new RegExp(`^arch\\.api: the api${tag(2).source}`));
+    expect(lineOf(text(await s.call('reverie_context', { scope: 'global' })), 'arch.api')).toMatch(new RegExp(`^arch\\.api: global twin${tag(1).source}`));
+  });
+
   it('reverie_context shows a reply another process wrote since the last call', async () => {
     const s = await server();
     expect(lineOf(text(await s.call('reverie_context', {})), 'arch.api')).toBe('arch.api: the api');

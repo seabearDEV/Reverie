@@ -8,6 +8,7 @@
 //   a string. Nothing changes for a store without threads.
 // - A key's thread comes from the store that holds its entry, as a read finds
 //   it, never from the other store.
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -29,6 +30,17 @@ describe('formatReplyTag', () => {
   it('counts the replies and names the newest one\'s UTC date and full handle', () => {
     expect(formatReplyTag(thread(1))).toBe(' (1 reply, last 2026-08-28 by ada-e814)');
     expect(formatReplyTag(thread(3, 'kory-3fa2'))).toBe(' (3 replies, last 2026-08-28 by kory-3fa2)');
+  });
+
+  it('the date is UTC\'s in a zone east of it and one west of it', () => {
+    // A process started in the zone: switching TZ mid-process is not reliable under bun test.
+    const script = `import { formatReplyTag } from ${JSON.stringify(path.resolve('src/utils/replies.ts'))};
+      const at = ms => formatReplyTag({ count: 1, last: { created: ms, by: 'ada-e814' } });
+      console.log(JSON.stringify([at(${AUG_28}), at(${Date.UTC(2026, 7, 28)})]));`;
+    for (const TZ of ['Asia/Tokyo', 'America/Los_Angeles']) {
+      const r = spawnSync('bun', ['-e', script], { env: { ...process.env, TZ } });
+      expect(JSON.parse(r.stdout.toString()), `${TZ}: ${r.stderr.toString()}`).toEqual(Array(2).fill(' (1 reply, last 2026-08-28 by ada-e814)'));
+    }
   });
 });
 
@@ -66,6 +78,18 @@ describe('composeContext with reply threads', () => {
     expect(without.replies).toEqual({});
     expect(contextJsonResult(none)).toEqual(contextJsonResult(without));
     expect(contextJsonResult(none)).not.toHaveProperty('replies');
+  });
+
+  it('keys named like Object.prototype members take no tag and do not fail the bootstrap (review of #326, B1)', () => {
+    const flat = { 'project.a': 'alpha', toString: 't', valueOf: 'v', hasOwnProperty: 'h' };
+    for (const tier of ['essential', 'standard', 'full'] as const) {
+      for (const threads of [undefined, (k: string) => (k === 'project.a' ? thread(1) : undefined)]) {
+        const p = composeContext(flat, opts({ tier, threads }));
+        const lines = contextLines(p, {});
+        expect(lines.filter(l => l.replyTag !== '').map(l => l.key)).toEqual(threads ? ['project.a'] : []);
+        expect(Object.keys(contextJsonResult(p).replies ?? {})).toEqual(threads ? ['project.a'] : []);
+      }
+    }
   });
 
   it('JSON: result.replies beside the entries, which stay strings', () => {
@@ -111,6 +135,8 @@ describe('composeContext with reply threads', () => {
     const tighter = composeContext(flat, opts({ meta, budgetBytes: exact - 1, threads }));
     expect(tighter.gistShrunk).toBe(true);
     expect(rendered(tighter, meta)[0]).toEndWith(formatReplyTag(thread(4)));
+    // The demote notice's "→ N" is what the namespace costs as printed, tag included.
+    expect(tighter.demoted[0].bytesAfter).toBe(bytesOf(rendered(tighter, meta)));
   });
 });
 
