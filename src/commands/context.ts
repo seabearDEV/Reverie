@@ -7,7 +7,9 @@ import { UnreadableFile, bootstrapListed, bootstrapUnreadableLines, displayPath,
 import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
-import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner } from '../utils/handoff';
+import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
+import { handoffStoreOf } from '../reply';
+import { threadFor } from '../utils/threadView';
 import { foldReplyKey, formatReplyTag, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
 import { debug } from '../utils/debug';
@@ -195,6 +197,8 @@ export interface ComposeOptions {
   unreadable?: UnreadableFile[] | undefined;
   /** A key's reply thread, from the store that holds its entry (threadLookup). Tagged on the key's line and sized with it. */
   threads?: ((key: string) => ThreadSummary | undefined) | undefined;
+  /** The handoff notes of the view's handoff store (handoffNotes). The banner leads with the newest of them and the post. */
+  handoffNotes?: readonly HandoffNote[] | undefined;
 }
 
 export interface ContextPayload {
@@ -261,14 +265,47 @@ export function threadLookup(scope: Scope | undefined): ((key: string) => Thread
   }
 }
 
+/**
+ * The handoff notes a front page in `scope` shows (#215 step 2): the `note`
+ * replies on the handoff key in the one store a handoff note in that scope
+ * goes to (handoffStoreOf), never the store a read falls through to. The
+ * filename index is asked first, so a store with no handoff thread reads no
+ * file. A note that cannot be read is left out without a word, as the front
+ * page says nothing of unreadable reply files (`get` and `lint` do). Never
+ * fails the bootstrap.
+ */
+export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
+  try {
+    const id = handoffStoreOf(scope);
+    if (!threadSummariesOf(id).has(foldReplyKey(HANDOFF_KEY))) return [];
+    return threadFor(id, HANDOFF_KEY).replies
+      .filter(r => r.type === 'note')
+      .map(r => ({ text: r.text, created: r.created, by: r.by }));
+  } catch (err) {
+    debug(`no handoff notes: ${String(err)}`);
+    return [];
+  }
+}
+
+/** The handoff banner of a front page: the post and the notes, the others gisted as index lines are. */
+function handoffBannerOf(flat: Record<string, string>, meta: Record<string, number>, notes: readonly HandoffNote[] | undefined,
+  gistChars: number, hints: SurfaceHints): HandoffBanner | undefined {
+  return buildHandoffBanner(flat, meta, Date.now(), {
+    notes,
+    gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
+    getHint: hints.get.replace('<key>', HANDOFF_KEY),
+  });
+}
+
 export function composeContext(flat: Record<string, string>, opts: ComposeOptions): ContextPayload {
   // Handoff banner runs against the unfiltered map — it must render
   // regardless of tier since its whole point is to be impossible to miss
   // on session bootstrap (#91). The key is dropped from the entry list so
-  // the content isn't duplicated.
-  const handoff = buildHandoffBanner(flat, opts.meta);
+  // the content isn't duplicated: the post leads the banner, or a newer
+  // note does and the post is one of its earlier lines, or neither.
+  const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars, opts.hints);
   const entries: Record<string, string> = { ...flat };
-  const handoffValue = handoff ? flat[HANDOFF_KEY] : undefined;
+  const handoffValue = handoff?.value;
   if (handoff) delete entries[HANDOFF_KEY];
 
   const unreadable = opts.unreadable ?? [];
@@ -450,10 +487,21 @@ export function contextSignals(payload: ContextPayload): {
 export function contextJsonResult(payload: ContextPayload): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   if (payload.handoff) {
+    // A post alone keeps the shape it always had; a leading note adds its
+    // writer, and the other handoffs of the last 7 days come as `earlier`.
     result.handoff = {
       value: payload.handoffValue,
       ageDays: payload.handoff.ageDays,
       stale: payload.handoff.isStale,
+      ...(payload.handoff.by !== undefined && { by: payload.handoff.by }),
+      ...(payload.handoff.earlier.length > 0 && {
+        earlier: payload.handoff.earlier.map(e => ({
+          from: e.from,
+          created: new Date(e.created).toISOString(),
+          ...(e.by !== undefined && { by: e.by }),
+          gist: e.gist,
+        })),
+      }),
     };
   }
   if (Object.keys(payload.full).length > 0) result.entries = payload.full;
@@ -560,7 +608,7 @@ export function computeContextSizeReport(
 ): ContextSizeReport {
   if (tier === 'full') return computeContextSizes(flat, tier);
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
-  const handoff = buildHandoffBanner(flat, meta);
+  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), hints);
   const aliases = loadAliases(scope);
   const entries = handoff ? { ...flat } : flat;
   if (handoff) delete entries[HANDOFF_KEY];
@@ -672,6 +720,7 @@ export function showContext(options: ContextOptions = {}): void {
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
     threads: threadLookup(scope),
+    handoffNotes: handoffNotes(scope),
   });
 
   if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {

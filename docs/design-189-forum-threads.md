@@ -1,7 +1,7 @@
 # Design: Forum threads — replies, the handoff, conflict resolution, open questions, compaction
 
 **Issues:** [#189](https://github.com/seabearDEV/reverie/issues/189) (replies), [#215](https://github.com/seabearDEV/reverie/issues/215) steps 2–3 (routine collisions, resolution path), [#226](https://github.com/seabearDEV/reverie/issues/226) (open questions), [#227](https://github.com/seabearDEV/reverie/issues/227) (compaction) · **Umbrella:** [#186](https://github.com/seabearDEV/reverie/issues/186)
-**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer), 3 (the reply verb, cascades, orphan lint), 4 (`get` opens the thread) and 5 (front-page reply counts) are implemented, which is all of #189.
+**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer), 3 (the reply verb, cascades, orphan lint), 4 (`get` opens the thread) and 5 (front-page reply counts) are implemented, which is all of #189, and slice 6 (the handoff thread). Owner decisions 2026-12-01 for slice 6: handoff notes go to and are read from the store a `set` in that scope writes; `get` of the handoff key with notes and no post shows the notes, `-p` stays `NOT_FOUND`; the banner lists the other handoffs of the last 7 days under one line that names the `get` hint.
 **Scope:** all four issues ship in v1.4.0. This document orders the work; it does not move any of it.
 **Builds on:** #188 (front page), #222 (an unreadable store file is an error), #216 and #224 (key collisions are refused).
 

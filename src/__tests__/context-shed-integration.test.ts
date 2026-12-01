@@ -360,7 +360,10 @@ describe('showContext index-first (#188)', () => {
 });
 
 describe('showContext channel fit (#212) and handoff in JSON (#205)', () => {
-  const BANNER = { lines: ['→ Handoff from previous session (1d ago):', '  pick up with the soak eval'], ageDays: 1, isStale: false };
+  const BANNER = {
+    lines: ['→ Handoff from previous session (1d ago):', '  pick up with the soak eval'],
+    ageDays: 1, isStale: false, value: 'pick up with the soak eval', by: undefined, earlier: [],
+  };
   const STORE = {
     'context.next_session': 'pick up with the soak eval',
     'project.name': 'reverie',

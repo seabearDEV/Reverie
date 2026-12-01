@@ -30,7 +30,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { atomicWriteFileSync } from './atomicWrite';
-import { COMMITTER_HANDLE_RE } from './committer';
+import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
 import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
@@ -449,6 +449,24 @@ export function repliesGoingWith(dir: string, removed: readonly string[], remain
 }
 
 /** One reply file a rename moves: its name now, and its name in the new thread. */
+/**
+ * The handoff notes a new one retires (#215 step 2, O3): the `note` replies
+ * to the same thread (folded key) by the same writer that are strictly older
+ * than `written`, in the order replies sort (time, then name). Strictly
+ * older, so two notes written at once never take each other: the newer of
+ * them stays. None for `unknown`, which is no one in particular. Names only;
+ * no file is read.
+ */
+export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' | 'created' | 'by'>): string[] {
+  if (written.by === UNKNOWN_COMMITTER) return [];
+  const k = foldReplyKey(written.key);
+  return replyNamesIn(dir)
+    .filter(({ name, parts }) => parts.type === 'note' && parts.by === written.by && foldReplyKey(parts.key) === k
+      && byTime({ created: parts.created, name }, written) < 0)
+    .map(({ name }) => name)
+    .sort();
+}
+
 export interface ReplyMove {
   name: string;
   to: string;

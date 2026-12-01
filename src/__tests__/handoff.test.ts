@@ -104,3 +104,128 @@ describe('buildHandoffBanner', () => {
     expect(result!.lines[0]).toBe('→ Handoff from previous session (untracked):');
   });
 });
+
+// #215 step 2 (forum slice 6, O3): a handoff is a `note` reply on the key.
+// The banner leads with the newest of the post and the notes; the others
+// from the last 7 days follow as one line each, newest first.
+describe('buildHandoffBanner with handoff notes', () => {
+  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const HOUR = 60 * 60_000;
+  const DAY = 24 * HOUR;
+  const HINT = 'rvr get context.next_session';
+  const note = (text: string, ago: number, by = 'ada-e814') => ({ text, created: now - ago, by });
+
+  it('undefined with neither a post nor a note', () => {
+    expect(buildHandoffBanner({}, {}, now, { notes: [] })).toBeUndefined();
+  });
+
+  it('a post with no notes renders exactly as before, and says no writer', () => {
+    const withOpts = buildHandoffBanner({ [HANDOFF_KEY]: 'a\nb' }, { [HANDOFF_KEY]: now - 3 * HOUR }, now, { notes: [], getHint: HINT });
+    const without = buildHandoffBanner({ [HANDOFF_KEY]: 'a\nb' }, { [HANDOFF_KEY]: now - 3 * HOUR }, now);
+    expect(withOpts).toEqual(without);
+    expect(withOpts!.lines).toEqual(['→ Handoff from previous session (3h ago):', '  a', '  b']);
+    expect(withOpts!.by).toBeUndefined();
+    expect(withOpts!.value).toBe('a\nb');
+    expect(withOpts!.earlier).toEqual([]);
+  });
+
+  it('notes and no post: the newest note leads, its writer in the header; the rest follow, newest first', () => {
+    const b = buildHandoffBanner({ 'project.name': 'x' }, {}, now, {
+      notes: [note('oldest', 3 * DAY, 'kory-3fa2'), note('newest\nsecond line', 5 * 60_000), note('middle', DAY + HOUR, 'bo-0001')],
+      getHint: HINT,
+    });
+    expect(b!.lines).toEqual([
+      '→ Handoff from previous session (5m ago, by ada-e814):',
+      '  newest',
+      '  second line',
+      `  Earlier, last 7 days (${HINT}):`,
+      '  - 1d ago by bo-0001: middle',
+      '  - 3d ago by kory-3fa2: oldest',
+    ]);
+    expect(b!.value).toBe('newest\nsecond line');
+    expect(b!.by).toBe('ada-e814');
+    expect(b!.ageDays).toBe(0);
+    expect(b!.earlier).toEqual([
+      { from: 'note', created: now - DAY - HOUR, by: 'bo-0001', gist: 'middle' },
+      { from: 'note', created: now - 3 * DAY, by: 'kory-3fa2', gist: 'oldest' },
+    ]);
+  });
+
+  it('a newer note leads over the post, which becomes an earlier line', () => {
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: now - 2 * DAY }, now, {
+      notes: [note('the note', HOUR)], getHint: HINT,
+    });
+    expect(b!.lines).toEqual([
+      '→ Handoff from previous session (1h ago, by ada-e814):',
+      '  the note',
+      `  Earlier, last 7 days (${HINT}):`,
+      '  - 2d ago, the post: the post',
+    ]);
+    expect(b!.earlier).toEqual([{ from: 'post', created: now - 2 * DAY, gist: 'the post' }]);
+  });
+
+  it('a newer post leads over the notes, which become earlier lines', () => {
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: now - HOUR }, now, {
+      notes: [note('the note', 2 * HOUR)], getHint: HINT,
+    });
+    expect(b!.lines).toEqual([
+      '→ Handoff from previous session (1h ago):',
+      '  the post',
+      `  Earlier, last 7 days (${HINT}):`,
+      '  - 2h ago by ada-e814: the note',
+    ]);
+    expect(b!.by).toBeUndefined();
+    expect(b!.value).toBe('the post');
+  });
+
+  it('a note wins a tie with the post', () => {
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: now - HOUR }, now, { notes: [note('the note', HOUR)] });
+    expect(b!.value).toBe('the note');
+    expect(b!.earlier.map(e => e.from)).toEqual(['post']);
+  });
+
+  it('a post with no timestamp loses to any note and, having no age, is not listed', () => {
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'hand-edited' }, {}, now, { notes: [note('old note', 5 * DAY)], getHint: HINT });
+    expect(b!.value).toBe('old note');
+    expect(b!.lines).toEqual(['→ Handoff from previous session (5d ago, by ada-e814):', '  old note']);
+  });
+
+  it('only the last 7 days are listed: 6 days yes, 7 no; the post the same', () => {
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'old post' }, { [HANDOFF_KEY]: now - 7 * DAY }, now, {
+      notes: [note('lead', 0), note('six', 6 * DAY + 23 * HOUR, 'bo-0001'), note('seven', 7 * DAY, 'cy-0002')],
+    });
+    expect(b!.earlier.map(e => e.gist)).toEqual(['six']);
+  });
+
+  it('a stale leading note is marked as a stale post is', () => {
+    const b = buildHandoffBanner({}, {}, now, { notes: [note('ancient', 9 * DAY)] });
+    expect(b!.isStale).toBe(true);
+    expect(b!.ageDays).toBe(9);
+    expect(b!.lines[0]).toBe('→ Handoff from previous session (9d ago, by ada-e814) [likely stale — 9d]:');
+  });
+
+  it('a note breaks lines at a carriage return, as a thread does; the post keeps splitting at newlines only', () => {
+    const b = buildHandoffBanner({}, {}, now, { notes: [note('one\r\ntwo\rthree', 0)] });
+    expect(b!.lines.slice(1)).toEqual(['  one', '  two', '  three']);
+    const p = buildHandoffBanner({ [HANDOFF_KEY]: 'one\rtwo' }, { [HANDOFF_KEY]: now }, now);
+    expect(p!.lines.slice(1)).toEqual(['  one\rtwo']);
+  });
+
+  it('an earlier line is the caller\'s gist of the text, with carriage returns made newlines first', () => {
+    const seen: string[] = [];
+    const b = buildHandoffBanner({}, {}, now, {
+      notes: [note('lead', 0), note('first\r\nsecond', HOUR)],
+      gist: t => { seen.push(t); return `<${t.split('\n')[0]}>`; },
+    });
+    expect(seen).toEqual(['first\nsecond']);
+    expect(b!.lines.at(-1)).toBe('  - 1h ago by ada-e814: <first>');
+    // No hint given: the line names the window only.
+    expect(b!.lines.at(-2)).toBe('  Earlier, last 7 days:');
+  });
+
+  it('notes in any order; equal times keep the order given', () => {
+    const t = now - HOUR;
+    const b = buildHandoffBanner({}, {}, now, { notes: [{ text: 'a', created: t, by: 'x-0001' }, { text: 'b', created: t, by: 'y-0002' }] });
+    expect(b!.value).toBe('b');
+  });
+});

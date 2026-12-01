@@ -361,9 +361,11 @@ describe('what opens no thread', () => {
     expect(json(['get', 'gone.k']).error?.code).toBe('NOT_FOUND');
   });
 
-  it('handoff notes with no post: get of the handoff key is still NOT_FOUND (slice 6 reads them)', () => {
+  it('handoff notes with no post: get of the handoff key opens the thread alone (slice 6; handoff-thread.test.ts)', () => {
     ok(['reply', 'context.next_session', 'a note for the next session']);
-    expect(json(['get', 'context.next_session']).error?.code).toBe('NOT_FOUND');
+    const r = json(['get', 'context.next_session']);
+    expect(r.ok).toBe(true);
+    expect(Object.keys(r.result ?? {})).toEqual(['_replies']);
   });
 });
 

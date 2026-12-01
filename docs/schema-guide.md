@@ -183,6 +183,14 @@ Things that would surprise someone new to the project. The stuff that makes you 
 **Good:** `"Alias always wins in resolveKey — no way to bypass and access an entry with the same name as an alias. Known limitation."` (specific, explains the consequence)
 **Bad:** `"Be careful with aliases"` (careful how?)
 
+#### `context.next_session` — the handoff
+
+One key is special: the handoff, where a session leaves "where things stand" for the next one. Write it as a note — `rvr reply context.next_session "<text>"` / `reverie_reply` — not with `set` ([#215](https://github.com/seabearDEV/reverie/issues/215)). Each note is a file of its own under `_replies/`, so two people who hand off on parallel branches never conflict in git, as they did when every session rewrote one entry file. A writer's new note removes their older notes in that store, so each committer keeps one; a writer whose identity is `unknown` keeps every note. The handoff key takes notes with no post.
+
+The bootstrap opens with the handoff banner: the newest of the post and the notes, in full, with its writer, then the other handoffs from the last 7 days as one line each, newest first. A post with no timestamp loses to any note. `--json` carries it as `result.handoff` (`value`, `ageDays`, `stale`, and `by` and `earlier` when there are notes). `rvr get context.next_session` shows the post, if there is one, and every note; with notes and no post it shows the notes alone, and `get -p` stays `NOT_FOUND`.
+
+Notes go to, and the banner reads them from, one store per scope: the store a `set` there writes — the project store in a project, the global one with `-G` (MCP `scope: "global"`). A global handoff post does not draw a project's notes into the global store. `set` on the key still writes the post, and warns. The write-amplification guard never counts the handoff, post or notes.
+
 ### `files.*` — key file paths and their roles
 
 A directory to the most important files in the project, with enough context to know *why* each matters.
@@ -343,11 +351,11 @@ With a shared id (1 or 2), every invocation counts as one session, with state pe
 - **Write-amplification warnings** (#101): the 3rd+ write of the same key within 30 minutes adds a `WRITE_AMP` warning to the envelope's `warnings[]` (with `count`) and to stderr in human mode.
 - **Miss-path tracking**: read misses open exploration windows that close on writeback/hit across invocations, feeding the same `reverie_stats` calibration as MCP sessions.
 
-The warning is advisory and never fails the write. Writes are counted per entry: the same key in another project, or in the global store, has its own count. Only a stored value counts: `rvr set <key> --confirm`, `--no-confirm` or `-a <alias>` without a value updates metadata and is not a write. One key is exempt on both surfaces: the handoff, `context.next_session`, is never counted. It is rewritten as a session progresses by design, so the guard's question — has this entry stabilized? — does not apply to it. The exemption is that exact key, including when it is written through an alias; nothing else under `context.*` is exempt, and there is no setting to add keys.
+The warning is advisory and never fails the write. Writes are counted per entry: the same key in another project, or in the global store, has its own count. Only a stored value counts: `rvr set <key> --confirm`, `--no-confirm` or `-a <alias>` without a value updates metadata and is not a write. One key is exempt on both surfaces: the handoff, `context.next_session`, is never counted, whether its post is set or a note is added. It is rewritten as a session progresses by design, so the guard's question — has this entry stabilized? — does not apply to it. The exemption is that exact key, including when it is written through an alias; nothing else under `context.*` is exempt, and there is no setting to add keys.
 
 ## When a store file cannot be read (merge conflicts)
 
-`.reverie/` is committed, so two people who write the **same** key on parallel branches get a git conflict in that entry's file at the next merge (different keys merge cleanly). The keys every session rewrites — the handoff above all — are where this happens. A file with conflict markers in it is not valid JSON.
+`.reverie/` is committed, so two people who write the **same** key on parallel branches get a git conflict in that entry's file at the next merge (different keys merge cleanly). The keys every session rewrites are where this happens; the handoff no longer is one when it is written as a note (see [the handoff](#contextnext_session--the-handoff)). A file with conflict markers in it is not valid JSON.
 
 Reverie treats a store file that exists but does not parse as an error, never as a missing entry ([#215](https://github.com/seabearDEV/reverie/issues/215)):
 
