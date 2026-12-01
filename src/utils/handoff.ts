@@ -5,6 +5,11 @@
 // module formalizes that convention: when the key is present, reverie_context
 // renders it as a banner above the regular entries list so it cannot be
 // missed, with age labeling to signal whether the handoff is still fresh.
+//
+// Since #215 step 2 (forum slice 6) a handoff is a `note` reply on the key
+// (`rvr reply context.next_session …`): one file per note, so two committers
+// never conflict on it. The banner leads with the newest of the post and the
+// notes; a writer's next note removes their older ones (reply.ts).
 
 export const HANDOFF_KEY = 'context.next_session';
 
@@ -12,6 +17,15 @@ export const HANDOFF_KEY = 'context.next_session';
 // stale relative to current project state — surface that to the reader
 // rather than silently trusting a forgotten note.
 export const HANDOFF_STALE_DAYS = 7;
+
+/**
+ * How many other handoffs the banner lists, one line each, before it counts
+ * the rest (owner decision 2026-12-01). The banner is never dropped and
+ * leads the bootstrap, so it has to stay short enough for a 2 KB preview
+ * (#212): notes by `unknown` are never retired and would otherwise add a
+ * line per handoff for 7 days.
+ */
+export const HANDOFF_EARLIER_MAX = 5;
 
 /** Format an age-in-milliseconds as a short human-readable string. */
 export function formatHandoffAge(ageMs: number): string {
@@ -24,6 +38,27 @@ export function formatHandoffAge(ageMs: number): string {
   return `${days}d ago`;
 }
 
+/**
+ * A handoff note (#215 step 2, O3): a `note` reply on the handoff key, from
+ * the one store a view writes them to (handoffStoreOf in reply.ts).
+ */
+export interface HandoffNote {
+  text: string;
+  created: number;
+  /** The writer's handle. */
+  by: string;
+}
+
+/** A handoff from the last 7 days that does not lead the banner: one line of it. */
+export interface HandoffEarlier {
+  from: 'post' | 'note';
+  created: number;
+  /** A note's writer; a post has none. */
+  by?: string | undefined;
+  /** Its first line, cut (the caller's gist). */
+  gist: string;
+}
+
 export interface HandoffBanner {
   /** Rendered lines ready to emit (no trailing blank line — caller inserts). */
   lines: string[];
@@ -31,16 +66,53 @@ export interface HandoffBanner {
   isStale: boolean;
   /** Age in whole days, or undefined when the entry has no meta timestamp. */
   ageDays: number | undefined;
+  /** The handoff that leads: the post's value, or the newest note's text. */
+  value: string;
+  /** The writer, when a note leads; undefined when the post does. */
+  by: string | undefined;
+  /** The other handoffs from the last 7 days, newest first, at most HANDOFF_EARLIER_MAX. */
+  earlier: HandoffEarlier[];
+  /** How many more of them the banner counts and does not list. */
+  earlierMore: number;
+  /**
+   * Whether the banner shows the post: it leads, or it is one of the earlier
+   * lines. When it does not (it lost to a note and is older than 7 days, or
+   * has no timestamp, or is past the cap), the post stays on the front page
+   * as an ordinary entry line, so nothing in the store is hidden (#188).
+   */
+  showsPost: boolean;
 }
 
+export interface HandoffBannerOptions {
+  /** The handoff notes, in any order. */
+  notes?: readonly HandoffNote[] | undefined;
+  /** One line of a handoff that does not lead. Defaults to its first line. */
+  gist?: ((text: string) => string) | undefined;
+  /** How to open the whole thread, e.g. `rvr get context.next_session`. */
+  getHint?: string | undefined;
+}
+
+interface Candidate {
+  from: 'post' | 'note';
+  text: string;
+  created: number | undefined;
+  by?: string | undefined;
+}
+
+const DAY_MS = 86_400_000;
+
 /**
- * Build banner lines for the handoff key if present in `entries`.
+ * Build banner lines for the handoff: the newest of the post and the notes
+ * leads in full (#215 step 2, O3), and the others from the last 7 days follow
+ * as one line each, newest first: at most HANDOFF_EARLIER_MAX, then a line
+ * counting the rest. A post with no meta timestamp loses to any note and,
+ * having no age, is not listed; a note wins a tie with the post.
  *
- * Returns undefined when `HANDOFF_KEY` is absent so callers can skip the
- * banner block entirely. When the key is present but its meta timestamp is
- * missing (legacy entry, or hand-edited store), age labels as "untracked"
- * and `isStale` stays false — we don't know it's stale, only that we don't
- * know its age.
+ * Returns undefined when there is neither a post nor a note, so callers can
+ * skip the banner block entirely. A post alone renders as it always has.
+ * When the leading post's meta timestamp is missing (legacy entry, or
+ * hand-edited store), age labels as "untracked" and `isStale` stays false —
+ * we don't know it's stale, only that we don't know its age.
  *
  * Note: `entries` should be the full flat map (pre-tier-filter). The banner
  * must render regardless of requested tier since its whole point is to be
@@ -50,26 +122,60 @@ export function buildHandoffBanner(
   entries: Record<string, string>,
   meta: Record<string, number>,
   now: number = Date.now(),
+  opts: HandoffBannerOptions = {},
 ): HandoffBanner | undefined {
-  const value = entries[HANDOFF_KEY];
-  if (value === undefined) return undefined;
+  // Object.hasOwn: the map is a plain object (context.prototypeKeys).
+  const post: Candidate | undefined = Object.hasOwn(entries, HANDOFF_KEY)
+    ? { from: 'post', text: entries[HANDOFF_KEY], created: Object.hasOwn(meta, HANDOFF_KEY) ? meta[HANDOFF_KEY] : undefined }
+    : undefined;
+  // Oldest first (a stable sort keeps the caller's order for equal times), so the newest is last.
+  const notes: Candidate[] = [...(opts.notes ?? [])]
+    .sort((a, b) => a.created - b.created)
+    .map(n => ({ from: 'note', text: n.text, created: n.created, by: n.by }));
+  const newestNote = notes.at(-1);
+  const lead = newestNote === undefined || (post?.created !== undefined && newestNote.created !== undefined && post.created > newestNote.created)
+    ? post
+    : newestNote;
+  if (lead === undefined) return undefined;
 
-  const ts = meta[HANDOFF_KEY];
+  const ts = lead.created;
   const ageMs = ts !== undefined ? now - ts : undefined;
-  const ageDays = ageMs !== undefined ? Math.floor(ageMs / 86_400_000) : undefined;
+  const ageDays = ageMs !== undefined ? Math.floor(ageMs / DAY_MS) : undefined;
   const isStale = ageDays !== undefined && ageDays >= HANDOFF_STALE_DAYS;
 
   const ageTag = ageMs !== undefined ? formatHandoffAge(ageMs) : 'untracked';
   const staleMarker = isStale ? ` [likely stale — ${ageDays}d]` : '';
-  const header = `→ Handoff from previous session (${ageTag})${staleMarker}:`;
+  const by = lead.from === 'note' ? lead.by : undefined;
+  const header = `→ Handoff from previous session (${ageTag}${by !== undefined ? `, by ${by}` : ''})${staleMarker}:`;
 
   // Indent each line of the value so the banner visually groups. Multi-line
-  // handoffs are common — agents write paragraphs, not one-liners.
-  const valueLines = value.split('\n').map(l => `  ${l}`);
+  // handoffs are common — agents write paragraphs, not one-liners. A note's
+  // carriage return breaks a line, as in a thread (threadView.ts): on a
+  // terminal it would put what follows at the start of the line.
+  const valueLines = (lead.from === 'note' ? lead.text.split(/\r\n|\r|\n/) : lead.text.split('\n')).map(l => `  ${l}`);
+
+  const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
+  const others: HandoffEarlier[] = [...(post ? [post] : []), ...notes]
+    .filter((c): c is Candidate & { created: number } => c !== lead && c.created !== undefined
+      && Math.floor((now - c.created) / DAY_MS) < HANDOFF_STALE_DAYS)
+    .sort((a, b) => b.created - a.created)
+    .map(c => ({ from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n')) }));
+  const earlier = others.slice(0, HANDOFF_EARLIER_MAX);
+  const earlierMore = others.length - earlier.length;
+  const earlierLines = earlier.length === 0 ? [] : [
+    `  Earlier, last ${HANDOFF_STALE_DAYS} days${opts.getHint ? ` (${opts.getHint})` : ''}:`,
+    ...earlier.map(e => `  - ${formatHandoffAge(now - e.created)}${e.by !== undefined ? ` by ${e.by}` : ', the post'}: ${e.gist}`),
+    ...(earlierMore > 0 ? [`  … and ${earlierMore} more`] : []),
+  ];
 
   return {
-    lines: [header, ...valueLines],
+    lines: [header, ...valueLines, ...earlierLines],
     isStale,
     ageDays,
+    value: lead.text,
+    by,
+    earlier,
+    earlierMore,
+    showsPost: post !== undefined && (lead === post || earlier.some(e => e.from === 'post')),
   };
 }

@@ -407,7 +407,7 @@ reverie
 // Reply command (#189, forum slice 3)
 reverie
   .command('reply <key> [text...]')
-  .description('Reply to an entry: an append-only note in its thread, never in the bootstrap')
+  .description('Reply to an entry: an append-only note in its thread. Only handoff notes (context.next_session) load at bootstrap')
   .option('--type <type>', 'note, verified, changed or question', 'note')
   .option('--commit <sha>', 'The commit a verified reply checked')
   .option('-G, --global', 'Reply to an entry in the global store')

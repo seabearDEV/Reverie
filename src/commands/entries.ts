@@ -31,7 +31,8 @@ import { writeSourceCommand } from '../utils/sourceOutput';
 import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { repliesPhrase, replyLeftNote, type CascadeOutcome } from '../utils/replies';
 import { threadFor, threadJson, threadLines, threadPointer } from '../utils/threadView';
-import { orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
+import { handoffPostWarning, handoffStoreOf, isHandoffKey, orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
+import { HANDOFF_KEY } from '../utils/handoff';
 
 function toScope(global?: boolean  ): Scope | undefined {
   return global ? 'global' : undefined;
@@ -865,6 +866,12 @@ export async function setEntry(key: string, value: string | undefined, force = f
     }
     console.log(`Entry '${key}' set successfully.`);
     markValueStored();
+    if (isHandoffKey(key)) {
+      // #215 step 2 (O3): the post is written; stderr, as a write's warnings are.
+      const note = handoffPostWarning(`\`${getBinaryName()} reply ${HANDOFF_KEY}${global ? ' -G' : ''} <text>\``);
+      if (isJsonMode()) addWarning(note, 'HANDOFF_POST');
+      else console.error(`warning: ${note}`);
+    }
     if (aliasWritten) console.log(`Alias '${aliasWritten}' added successfully.`);
     if (aliasRefused) {
       // A result: the value was stored, and the caller's checks of a stored
@@ -1028,11 +1035,7 @@ function displaySubtree(key: string, value: Record<string, CodexValue>, aliasMap
  */
 function showThread(key: string, store: EntryStore, mode: 'text' | 'plain' | 'json'): { _replies?: ReturnType<typeof threadJson> } {
   const thread = threadFor(store, key);
-  for (const file of thread.unreadable) {
-    const message = unreadableWarning(file);
-    if (mode === 'json') addWarning(message, 'STORE_UNREADABLE');
-    else console.error(`warning: ${message}`);
-  }
+  warnUnreadableReplies(thread.unreadable, mode);
   if (thread.replies.length === 0) return {};
   if (mode === 'json') return { _replies: threadJson(thread.replies) };
   if (mode === 'plain') {
@@ -1043,6 +1046,50 @@ function showThread(key: string, store: EntryStore, mode: 'text' | 'plain' | 'js
   console.log('');
   for (const line of threadLines(thread.replies)) console.log(line);
   return {};
+}
+
+function warnUnreadableReplies(files: readonly UnreadableFile[], mode: 'text' | 'plain' | 'json'): void {
+  for (const file of files) {
+    const message = unreadableWarning(file);
+    if (mode === 'json') addWarning(message, 'STORE_UNREADABLE');
+    else console.error(`warning: ${message}`);
+  }
+}
+
+/**
+ * The store whose thread a `get` of `key` opens: the store that holds the
+ * entry, as the read found it — but for the handoff key, the one store its
+ * notes are written to in this scope (#215 step 2, handoffStoreOf), which
+ * the banner reads too.
+ */
+function threadStoreOf(key: string, found: EntryStore, scope: Scope | undefined): EntryStore {
+  return isHandoffKey(key) ? handoffStoreOf(scope) : found;
+}
+
+/**
+ * #215 step 2 (owner decision 2026-12-01): handoff notes with no post. Text
+ * prints the thread alone; `--json` gives `_replies` and no value; `-p` and
+ * `--copy`, which want the post's value, stay NOT_FOUND and point at the
+ * notes. Returns whether it answered; false when there are no notes, and the
+ * caller says NOT_FOUND as before.
+ */
+function showPostlessHandoff(scope: Scope | undefined, mode: 'text' | 'plain' | 'copy' | 'json'): boolean {
+  const thread = threadFor(handoffStoreOf(scope), HANDOFF_KEY);
+  warnUnreadableReplies(thread.unreadable, mode === 'json' ? 'json' : 'text');
+  if (thread.replies.length === 0) return false;
+  if (mode === 'json') {
+    setResult({ _replies: threadJson(thread.replies) });
+    return true;
+  }
+  if (mode === 'plain' || mode === 'copy') {
+    printError(`Entry '${HANDOFF_KEY}' not found: the handoff has no post, only notes.`, 'NOT_FOUND');
+    process.exitCode = 1;
+    const pointer = mode === 'plain' ? threadPointer(HANDOFF_KEY, thread.replies) : undefined;
+    if (pointer !== undefined) console.error(pointer);
+    return true;
+  }
+  for (const line of threadLines(thread.replies)) console.log(line);
+  return true;
 }
 
 export async function getEntry(key?: string, options: GetOptions = {}): Promise<void> {
@@ -1087,6 +1134,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       // #305 L13: the name may be an alias in a map that cannot be read.
       const maps = unreadableAliasMapsFor(lookupScope);
       if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
+      if (isHandoffKey(key) && showPostlessHandoff(lookupScope, 'json')) return;
       failJson('NOT_FOUND', `Entry '${key}' not found`);
       return;
     }
@@ -1117,7 +1165,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
           return;
         }
       }
-      setResult({ [key]: displayVal, ...showThread(key, found.store, 'json') });
+      setResult({ [key]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json') });
     }
     return;
   }
@@ -1155,6 +1203,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     // #305 L13, as above.
     const maps = unreadableAliasMapsFor(lookupScope);
     if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
+    if (isHandoffKey(key) && showPostlessHandoff(lookupScope, options.plain ? 'plain' : options.copy ? 'copy' : 'text')) return;
     printError(`Entry '${key}' not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
@@ -1211,7 +1260,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     } else {
       displayEntries({ [key]: decryptedDisplay }, aliasMap);
     }
-    showThread(key, found.store, options.plain ? 'plain' : 'text');
+    showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text');
     return;
   }
 
@@ -1246,7 +1295,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
 
   if (options.plain) {
     console.log(isEncrypted(strValue) ? '[encrypted]' : displayValue);
-    showThread(key, found.store, 'plain');
+    showThread(key, threadStoreOf(key, found.store, lookupScope), 'plain');
     return;
   }
 
@@ -1259,7 +1308,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     printWarning(`Entry not updated recently${staleTag}`);
   }
 
-  showThread(key, found.store, 'text');
+  showThread(key, threadStoreOf(key, found.store, lookupScope), 'text');
 }
 
 export async function editEntry(key: string, options: { decrypt?: boolean, global?: boolean, passwordFile?: string } = {}): Promise<void> {

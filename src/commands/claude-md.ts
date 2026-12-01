@@ -44,7 +44,7 @@ Check the store before globbing/grepping or reading code — \`reverie_get <key>
 
 ## Write back
 
-When you discover something non-obvious (a gotcha, an architectural decision, a pattern), store it — \`reverie_set\` / \`rvr set <key> <value>\` — before the session ends. At session end, consider a \`context.next_session\` handoff note for the next session's bootstrap banner.
+When you discover something non-obvious (a gotcha, an architectural decision, a pattern), store it — \`reverie_set\` / \`rvr set <key> <value>\` — before the session ends. At session end, consider a handoff note for the next session's bootstrap banner — \`reverie_reply\` / \`rvr reply context.next_session <text>\`; it replaces your older one.
 
 ## Do not store
 

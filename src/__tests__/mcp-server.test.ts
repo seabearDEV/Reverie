@@ -1673,7 +1673,10 @@ describe('MCP Server Tools', () => {
         logToolCallMock.mockClear();
         const result = await toolHandlers['reverie_set']({ key: 'context.next_session', value: `note ${i}` });
         expect(result.content[0].text).toContain('Set: context.next_session');
-        expect(result.content[0].text).not.toContain('warning:');
+        // The one warning is the handoff's own (#215 step 2): write a note instead. No write-amp line.
+        const warnings = result.content[0].text.split('\n').filter((l: string) => l.startsWith('warning:'));
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("'context.next_session' takes handoff notes now: reverie_reply on context.next_session adds one");
         const audit = logAuditMock.mock.calls[logAuditMock.mock.calls.length - 1][0] as Record<string, unknown>;
         expect(audit.writeAmpWarning).toBeUndefined();
         expect(audit.writeAmpCount).toBeUndefined();

@@ -11,7 +11,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { type Scope, inspectBothStores, loadEntries, type LockedStore } from './store';
+import { type Scope, hasProjectStore, inspectBothStores, loadEntries, type LockedStore } from './store';
 import { ensureDataDirectoryExists } from './utils/paths';
 import { getValueWithStore } from './storage';
 import { resolveScopeForWrite } from './projectResolution';
@@ -21,11 +21,11 @@ import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { HANDOFF_KEY } from './utils/handoff';
 import { storedKeysOf, storedSpellingOf } from './utils/keyCollision';
-import { StoreUnreadableError, listUnreadableFiles } from './utils/unreadable';
+import { StoreUnreadableError, displayPath, listUnreadableFiles } from './utils/unreadable';
 import { isSystemError, toStoreWriteError } from './utils/storeWriteError';
 import {
-  REPLIES_DIR, REPLY_KEY_MAX_BYTES, REPLY_TYPES, foldReplyKey, isReplyType, keyTakesReplies,
-  removeReplyFiles, repliesGoingWith, writeReply, type CascadeOutcome, type ReplyType,
+  REPLIES_DIR, REPLY_KEY_MAX_BYTES, REPLY_TYPES, cascadeNotRun, foldReplyKey, isReplyType, keyTakesReplies, notesRetiredBy,
+  removeReplyFiles, repliesGoingWith, writeReply, type CascadeOutcome, type Reply, type ReplyType,
 } from './utils/replies';
 import { replyStoreDir } from './utils/replyStoreDirs';
 
@@ -34,6 +34,35 @@ function storeDirOf(id: 'project' | 'global'): string {
   const dir = replyStoreDir(id);
   if (dir === undefined) throw new Error('No store is registered for replies');
   return dir;
+}
+
+/** Whether `key` names the handoff thread (any case or Unicode form). */
+export function isHandoffKey(key: string): boolean {
+  return foldReplyKey(key) === foldReplyKey(HANDOFF_KEY);
+}
+
+/**
+ * The one store whose handoff notes a view in `scope` writes and reads
+ * (#215 step 2, owner decision 2026-12-01): the store a `set` in that scope
+ * writes — the project store in a project, the global one with -G, scope
+ * "global" or outside a project. Never the store a read falls through to: a
+ * global handoff post does not draw a project's notes into the global store,
+ * where a project-scope bootstrap would never show them. Reads ask no
+ * project resolution beyond whether a project store is there.
+ */
+export function handoffStoreOf(scope: Scope | undefined): 'project' | 'global' {
+  if (scope === 'global') return 'global';
+  if (scope === 'project') return 'project';
+  return hasProjectStore() ? 'project' : 'global';
+}
+
+/**
+ * What `set` on the handoff key says once the post is written (#215 step 2,
+ * O3): the write stands, and a handoff note is the way that never conflicts.
+ */
+export function handoffPostWarning(reply: string): string {
+  return `'${HANDOFF_KEY}' takes handoff notes now: ${reply} adds one, a file of its own that never conflicts in git, `
+    + 'and the banner leads with the newest of the post and the notes. The post was written.';
 }
 
 /** A reply that cannot be written as asked. Nothing was written. */
@@ -71,6 +100,10 @@ export interface ReplyOutcome {
   commit?: string;
   /** Set when the writer could not be told: for the caller to show. */
   warning?: string;
+  /** A handoff note: how many of the writer's older notes it removed (O3), when any were there. */
+  retired?: number;
+  /** Older notes it could not remove, each with why: for the caller to show (retiredLeftNote). */
+  retiredLeft?: { path: string; reason: string }[];
 }
 
 /** The keys a store holds, readable or not: an unreadable post still owns its thread. */
@@ -84,7 +117,8 @@ function keysHeld(id: 'project' | 'global'): string[] {
  * a leaf, not a namespace — and the reply lands in the store that holds it:
  * in the default scope that is the project store, or the global one when the
  * entry is only there, as a read finds it. The one exception is the handoff
- * key, which takes a reply with no post (slice 6 builds on it).
+ * key: it takes a reply with no post, its thread is always the write store's
+ * (handoffStoreOf), and a note there retires the writer's older ones.
  */
 export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutcome {
   const type = req.type ?? 'note';
@@ -101,10 +135,13 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
 
   // Refused where `set` refuses: an unresolved or unused project (#99, #305 L48).
   const writeScope = resolveScopeForWrite(scope);
-  const found = getValueWithStore(req.key, scope);
+  // The handoff thread is the write store's, with or without a post there,
+  // and never the store a read falls through to (handoffStoreOf).
+  const handoff = isHandoffKey(req.key);
+  const found = getValueWithStore(req.key, handoff ? writeScope : scope);
   let store: 'project' | 'global';
   if (found === undefined) {
-    if (foldReplyKey(req.key) !== foldReplyKey(HANDOFF_KEY)) {
+    if (!handoff) {
       throw new ReplyRefusal(`Entry '${req.key}' not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
     }
     store = writeScope;
@@ -162,7 +199,7 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   }
   const committer = resolveCommitter({ dir, configured: loadConfig().committer });
   const agent = resolveAgentIdentity().agent;
-  let reply;
+  let reply: Reply;
   try {
     reply = writeReply(dir, { key, type, text: req.text, by: committer.handle, agent, commit: req.commit });
   } catch (err) {
@@ -180,7 +217,43 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   const outcome: ReplyOutcome = { key, type, by: committer.handle, store, file: reply.name };
   if (reply.commit !== undefined) outcome.commit = reply.commit;
   if (committer.warning !== undefined) outcome.warning = committer.warning;
+  if (handoff && type === 'note') retireOlderNotes(dir, reply, outcome);
   return outcome;
+}
+
+/**
+ * O3 (owner-approved 2026-11-27): a writer's new handoff note removes their
+ * older ones in this store, after it is written, so a failure leaves an extra
+ * note and never none. Never for `unknown` (notesRetiredBy). Never fails the
+ * reply: what could not be removed is said, and the banner still leads with
+ * the new note.
+ */
+function retireOlderNotes(dir: string, written: Reply, outcome: ReplyOutcome): void {
+  let names: string[];
+  try {
+    names = notesRetiredBy(dir, written);
+  } catch {
+    return;
+  }
+  if (names.length === 0) return;
+  let removed: CascadeOutcome;
+  try {
+    removed = removeReplyFiles(dir, names);
+  } catch (err) {
+    removed = cascadeNotRun(dir, names, err);
+  }
+  if (removed.done > 0) outcome.retired = removed.done;
+  if (removed.left.length > 0) outcome.retiredLeft = removed.left;
+}
+
+/**
+ * What a reply says about an older handoff note of its writer that it could
+ * not remove. It promises nothing about later notes: a directory named like
+ * a note is never removed, and a refusal from the filesystem may persist.
+ */
+export function retiredLeftNote(left: { path: string; reason: string }): string {
+  return `${displayPath(left.path)} was left: ${left.reason}. It is one of your older handoff notes; `
+    + 'the banner still leads with your newest.';
 }
 
 // ── Orphaned threads ──────────────────────────────────────────────────

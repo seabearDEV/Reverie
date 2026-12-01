@@ -11,7 +11,7 @@ THE LOOP:
 1. Bootstrap: call reverie_context FIRST every session — pinned namespaces in full, a one-line gist per other entry; open any entry with reverie_get. Tiers: "essential" (pinned only), standard (default), "full" (everything). In a GitHub repo, follow with \`gh issue list --state open\`.
 2. Check before exploring: before reading or searching code, try reverie_get / reverie_find — arch.*, conventions.*, commands.*, files.* may already hold the answer.
 3. Write back: store non-obvious discoveries (decisions, gotchas, patterns) with reverie_set before the session ends; update or remove anything outdated. Do NOT store what package.json/README/code already says. Entries are seeds — concise insights, not code.
-4. Hand off: at session end consider setting context.next_session ("where things stand") — the next bootstrap surfaces it as a banner; auto-stale after 7 days.
+4. Hand off: at session end, reverie_reply on context.next_session ("where things stand") — it leads the next banner, replacing your older note; stale after 7d.
 
 NAMESPACES: project.* commands.* arch.* conventions.* context.* (gotchas) files.* deps.*. Schema + tiers: docs/schema-guide.md.
 
@@ -54,7 +54,7 @@ SCHEMA (recommended namespaces):
 - arch.*               — architecture notes, patterns, key decisions
 - conventions.*        — coding patterns, naming rules, style notes
 - context.*            — non-obvious gotchas, edge cases, historical decisions
-- context.next_session — special: short handoff note for the next session's bootstrap. Surfaces in \`rvr context\` as a top banner, auto-labeled "[likely stale]" after 7 days.
+- context.next_session — special: the handoff thread. Each session adds a short note with \`rvr reply\`; \`rvr context\` leads with the newest note (or the post, if newer) as a top banner, auto-labeled "[likely stale]" after 7 days.
 - files.*              — key file paths and their roles
 - deps.*               — notable dependencies and why they are used
 
@@ -82,7 +82,7 @@ EFFECTIVE USAGE:
 - If the project is a GitHub repo, run \`gh issue list --state open\` after \`rvr context\` to see in-flight work. If the user's request relates to an open issue, read its body before coding.
 - Pick the right tier: \`rvr context --tier essential\` (pinned namespaces only), \`rvr context\` (standard — pinned in full + index of the rest), \`rvr context --tier full\` (everything — refactors, onboarding). Pin different namespaces per store with \`rvr set system.bootstrap.pinned "conventions,commands"\`.
 - Write back: when you learn something non-obvious, store it before the session ends.
-- Hand off: at session end, consider \`rvr set context.next_session "<where things stand>"\` — the next session's \`rvr context\` surfaces it as a banner. Ephemeral; treated as stale after 7 days.
+- Hand off: at session end, consider \`rvr reply context.next_session "<where things stand>"\` — the next session's \`rvr context\` leads with it as a banner, and it replaces your older note. Each note is a file of its own, so two committers never conflict on it (\`rvr set\` on the key still writes the post, and warns). Ephemeral; treated as stale after 7 days.
 - Audit freshness with \`rvr stale\` after \`rvr context\` when starting a new task. Entries tagged [untracked] or [Nd] are the most suspect — verify versions, URLs, and commands before trusting them.
 
 FIRST SESSION (fresh project):

@@ -49,7 +49,8 @@ import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, ge
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome } from "./utils/replies";
 import { threadFor, threadLines } from "./utils/threadView";
-import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads } from "./reply";
+import { HANDOFF_KEY } from "./utils/handoff";
+import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
@@ -634,6 +635,8 @@ server.tool(
         `Set: ${resolved} (${byteCount}B${encrypt ? ', encrypted' : ''}) → ${wroteTo}${wroteTo === 'project' && projectFile ? ` (${projectFile})` : ''}`,
       ];
       if (alias) lines.push(`Alias set: ${alias} -> ${resolved}`);
+      // #215 step 2 (O3): the post is written; a handoff note is the way that never conflicts.
+      if (isHandoffKey(resolved)) lines.push(`warning: ${handoffPostWarning(`reverie_reply on ${HANDOFF_KEY}`)}`);
       // #202: the write stands; say what a reader will get. Safe pass, never
       // executes; an encrypted value is not inspected.
       if (!encrypt) {
@@ -670,7 +673,7 @@ server.tool(
 // --- reverie_get ---
 server.tool(
   "reverie_get",
-  "Retrieve a stored entry by dot-notation key (e.g. arch.api). For browsing everything, use reverie_context; for keyword search, use reverie_find.",
+  "Retrieve an entry and its replies by dot-notation key (e.g. arch.api). Browse with reverie_context; search with reverie_find.",
   {
     key: z.string().optional().describe("Dot-notation key to retrieve (omit for all entries)"),
     format: z.enum(["flat", "tree"]).optional().describe("Output format: flat (default) or tree"),
@@ -768,6 +771,17 @@ server.tool(
         // #305 L13: the name may be an alias in a map that cannot be read.
         const maps = unreadableAliasMapsFor(lookupScope);
         if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
+        // #215 step 2 (owner decision 2026-12-01): handoff notes with no post
+        // open their thread alone, from the store they are written to.
+        if (isHandoffKey(resolvedKey)) {
+          const thread = threadFor(handoffStoreOf(lookupScope), HANDOFF_KEY);
+          const response = thread.replies.length > 0
+            ? textResponse(`${threadLines(thread.replies).join('\n')}${overNote}`)
+            : errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+          // Notes that cannot be read are said with or without a readable one, as the CLI does.
+          for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
+          return response;
+        }
         return errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
       }
 
@@ -804,11 +818,12 @@ server.tool(
         const getMeta = lookupScope === 'auto' ? loadMetaMerged() : loadMeta(lookupScope);
         const staleTag = getStalenessTag(resolvedKey, getMeta);
         // #189 slice 4: the post, then its replies — those of the store that
-        // holds the entry (threadView.ts). After the post's own notes, so
-        // nothing a reply says sits between the value and a warning about
-        // it. A reply file that cannot be read gets a block of its own, as
-        // an unreadable store file does, and never fails the read.
-        const thread = threadFor(found.store, resolvedKey);
+        // holds the entry (threadView.ts), or for the handoff key those of
+        // the store its notes are written to (#215 step 2). After the post's
+        // own notes, so nothing a reply says sits between the value and a
+        // warning about it. A reply file that cannot be read gets a block of
+        // its own, as an unreadable store file does, and never fails the read.
+        const thread = threadFor(isHandoffKey(resolvedKey) ? handoffStoreOf(lookupScope) : found.store, resolvedKey);
         const replyLines = threadLines(thread.replies);
         const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
@@ -933,7 +948,7 @@ server.tool(
 // #189 (forum slice 3): one reply to an entry's thread, shared with `rvr reply` (reply.ts).
 server.tool(
   "reverie_reply",
-  "Add an append-only reply to an entry's thread; replies never load at bootstrap. Types: note, verified (names a commit), changed, question.",
+  "Add an append-only reply to an entry's thread; only handoff notes (context.next_session) load at bootstrap. Types: note, verified (names a commit), changed, question.",
   {
     key: z.string().describe("Entry key"),
     text: z.string().describe("The reply"),
@@ -952,7 +967,9 @@ server.tool(
       const lines = [
         `Replied: ${outcome.key} (${outcome.type}, ${byteCount}B, by ${outcome.by}) → ${outcome.store}${outcome.store === 'project' && projectFile ? ` (${projectFile})` : ''}`,
       ];
+      if (outcome.retired) lines.push(`Removed ${outcome.retired} older handoff note${outcome.retired === 1 ? '' : 's'} by ${outcome.by}.`);
       if (outcome.warning !== undefined) lines.push(`warning: ${outcome.warning}`);
+      for (const left of outcome.retiredLeft ?? []) lines.push(`warning: ${retiredLeftNote(left)}`);
       // #189: a reply counts as a write to its entry for the write-amp guard (#101).
       const ampResult = recordWrite(getSessionId(), outcome.key, Date.now(), writeAmpStore(outcome.store, projectFile));
       if (ampResult) {
@@ -1888,6 +1905,8 @@ import {
   resolveBootstrapBudget,
   resolveGistChars,
   threadLookup,
+  handoffNotes,
+  handoffGetHint,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -1948,6 +1967,8 @@ server.tool(
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
         threads: threadLookup(effectiveScope),
+        handoffNotes: handoffNotes(effectiveScope),
+        handoffGetHint: handoffGetHint(MCP_HINTS, effectiveScope),
       });
 
       if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {

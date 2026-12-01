@@ -13,6 +13,7 @@ import {
   REPLY_KEY_MAX_BYTES,
   foldReplyKey,
   keyTakesReplies,
+  notesRetiredBy,
   parseReplyFile,
   parseReplyFilename,
   readThread,
@@ -427,5 +428,58 @@ describe('the store around _replies (what slices 3–5 assume)', () => {
     const before = fs.statSync(store).mtimeMs;
     writeReply(store, { key: 'k', type: 'note', text: 'second', by: WHO, now: T0 + 1 });
     expect(fs.statSync(store).mtimeMs).toBe(before);
+  });
+});
+
+// #215 step 2 (forum slice 6, O3): a writer's new handoff note retires their
+// older ones. Decided from filenames alone; the caller removes them.
+describe('notesRetiredBy', () => {
+  const H = 'context.next_session';
+  const at = (created: number, over: Partial<ReplyName> = {}): string => {
+    const n = replyFilename({ key: H, created, type: 'note', by: WHO, id: 'a1b2c3', ...over });
+    plant(n, '{}');   // only the name is read
+    return n;
+  };
+  const written = (created: number, over: Partial<ReplyName> = {}) => {
+    const n = at(created, over);
+    return { key: over.key ?? H, name: n, created, by: over.by ?? WHO };
+  };
+
+  it("the writer's older notes on the thread, and nothing else", () => {
+    const older = [at(T0 - 2000, { id: '000001' }), at(T0 - 1000, { id: '000002' })];
+    at(T0 - 1500, { by: 'kory-3fa2' });                        // another writer
+    at(T0 - 1200, { type: 'question', id: '000003' });          // another type
+    at(T0 - 1100, { key: 'arch.store' });                      // another thread
+    at(T0 + 1000, { id: '000004' });                           // newer than the new one
+    const w = written(T0);
+    expect(notesRetiredBy(store, w)).toEqual([...older].sort());
+  });
+
+  it('strictly older: at the same millisecond the name decides, so one of two notes written at once stays', () => {
+    const a = written(T0, { id: '00000a' });
+    const b = written(T0, { id: '00000b' });
+    expect(notesRetiredBy(store, b)).toEqual([a.name]);
+    expect(notesRetiredBy(store, a)).toEqual([]);
+  });
+
+  it('the thread as replies compare keys: any case, either Unicode form', () => {
+    const upper = at(T0 - 1000, { key: 'Context.Next_Session', id: '000001' });
+    expect(notesRetiredBy(store, written(T0))).toEqual([upper]);
+    // Built from code points, so the two spellings stay distinct in the source.
+    const nfc = `notes.caf${String.fromCodePoint(0xe9)}`;
+    const nfd = `notes.cafe${String.fromCodePoint(0x301)}`;
+    const old = at(T0 - 1000, { key: nfd, id: '000005' });
+    expect(notesRetiredBy(store, written(T0, { key: nfc, id: '000006' }))).toEqual([old]);
+  });
+
+  it('never for unknown, which is no one in particular', () => {
+    at(T0 - 1000, { by: 'unknown' });
+    expect(notesRetiredBy(store, written(T0, { by: 'unknown' }))).toEqual([]);
+  });
+
+  it('none when _replies/ is missing or cannot be listed', () => {
+    expect(notesRetiredBy(store, { key: H, name: 'x', created: T0, by: WHO })).toEqual([]);
+    fs.writeFileSync(path.join(store, REPLIES_DIR), 'not a directory');
+    expect(notesRetiredBy(store, { key: H, name: 'x', created: T0, by: WHO })).toEqual([]);
   });
 });
