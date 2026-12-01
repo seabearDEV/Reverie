@@ -332,6 +332,9 @@ describe('the banner leads with the newest of the post and the notes', () => {
     expect(line).toMatch(new RegExp(`^context\\.next_session: ten-day-old global post.* \\(1 reply, last \\S+ by ${WHO}\\)$`));
     expect((json(['context']).result?.replies as Record<string, { count: number; by: string }>)[HK]).toMatchObject({ count: 1, by: WHO });
     expect(rvr(['get', HK]).stdout).toContain(`${WHO} (note): a fresh project note`);
+    // The global front page counts the global thread, as `get -G` opens it.
+    const g = rvr(['context', '--plain', '-G']).stdout.split('\n').find(l => l.startsWith(`${HK}:`));
+    expect(g).toMatch(new RegExp(`^context\\.next_session: ten-day-old global post.* \\(1 reply, last \\S+ by ${KORY}\\)$`));
   });
 
   it('the earlier list stops at 5 and counts the rest, in text and JSON (owner decision 2026-12-01)', () => {
