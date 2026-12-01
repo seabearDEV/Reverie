@@ -155,6 +155,8 @@ describe('a handoff note retires the writer\'s older ones (O3)', () => {
     put(projectReplies(), HK, 'ada, earlier', Date.now() - HOUR);
     ok(['reply', HK, 'a question?', '--type', 'question']);
     expect(thread(projectReplies())).toEqual([`${WHO}:note:ada, earlier`, `${WHO}:question:a question?`]);
+    // Nor does a newer question lead the banner: only notes are handoffs.
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 2)).toEqual([`→ Handoff from previous session (1h ago, by ${WHO}):`, '  ada, earlier']);
 
     put(projectReplies(), 'arch.api', 'old reply', Date.now() - HOUR);
     const r = json(['reply', 'arch.api', 'new reply']);
