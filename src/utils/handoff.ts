@@ -18,6 +18,15 @@ export const HANDOFF_KEY = 'context.next_session';
 // rather than silently trusting a forgotten note.
 export const HANDOFF_STALE_DAYS = 7;
 
+/**
+ * How many other handoffs the banner lists, one line each, before it counts
+ * the rest (owner decision 2026-12-01). The banner is never dropped and
+ * leads the bootstrap, so it has to stay short enough for a 2 KB preview
+ * (#212): notes by `unknown` are never retired and would otherwise add a
+ * line per handoff for 7 days.
+ */
+export const HANDOFF_EARLIER_MAX = 5;
+
 /** Format an age-in-milliseconds as a short human-readable string. */
 export function formatHandoffAge(ageMs: number): string {
   if (ageMs < 60_000) return 'just now';
@@ -61,8 +70,17 @@ export interface HandoffBanner {
   value: string;
   /** The writer, when a note leads; undefined when the post does. */
   by: string | undefined;
-  /** The other handoffs from the last 7 days, newest first. */
+  /** The other handoffs from the last 7 days, newest first, at most HANDOFF_EARLIER_MAX. */
   earlier: HandoffEarlier[];
+  /** How many more of them the banner counts and does not list. */
+  earlierMore: number;
+  /**
+   * Whether the banner shows the post: it leads, or it is one of the earlier
+   * lines. When it does not (it lost to a note and is older than 7 days, or
+   * has no timestamp, or is past the cap), the post stays on the front page
+   * as an ordinary entry line, so nothing in the store is hidden (#188).
+   */
+  showsPost: boolean;
 }
 
 export interface HandoffBannerOptions {
@@ -86,8 +104,9 @@ const DAY_MS = 86_400_000;
 /**
  * Build banner lines for the handoff: the newest of the post and the notes
  * leads in full (#215 step 2, O3), and the others from the last 7 days follow
- * as one line each, newest first. A post with no meta timestamp loses to any
- * note and, having no age, is not listed; a note wins a tie with the post.
+ * as one line each, newest first: at most HANDOFF_EARLIER_MAX, then a line
+ * counting the rest. A post with no meta timestamp loses to any note and,
+ * having no age, is not listed; a note wins a tie with the post.
  *
  * Returns undefined when there is neither a post nor a note, so callers can
  * skip the banner block entirely. A post alone renders as it always has.
@@ -136,14 +155,17 @@ export function buildHandoffBanner(
   const valueLines = (lead.from === 'note' ? lead.text.split(/\r\n|\r|\n/) : lead.text.split('\n')).map(l => `  ${l}`);
 
   const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
-  const earlier: HandoffEarlier[] = [...(post ? [post] : []), ...notes]
+  const others: HandoffEarlier[] = [...(post ? [post] : []), ...notes]
     .filter((c): c is Candidate & { created: number } => c !== lead && c.created !== undefined
       && Math.floor((now - c.created) / DAY_MS) < HANDOFF_STALE_DAYS)
     .sort((a, b) => b.created - a.created)
     .map(c => ({ from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n')) }));
+  const earlier = others.slice(0, HANDOFF_EARLIER_MAX);
+  const earlierMore = others.length - earlier.length;
   const earlierLines = earlier.length === 0 ? [] : [
     `  Earlier, last ${HANDOFF_STALE_DAYS} days${opts.getHint ? ` (${opts.getHint})` : ''}:`,
     ...earlier.map(e => `  - ${formatHandoffAge(now - e.created)}${e.by !== undefined ? ` by ${e.by}` : ', the post'}: ${e.gist}`),
+    ...(earlierMore > 0 ? [`  … and ${earlierMore} more`] : []),
   ];
 
   return {
@@ -153,5 +175,7 @@ export function buildHandoffBanner(
     value: lead.text,
     by,
     earlier,
+    earlierMore,
+    showsPost: post !== undefined && (lead === post || earlier.some(e => e.from === 'post')),
   };
 }

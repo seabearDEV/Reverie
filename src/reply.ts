@@ -242,14 +242,18 @@ function retireOlderNotes(dir: string, written: Reply, outcome: ReplyOutcome): v
   } catch (err) {
     removed = cascadeNotRun(dir, names, err);
   }
-  outcome.retired = removed.done;
+  if (removed.done > 0) outcome.retired = removed.done;
   if (removed.left.length > 0) outcome.retiredLeft = removed.left;
 }
 
-/** What a reply says about an older handoff note of its writer that it could not remove. */
+/**
+ * What a reply says about an older handoff note of its writer that it could
+ * not remove. It promises nothing about later notes: a directory named like
+ * a note is never removed, and a refusal from the filesystem may persist.
+ */
 export function retiredLeftNote(left: { path: string; reason: string }): string {
   return `${displayPath(left.path)} was left: ${left.reason}. It is one of your older handoff notes; `
-    + 'the banner leads with the newest, and your next note removes it.';
+    + 'the banner still leads with your newest.';
 }
 
 // ── Orphaned threads ──────────────────────────────────────────────────

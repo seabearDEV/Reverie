@@ -775,11 +775,12 @@ server.tool(
         // open their thread alone, from the store they are written to.
         if (isHandoffKey(resolvedKey)) {
           const thread = threadFor(handoffStoreOf(lookupScope), HANDOFF_KEY);
-          if (thread.replies.length > 0) {
-            const response = textResponse(`${threadLines(thread.replies).join('\n')}${overNote}`);
-            for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
-            return response;
-          }
+          const response = thread.replies.length > 0
+            ? textResponse(`${threadLines(thread.replies).join('\n')}${overNote}`)
+            : errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+          // Notes that cannot be read are said with or without a readable one, as the CLI does.
+          for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
+          return response;
         }
         return errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
       }
@@ -1905,6 +1906,7 @@ import {
   resolveGistChars,
   threadLookup,
   handoffNotes,
+  handoffGetHint,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -1966,6 +1968,7 @@ server.tool(
         unreadable: listUnreadableFiles(),
         threads: threadLookup(effectiveScope),
         handoffNotes: handoffNotes(effectiveScope),
+        handoffGetHint: handoffGetHint(MCP_HINTS, effectiveScope),
       });
 
       if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {

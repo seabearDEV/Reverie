@@ -132,13 +132,15 @@ export interface SurfaceHints {
   get: string;
   /** e.g. `use --tier full` / `pass tier:"full"` */
   full: string;
+  /** What a `get` adds to read the global store: `-G` / `scope:"global"`. */
+  global: string;
 }
 
 export function cliHints(): SurfaceHints {
-  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full' };
+  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full', global: '-G' };
 }
 
-export const MCP_HINTS: SurfaceHints = { get: 'reverie_get <key>', full: 'pass tier:"full"' };
+export const MCP_HINTS: SurfaceHints = { get: 'reverie_get <key>', full: 'pass tier:"full"', global: 'scope:"global"' };
 
 /** Footer note naming the gist width when the budget narrowed it (#211). */
 function gistNote(gistChars: number): string {
@@ -199,6 +201,8 @@ export interface ComposeOptions {
   threads?: ((key: string) => ThreadSummary | undefined) | undefined;
   /** The handoff notes of the view's handoff store (handoffNotes). The banner leads with the newest of them and the post. */
   handoffNotes?: readonly HandoffNote[] | undefined;
+  /** How the banner says to open the handoff thread (handoffGetHint). Defaults to the surface's plain `get`. */
+  handoffGetHint?: string | undefined;
 }
 
 export interface ContextPayload {
@@ -287,26 +291,43 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
   }
 }
 
+/**
+ * The `get` that opens the handoff thread a front page in `scope` shows. A
+ * plain `get` of the handoff key reads the store a default-scope note goes
+ * to (handoffStoreOf), so a front page of another store names its scope: in
+ * a project, `-G` / `scope:"global"`.
+ */
+export function handoffGetHint(hints: SurfaceHints, scope: Scope | undefined): string {
+  const get = hints.get.replace('<key>', HANDOFF_KEY);
+  try {
+    return handoffStoreOf(scope) !== handoffStoreOf(undefined) ? `${get} ${hints.global}` : get;
+  } catch {
+    return get;
+  }
+}
+
 /** The handoff banner of a front page: the post and the notes, the others gisted as index lines are. */
 function handoffBannerOf(flat: Record<string, string>, meta: Record<string, number>, notes: readonly HandoffNote[] | undefined,
-  gistChars: number, hints: SurfaceHints): HandoffBanner | undefined {
+  gistChars: number, getHint: string): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
     gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
-    getHint: hints.get.replace('<key>', HANDOFF_KEY),
+    getHint,
   });
 }
 
 export function composeContext(flat: Record<string, string>, opts: ComposeOptions): ContextPayload {
   // Handoff banner runs against the unfiltered map — it must render
   // regardless of tier since its whole point is to be impossible to miss
-  // on session bootstrap (#91). The key is dropped from the entry list so
-  // the content isn't duplicated: the post leads the banner, or a newer
-  // note does and the post is one of its earlier lines, or neither.
-  const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars, opts.hints);
+  // on session bootstrap (#91). The post is dropped from the entry list
+  // when the banner shows it, so the content isn't duplicated: it leads, or
+  // a newer note does and the post is one of the earlier lines. A post the
+  // banner does not show stays an ordinary entry line, so nothing is hidden.
+  const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars,
+    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY));
   const entries: Record<string, string> = { ...flat };
   const handoffValue = handoff?.value;
-  if (handoff) delete entries[HANDOFF_KEY];
+  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
 
   const unreadable = opts.unreadable ?? [];
   const unreadableLines = bootstrapUnreadableLines(unreadable);
@@ -502,6 +523,7 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
           gist: e.gist,
         })),
       }),
+      ...(payload.handoff.earlierMore > 0 && { earlierMore: payload.handoff.earlierMore }),
     };
   }
   if (Object.keys(payload.full).length > 0) result.entries = payload.full;
@@ -608,10 +630,10 @@ export function computeContextSizeReport(
 ): ContextSizeReport {
   if (tier === 'full') return computeContextSizes(flat, tier);
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
-  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), hints);
+  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope));
   const aliases = loadAliases(scope);
-  const entries = handoff ? { ...flat } : flat;
-  if (handoff) delete entries[HANDOFF_KEY];
+  const entries = handoff?.showsPost ? { ...flat } : flat;
+  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
   const pinned = resolvePinnedNamespaces(entries);
   const { full, rest } = partitionByTier(entries, tier, pinned.prefixes);
   const entryCount = Object.keys(full).length + Object.keys(rest).length;
@@ -721,6 +743,7 @@ export function showContext(options: ContextOptions = {}): void {
     unreadable: listUnreadableFiles(),
     threads: threadLookup(scope),
     handoffNotes: handoffNotes(scope),
+    handoffGetHint: handoffGetHint(hints, scope),
   });
 
   if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {

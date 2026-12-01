@@ -448,7 +448,6 @@ export function repliesGoingWith(dir: string, removed: readonly string[], remain
     .sort();
 }
 
-/** One reply file a rename moves: its name now, and its name in the new thread. */
 /**
  * The handoff notes a new one retires (#215 step 2, O3): the `note` replies
  * to the same thread (folded key) by the same writer that are strictly older
@@ -467,6 +466,7 @@ export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' 
     .sort();
 }
 
+/** One reply file a rename moves: its name now, and its name in the new thread. */
 export interface ReplyMove {
   name: string;
   to: string;

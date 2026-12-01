@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  HANDOFF_EARLIER_MAX,
   HANDOFF_KEY,
   HANDOFF_STALE_DAYS,
   buildHandoffBanner,
@@ -221,6 +222,31 @@ describe('buildHandoffBanner with handoff notes', () => {
     expect(b!.lines.at(-1)).toBe('  - 1h ago by ada-e814: <first>');
     // No hint given: the line names the window only.
     expect(b!.lines.at(-2)).toBe('  Earlier, last 7 days:');
+  });
+
+  it(`lists at most ${HANDOFF_EARLIER_MAX} earlier handoffs, then counts the rest (owner decision 2026-12-01)`, () => {
+    const others = Array.from({ length: HANDOFF_EARLIER_MAX + 2 }, (_, i) => note(`other ${i + 1}`, (i + 1) * HOUR, `w${i + 1}-0000`));
+    const b = buildHandoffBanner({}, {}, now, { notes: [note('lead', 0), ...others], getHint: HINT });
+    expect(b!.earlier.map(e => e.gist)).toEqual(['other 1', 'other 2', 'other 3', 'other 4', 'other 5']);
+    expect(b!.earlierMore).toBe(2);
+    expect(b!.lines.slice(-2)).toEqual(['  - 5h ago by w5-0000: other 5', '  … and 2 more']);
+    const exact = buildHandoffBanner({}, {}, now, { notes: [note('lead', 0), ...others.slice(0, HANDOFF_EARLIER_MAX)] });
+    expect(exact!.earlierMore).toBe(0);
+    expect(exact!.lines.at(-1)).toBe('  - 5h ago by w5-0000: other 5');
+  });
+
+  it('showsPost: the post leads or is an earlier line; otherwise it stays an entry line (#188: nothing hidden)', () => {
+    const at = (postAgo: number | undefined, notes: ReturnType<typeof note>[]) => buildHandoffBanner(
+      { [HANDOFF_KEY]: 'the post' }, postAgo === undefined ? {} : { [HANDOFF_KEY]: now - postAgo }, now, { notes })!.showsPost;
+    expect(at(HOUR, [])).toBe(true);                                  // the post alone
+    expect(at(undefined, [])).toBe(true);                             // untracked, alone: it leads
+    expect(at(HOUR, [note('older', 2 * HOUR)])).toBe(true);           // the post leads
+    expect(at(2 * DAY, [note('newer', 0)])).toBe(true);               // an earlier line
+    expect(at(8 * DAY, [note('newer', 0)])).toBe(false);              // lost, and older than 7 days
+    expect(at(undefined, [note('newer', 3 * DAY)])).toBe(false);      // lost, with no timestamp
+    const crowd = Array.from({ length: HANDOFF_EARLIER_MAX }, (_, i) => note(`n${i}`, (i + 1) * HOUR, `w${i}-0000`));
+    expect(at(DAY, [note('lead', 0), ...crowd])).toBe(false);         // past the cap
+    expect(buildHandoffBanner({}, {}, now, { notes: [note('n', 0)] })!.showsPost).toBe(false);
   });
 
   it('notes in any order; equal times keep the order given', () => {
