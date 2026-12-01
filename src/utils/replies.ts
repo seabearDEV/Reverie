@@ -207,7 +207,7 @@ export interface Reply {
 /**
  * A reply file that exists but cannot be used, or `_replies/` itself when it
  * is not a directory the store can read. Becomes a kind of UnreadableFile
- * when `get` and `lint` report it (slices 3–4).
+ * when `lint` (commands/lint.ts) and `get` (threadView.ts) report it.
  */
 export interface UnreadableReply {
   path: string;

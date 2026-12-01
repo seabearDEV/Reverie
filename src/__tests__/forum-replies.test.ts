@@ -474,7 +474,7 @@ describe('handoff notes with no post', () => {
 });
 
 describe('an unreadable reply file', () => {
-  it('fails lint as a reply, and no other command warns about it', () => {
+  it('fails lint as a reply; a get of its entry warns (slice 4) and no other command does', () => {
     ok(['reply', 'arch.api', 'fine']);
     const [good] = listed(projectReplies());
     const bad = good.replace(/-[0-9a-f]{6}\.json$/, '-ffffff.json');
@@ -485,8 +485,9 @@ describe('an unreadable reply file', () => {
     // It never blocks the post.
     const get = json(['get', 'arch.api']);
     expect(get.status).toBe(0);
-    expect(get.warnings ?? []).toEqual([]);
-    expect(json(['context']).warnings ?? []).toEqual([]);
+    expect(get.result?.['arch.api']).toBe('the api');
+    expect(get.warnings?.map(w => w.code)).toEqual(['STORE_UNREADABLE']);
+    for (const args of [['context'], ['find', 'api'], ['get'], ['stale']]) expect(json(args).warnings ?? [], args.join(' ')).toEqual([]);
   });
 });
 

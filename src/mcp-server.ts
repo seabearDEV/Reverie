@@ -48,6 +48,7 @@ import { fileURLToPath } from "url";
 import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome } from "./utils/replies";
+import { threadFor, threadLines } from "./utils/threadView";
 import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads } from "./reply";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
@@ -802,7 +803,16 @@ server.tool(
         }
         const getMeta = lookupScope === 'auto' ? loadMetaMerged() : loadMeta(lookupScope);
         const staleTag = getStalenessTag(resolvedKey, getMeta);
-        return textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}`);
+        // #189 slice 4: the post, then its replies — those of the store that
+        // holds the entry (threadView.ts). After the post's own notes, so
+        // nothing a reply says sits between the value and a warning about
+        // it. A reply file that cannot be read gets a block of its own, as
+        // an unreadable store file does, and never fails the read.
+        const thread = threadFor(found.store, resolvedKey);
+        const replyLines = threadLines(thread.replies);
+        const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
+        for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
+        return response;
       }
 
       // Object subtree

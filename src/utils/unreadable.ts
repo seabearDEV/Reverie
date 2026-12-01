@@ -17,8 +17,9 @@ import { getBinaryName } from './binaryName';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
- * scans never list one — only `lint` and the reply commands read them — so
- * no other command warns about a broken reply, and none blocks its post.
+ * scans never list one — only `lint`, a `get` of the reply's entry
+ * (threadView.ts) and the reply commands read them — so no other command
+ * warns about a broken reply, and none blocks its post.
  */
 export type UnreadableKind = 'entry' | 'aliases' | 'confirm' | 'reply';
 
