@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-01 — #327 merged (8428e0e): Forum slice 4 done (`get` opens the thread); #189 closed. F21 to F24 added to #305. Open for the owner: F22's class (rule 5), #327's S4. PICK UP: slice 6 (the handoff thread) per docs/design-189-forum-threads.md; read \"Left for later\" in #327 and #320. One PR per session. Order: project.inFlight.",
+  "value": "2026-12-01 — #328 merged (f6a3053): Forum slice 6, the handoff thread (#215 step 2; O4 moved to slice 9, owner). Decisions and known limits in #328's body; F24 extended on #305. PICK UP: slice 7 (`rvr resolve`, #215 step 3) per docs/design-189-forum-threads.md; it closes #215. One PR per session. Order: project.inFlight. Until 1.4.0 is installed, hand off with `rvr set` (1.3.0 has no reply).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796156554722
+    "updated": 1796167114604
   }
 }
