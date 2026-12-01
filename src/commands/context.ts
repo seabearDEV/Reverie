@@ -1,4 +1,4 @@
-import { getEntriesFlat, Scope } from '../storage';
+import { getEntriesFlat, entryStoreOf, Scope } from '../storage';
 import { loadAliases, aliasesOverEntriesIn } from '../alias';
 import { loadMeta, loadMetaMerged, getStalenessTag, hasProjectStore } from '../store';
 import { ALIAS_OVER_ENTRY, aliasOverEntryMessage } from '../utils/aliasNames';
@@ -8,6 +8,9 @@ import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner } from '../utils/handoff';
+import { foldReplyKey, formatReplyTag, type ThreadSummary } from '../utils/replies';
+import { threadSummariesOf } from '../utils/replyIndexes';
+import { debug } from '../utils/debug';
 import {
   shedToFitBudget,
   formatShedNotice,
@@ -190,6 +193,8 @@ export interface ComposeOptions {
   extraOverheadBytes?: number | undefined;
   /** Store files that exist but do not parse (#215). Rendered first, counted against the budget. */
   unreadable?: UnreadableFile[] | undefined;
+  /** A key's reply thread, from the store that holds its entry (threadLookup). Tagged on the key's line and sized with it. */
+  threads?: ((key: string) => ThreadSummary | undefined) | undefined;
 }
 
 export interface ContextPayload {
@@ -220,9 +225,41 @@ export interface ContextPayload {
    *  announce them at the top of the bootstrap. Both empty when none. */
   unreadable: UnreadableFile[];
   unreadableLines: string[];
+  /** Reply threads of the rendered entries, by key (#189 slice 5). Empty when none. */
+  replies: Record<string, ThreadSummary>;
 }
 
 const ENCRYPTED_DISPLAY = '[encrypted]';
+
+/**
+ * Each key's reply thread for a front page of `scope` (#189 slice 5), from
+ * the store that holds the key's entry as a read finds it (entryStoreOf) and
+ * never from the other one: a project entry laid over a global one does not
+ * take the global post's thread. Undefined when no store in view has a
+ * thread, so a store without `_replies/` costs a stat or two. Never fails the
+ * bootstrap: a lookup that cannot run tags nothing.
+ */
+export function threadLookup(scope: Scope | undefined): ((key: string) => ThreadSummary | undefined) | undefined {
+  try {
+    const ids: ('project' | 'global')[] = scope === 'global' ? ['global']
+      : scope === 'project' ? ['project']
+        : hasProjectStore() ? ['project', 'global'] : ['global'];
+    const byStore = new Map(ids.map(id => [id, threadSummariesOf(id)] as const));
+    if ([...byStore.values()].every(m => m.size === 0)) return undefined;
+    const storeOf = entryStoreOf(scope);
+    return key => {
+      try {
+        return byStore.get(storeOf(key))?.get(foldReplyKey(key));
+      } catch (err) {
+        debug(`no reply thread for ${key}: ${String(err)}`);
+        return undefined;
+      }
+    };
+  } catch (err) {
+    debug(`no reply threads: ${String(err)}`);
+    return undefined;
+  }
+}
 
 export function composeContext(flat: Record<string, string>, opts: ComposeOptions): ContextPayload {
   // Handoff banner runs against the unfiltered map — it must render
@@ -254,6 +291,17 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   const index: Record<string, IndexEntry> = {};
   for (const [k, v] of Object.entries(rest)) index[k] = indexOf(v);
 
+  // Reply counts (#189 slice 5) go on every line, pinned or indexed (owner
+  // decision 2026-12-01), after the age tag, and the budget sizes each line
+  // with both. Looked up with Object.hasOwn: a key may be named `toString`.
+  const threads: Record<string, ThreadSummary> = {};
+  if (opts.threads) {
+    for (const k of Object.keys(entries)) {
+      const t = opts.threads(k);
+      if (t) threads[k] = t;
+    }
+  }
+
   let demoted: DemoteSegment[] = [];
   let shed: ShedSegment[] = [];
   let pathologicalOverflow = false;
@@ -264,7 +312,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // every index line's gist (every key still visible), then drop by the #100
   // priority order.
   if (opts.tier !== 'full') {
-    const ageTag = (k: string): string => getStalenessTag(k, opts.meta);
+    const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
       if (k in full) display[k] = full[k];
@@ -308,6 +356,8 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   }
 
   const order = Object.keys(entries).filter(k => k in full || k in index);
+  const replies: Record<string, ThreadSummary> = {};
+  for (const k of order) if (Object.hasOwn(threads, k)) replies[k] = threads[k];
   const gistShrunk = gistChars !== opts.gistChars;
   return {
     tier: opts.tier,
@@ -327,6 +377,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     degraded: demoted.length > 0 || gistShrunk || shed.length > 0 || pathologicalOverflow,
     unreadable,
     unreadableLines,
+    replies,
   };
 }
 
@@ -336,13 +387,19 @@ export interface ContextLine {
   key: string;
   text: string;
   ageTag: string;
+  /** ` (3 replies, last 2026-08-28 by ada-e814)`, or empty (#189 slice 5). Follows the age tag. */
+  replyTag: string;
   kind: 'full' | 'index';
 }
 
 export function contextLines(payload: ContextPayload, meta: Record<string, number>): ContextLine[] {
-  return payload.order.map(k => (k in payload.full
-    ? { key: k, text: payload.full[k], ageTag: getStalenessTag(k, meta), kind: 'full' as const }
-    : { key: k, text: formatIndexText(payload.index[k]), ageTag: getStalenessTag(k, meta), kind: 'index' as const }));
+  return payload.order.map(k => {
+    const ageTag = getStalenessTag(k, meta);
+    const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
+    return k in payload.full
+      ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
+      : { key: k, text: formatIndexText(payload.index[k]), ageTag, replyTag, kind: 'index' as const };
+  });
 }
 
 /** Notices in display order: demoted, trimmed, pathological. Empty when the budget didn't bite. */
@@ -401,6 +458,14 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
   }
   if (Object.keys(payload.full).length > 0) result.entries = payload.full;
   if (Object.keys(payload.index).length > 0) result.index = payload.index;
+  if (Object.keys(payload.replies).length > 0) {
+    // Beside the entries, so `.entries[key]` stays a string (#189 slice 5).
+    result.replies = Object.fromEntries(Object.entries(payload.replies).map(([k, t]) => [k, {
+      count: t.count,
+      last: new Date(t.last.created).toISOString(),
+      by: t.last.by,
+    }]));
+  }
   if (Object.keys(payload.aliases).length > 0) result.aliases = payload.aliases;
   result.tier = payload.tier;
   if (payload.tier !== 'full') result.pinned = payload.pinnedNamespaces;
@@ -606,6 +671,7 @@ export function showContext(options: ContextOptions = {}): void {
     hints,
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
+    threads: threadLookup(scope),
   });
 
   if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {
@@ -678,9 +744,9 @@ export function showContext(options: ContextOptions = {}): void {
 
   for (const line of contextLines(payload, meta)) {
     if (options.plain) {
-      console.log(`${line.key}: ${line.text}${line.ageTag}`);
+      console.log(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
     } else {
-      console.log(`${color.cyan(line.key)}: ${line.text}${line.ageTag ? color.yellow(line.ageTag) : ''}`);
+      console.log(`${color.cyan(line.key)}: ${line.text}${line.ageTag ? color.yellow(line.ageTag) : ''}${line.replyTag ? color.gray(line.replyTag) : ''}`);
     }
   }
 

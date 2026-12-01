@@ -1,0 +1,7 @@
+{
+  "value": "Entry keys may be named like Object.prototype members (`toString`, `valueOf`, `hasOwnProperty`): isValidEntryKey refuses only __proto__, constructor and prototype. So any record keyed by entry key is read with Object.hasOwn, or is a Map — `k in obj` is true by inheritance. It crashed the bootstrap in #326 (B1, fixed) and still shows such a key as the native function on the front page (#305 F20).",
+  "meta": {
+    "created": 1796147577305,
+    "updated": 1796147577305
+  }
+}

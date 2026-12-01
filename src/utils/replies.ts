@@ -659,6 +659,16 @@ export interface ReplyIndex {
   invalidate(): void;
 }
 
+/**
+ * A thread's tag on the front page (#189 slice 5), after the age tag:
+ * ` (3 replies, last 2026-08-28 by ada-e814)`. The date is the newest
+ * reply's, in UTC. The writer is the full handle: its 4 hex keep two people
+ * with one short name apart (O1).
+ */
+export function formatReplyTag(t: Pick<ThreadSummary, 'count' | 'last'>): string {
+  return ` (${repliesPhrase(t.count)}, last ${new Date(t.last.created).toISOString().slice(0, 10)} by ${t.last.by})`;
+}
+
 /** Build summaries from reply filenames. Pure. */
 export function summarizeReplyNames(names: readonly string[]): Map<string, ThreadSummary> {
   const byKey = new Map<string, (ReplyName & { name: string })[]>();

@@ -1877,6 +1877,7 @@ import {
   formatContextSizeReport,
   resolveBootstrapBudget,
   resolveGistChars,
+  threadLookup,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -1936,6 +1937,7 @@ server.tool(
         extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
+        threads: threadLookup(effectiveScope),
       });
 
       if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {
@@ -1970,7 +1972,7 @@ server.tool(
       }
 
       for (const line of contextLines(payload, meta)) {
-        lines.push(`${line.key}: ${line.text}${line.ageTag}`);
+        lines.push(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
       }
 
       if (Object.keys(aliases).length > 0) {

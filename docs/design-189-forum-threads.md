@@ -1,7 +1,7 @@
 # Design: Forum threads — replies, the handoff, conflict resolution, open questions, compaction
 
 **Issues:** [#189](https://github.com/seabearDEV/reverie/issues/189) (replies), [#215](https://github.com/seabearDEV/reverie/issues/215) steps 2–3 (routine collisions, resolution path), [#226](https://github.com/seabearDEV/reverie/issues/226) (open questions), [#227](https://github.com/seabearDEV/reverie/issues/227) (compaction) · **Umbrella:** [#186](https://github.com/seabearDEV/reverie/issues/186)
-**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer) and 3 (the reply verb, cascades, orphan lint) are implemented; nothing shows a reply yet (slice 4).
+**Status:** APPROVED 2026-11-27: O1–O7 as recommended, and both points below that needed an explicit yes (recorded on #186). Slices 1 (store layer), 3 (the reply verb, cascades, orphan lint) and 5 (front-page reply counts) are implemented; nothing opens a thread yet (slice 4).
 **Scope:** all four issues ship in v1.4.0. This document orders the work; it does not move any of it.
 **Builds on:** #188 (front page), #222 (an unreadable store file is an error), #216 and #224 (key collisions are refused).
 
@@ -55,7 +55,7 @@ Two points need an explicit yes beyond picking options:
 
 **`get`** (per O2). Reply text is never interpolated and `run` cannot reach it.
 
-**Front page.** `(3 replies, last 2026-08-28 by kory)` after the age tag on an index line, sized through the same path as the age tag so the budget sees it.
+**Front page.** ` (3 replies, last 2026-08-28 by kory-3fa2)` after the age tag on every line, pinned or indexed (owner decision 2026-12-01), sized through the same path as the age tag so the budget sees it. The date is the newest reply's, in UTC; the writer is the full handle. A key takes the thread of the store that holds its entry, as a read finds it: a project entry over a global one does not take the global post's. JSON adds `result.replies` (`{ count, last, by }` per key), beside the entries, so `.entries[key]` stays a string. A store without `_replies/` renders byte for byte as before, and an unreadable `_replies/` shows no counts and no warning.
 
 **Identity** (resolved at write time only, `src/utils/committer.ts`): `RVR_COMMITTER`, then `git -C <store> config --get user.email`, then the `committer` setting (`rvr config set committer <email or name>`, owner decision 2026-11-30), then `unknown` with a warning. git is asked the way `src/utils/trackedKeys.ts` asks it (#315): only inside a work tree, from the home directory, no shell, a timeout. The MCP server's working directory is not the project, hence `-C`. #45 can reuse the resolver later.
 
