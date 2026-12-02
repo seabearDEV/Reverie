@@ -10,7 +10,7 @@
 // - A sidecar is replaced with its merge, under the same byte check.
 import fs from 'fs';
 import path from 'path';
-import { keepEntrySide, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
+import { keepEntrySide, keptAsideText, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
 import { resolveConflict } from '../commands/resolve';
 import { getBinaryName } from '../utils/binaryName';
 import { updateStore } from '../store';
@@ -206,6 +206,18 @@ describe('only the conflict that was read is replaced', () => {
     expect(written).toEqual([]);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(at.text);
     expect(replies()).toEqual([]);
+  });
+
+  it('two resolves keeping one side leave one note: the second takes back only its own (#329 C1)', () => {
+    const c = conflicted('k', 'main side', 'feat side');
+    // The first resolve's note, the same key, time, writer and text as the second's.
+    const first = writeReply(tmp.storeDir, { key: 'k', type: 'note', text: keptAsideText(c, 'theirs', 'rvr'), by: WHO, now: T0 + 1000 });
+    const at = resolvedAtTheLock('main side', T0 + 2000);
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(StoreFileChangedError);
+    vi.restoreAllMocks();
+    expect(at.changed()).toBe(true);
+    expect(fs.readdirSync(path.join(tmp.storeDir, REPLIES_DIR))).toEqual([first.name]);
+    expect(replies()).toEqual([`k@${T0 + 1000}:${WHO}:feat side\n[the side \`rvr resolve\` did not keep: theirs (feat)]`]);
   });
 
   it('the CLI gives only the refusal: no "written before the error" warning (#329 C1)', () => {
