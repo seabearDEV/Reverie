@@ -133,6 +133,8 @@ vi.mock('../storage', () => {
       return value === undefined ? undefined : { value, store: scope === 'global' ? 'global' : 'project' };
     }),
     setValue: vi.fn((key: string, value: string) => setNestedMock(mockData, key, value)),
+    // #227: reverie_set's fold writes through it; the tests here never fold.
+    setValueWithMeta: vi.fn((key: string, value: string) => { setNestedMock(mockData, key, value); return { flagRemoved: false, folded: { done: 0, left: [] } }; }),
     removeValue: vi.fn((key: string) => removeNestedMock(mockData, key)),
     getEntriesFlat: vi.fn(() => flattenMock(mockData)),
     validateImportEntries: _realStorage.validateImportEntries,

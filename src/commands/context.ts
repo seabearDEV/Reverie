@@ -10,7 +10,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
 import { handoffStoreOf, isHandoffKey } from '../reply';
 import { threadFor } from '../utils/threadView';
-import { foldReplyKey, formatReplyTag, type ThreadSummary } from '../utils/replies';
+import { foldReplyKey, formatReplyTag, isFoldDue, type FrontPageThread, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
 import { debug } from '../utils/debug';
 import {
@@ -233,8 +233,8 @@ export interface ContextPayload {
    *  announce them at the top of the bootstrap. Both empty when none. */
   unreadable: UnreadableFile[];
   unreadableLines: string[];
-  /** Reply threads of the rendered entries, by key (#189 slice 5). Empty when none. */
-  replies: Record<string, ThreadSummary>;
+  /** Reply threads of the rendered entries, by key (#189 slice 5), each marked due when a fold is (#227). Empty when none. */
+  replies: Record<string, FrontPageThread>;
 }
 
 const ENCRYPTED_DISPLAY = '[encrypted]';
@@ -355,11 +355,14 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // Reply counts (#189 slice 5) go on every line, pinned or indexed (owner
   // decision 2026-12-01), after the age tag, and the budget sizes each line
   // with both. Looked up with Object.hasOwn: a key may be named `toString`.
-  const threads: Record<string, ThreadSummary> = {};
+  // Whether a thread is due for a fold (#227) is decided here, once, from the
+  // pinned namespaces — not from where the budget puts the line — so the tag
+  // the budget sizes is the tag that prints.
+  const threads: Record<string, FrontPageThread> = {};
   if (opts.threads) {
     for (const k of Object.keys(entries)) {
       const t = opts.threads(k);
-      if (t) threads[k] = t;
+      if (t) threads[k] = isFoldDue(k, t, pinned.prefixes) ? { ...t, due: true } : t;
     }
   }
 
@@ -417,7 +420,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   }
 
   const order = Object.keys(entries).filter(k => k in full || k in index);
-  const replies: Record<string, ThreadSummary> = {};
+  const replies: Record<string, FrontPageThread> = {};
   for (const k of order) if (Object.hasOwn(threads, k)) replies[k] = threads[k];
   const gistShrunk = gistChars !== opts.gistChars;
   return {
@@ -537,6 +540,7 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
       count: t.count,
       last: new Date(t.last.created).toISOString(),
       by: t.last.by,
+      ...(t.due && { due: true }),
     }]));
   }
   if (Object.keys(payload.aliases).length > 0) result.aliases = payload.aliases;

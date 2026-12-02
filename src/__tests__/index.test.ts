@@ -190,7 +190,7 @@ describe('CLI Entry Point (index.ts)', () => {
 
   it('set command calls setEntry with joined value', async () => {
     await loadCLI('set', '--force', 'my.key', 'my', 'value');
-    expect(mockSetEntry).toHaveBeenCalledWith('my.key', 'my value', true, undefined, undefined, undefined, undefined, undefined);
+    expect(mockSetEntry).toHaveBeenCalledWith('my.key', 'my value', true, undefined, undefined, undefined, undefined, undefined, undefined);
   });
 
   // #202: the reference check quotes what it finds, so it is given only
@@ -232,7 +232,7 @@ describe('CLI Entry Point (index.ts)', () => {
       process.stdin.isTTY = true;
       mockSetEntry.mockResolvedValue({ key: 'my.key' });
       await loadCLI('set', '--force', '--prompt', 'my.key');
-      expect(mockSetEntry).toHaveBeenCalledWith('my.key', 'se${cr}et', true, undefined, undefined, undefined, undefined, undefined);
+      expect(mockSetEntry).toHaveBeenCalledWith('my.key', 'se${cr}et', true, undefined, undefined, undefined, undefined, undefined, undefined);
       expect(mockWarnUnresolvedReferences).not.toHaveBeenCalled();
     });
   });

@@ -9,7 +9,8 @@ import { execSync } from "child_process";
 import fs from "fs";
 import path from "path";
 
-import { loadData, getValue, getValueWithStore, setValue, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
+import { loadData, getValue, getValueWithStore, setValue, setValueWithMeta, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
+import { dueFoldHint, dueHeading, dueStoreMark, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
 import { isValidEntryKey } from "./utils/directoryStore";
 import {
   flattenObject,
@@ -50,7 +51,7 @@ import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome } from "./utils/replies";
 import { threadFor, threadLines } from "./utils/threadView";
 import { HANDOFF_KEY } from "./utils/handoff";
-import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
+import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, retiredLine, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
@@ -575,8 +576,8 @@ server.tool = ((...args: any[]) => {
 server.tool(
   "reverie_set",
   "Store a project-knowledge entry at a dot-notation key (e.g. arch.api) — persists insights across sessions. For a nickname pointing at an existing key, use reverie_alias_set (aliases store no data).",
-  { key: z.string().describe("Dot-notation key (e.g. server.prod.ip)"), value: z.string().describe("Value to store"), alias: z.string().optional().describe("Create an alias for this key"), encrypt: z.boolean().optional().describe("Encrypt the value with the provided password"), password: z.string().optional().describe("Password for encryption (required when encrypt is true)"), scope: SCOPE_PARAM },
-  async ({ key, value, alias, encrypt, password, scope: scopeParam }) => {
+  { key: z.string().describe("Dot-notation key (e.g. server.prod.ip)"), value: z.string().describe("Value to store"), alias: z.string().optional().describe("Create an alias for this key"), encrypt: z.boolean().optional().describe("Encrypt the value with the provided password"), password: z.string().optional().describe("Password for encryption (required when encrypt is true)"), fold: z.boolean().optional().describe("Delete the entry's replies: the value takes them in"), scope: SCOPE_PARAM },
+  async ({ key, value, alias, encrypt, password, fold, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
@@ -615,7 +616,16 @@ server.tool(
           throw unreadableAliasSetRefusal(resolved, maps);
         }
       }
-      setValue(resolved, storedValue, scope);
+      // #227 (O7): not the handoff key, nor a key whose thread another entry
+      // shares; refused before the value lands. The replies go after it.
+      let folded: CascadeOutcome | undefined;
+      if (fold) {
+        const refused = foldRefusal(resolved, scope);
+        if (refused) return errorResponse(refused.message, refused.code);
+        folded = setValueWithMeta(resolved, storedValue, scope, { fold: true }).folded;
+      } else {
+        setValue(resolved, storedValue, scope);
+      }
       if (alias) {
         setAlias(alias, resolved, scope);
       }
@@ -634,6 +644,10 @@ server.tool(
       const lines: string[] = [
         `Set: ${resolved} (${byteCount}B${encrypt ? ', encrypted' : ''}) → ${wroteTo}${wroteTo === 'project' && projectFile ? ` (${projectFile})` : ''}`,
       ];
+      if (folded) {
+        lines.push(foldedLine(resolved, folded));
+        for (const left of folded.left) lines.push(`warning: ${foldLeftNote(left)}`);
+      }
       if (alias) lines.push(`Alias set: ${alias} -> ${resolved}`);
       // #215 step 2 (O3): the post is written; a handoff note is the way that never conflicts.
       if (isHandoffKey(resolved)) lines.push(`warning: ${handoffPostWarning(`reverie_reply on ${HANDOFF_KEY}`)}`);
@@ -823,8 +837,11 @@ server.tool(
         // own notes, so nothing a reply says sits between the value and a
         // warning about it. A reply file that cannot be read gets a block of
         // its own, as an unreadable store file does, and never fails the read.
-        const thread = threadFor(isHandoffKey(resolvedKey) ? handoffStoreOf(lookupScope) : found.store, resolvedKey);
+        const threadStore = isHandoffKey(resolvedKey) ? handoffStoreOf(lookupScope) : found.store;
+        const thread = threadFor(threadStore, resolvedKey);
         const replyLines = threadLines(thread.replies);
+        // #227: a thread due for a fold says so under it, with what to call.
+        if (threadFoldDue(resolvedKey, thread.replies, lookupScope)) replyLines.push(foldDueNote(resolvedKey, threadStore, 'mcp'));
         const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
         return response;
@@ -967,9 +984,9 @@ server.tool(
       const lines = [
         `Replied: ${outcome.key} (${outcome.type}, ${byteCount}B, by ${outcome.by}) → ${outcome.store}${outcome.store === 'project' && projectFile ? ` (${projectFile})` : ''}`,
       ];
-      if (outcome.retired) lines.push(`Removed ${outcome.retired} older handoff note${outcome.retired === 1 ? '' : 's'} by ${outcome.by}.`);
+      if (outcome.retired) lines.push(retiredLine(outcome));
       if (outcome.warning !== undefined) lines.push(`warning: ${outcome.warning}`);
-      for (const left of outcome.retiredLeft ?? []) lines.push(`warning: ${retiredLeftNote(left)}`);
+      for (const left of outcome.retiredLeft ?? []) lines.push(`warning: ${retiredLeftNote(left, outcome.type)}`);
       // #189: a reply counts as a write to its entry for the write-amp guard (#101).
       const ampResult = recordWrite(getSessionId(), outcome.key, Date.now(), writeAmpStore(outcome.store, projectFile));
       if (ampResult) {
@@ -2063,14 +2080,23 @@ server.tool(
       // Sort: untracked first (most suspect), then oldest-first
       stale.sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
 
+      let text: string;
       if (stale.length === 0) {
-        return textResponse(`No entries older than ${threshold} days.`);
+        text = `No entries older than ${threshold} days.`;
+      } else {
+        const lines = stale.map(({ key, ts }) => {
+          const age = ts ? `${Math.floor((Date.now() - ts) / 86400000)}d ago` : 'untracked';
+          return `${key}  (${age})`;
+        });
+        text = `${stale.length} entries not updated in ${threshold}+ days:\n${lines.join('\n')}`;
       }
-      const lines = stale.map(({ key, ts }) => {
-        const age = ts ? `${Math.floor((Date.now() - ts) / 86400000)}d ago` : 'untracked';
-        return `${key}  (${age})`;
-      });
-      return textResponse(`${stale.length} entries not updated in ${threshold}+ days:\n${lines.join('\n')}`);
+      // #227: the threads due for a fold, whatever their posts' age.
+      const due = dueThreads(scope, flat);
+      if (due.length > 0) {
+        text += `\n\n${dueHeading(due.length)}\n${due.map(d => `${d.key}  (${dueSummary(d)})${dueStoreMark(d, due)}`).join('\n')}`
+          + `\n${dueFoldHint(due, 'mcp')}`;
+      }
+      return textResponse(text);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error checking staleness: ${String(err)}`);

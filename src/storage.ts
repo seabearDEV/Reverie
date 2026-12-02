@@ -296,14 +296,17 @@ export function setValue(key: string, value: string, scope?: Scope  ): void {
  * of setValue apply, decided under the lock: a key or an alias that cannot
  * be stored, and an entry in the way (#216, #224), refuse before anything is
  * written. So does an alias named after an entry (#279), this one included.
- * Returns whether a flag was taken off.
+ * With `fold` and a value (#227, O7), the key's reply thread in that store
+ * goes too: decided in the same write, removed once it has committed, and
+ * reported in `folded` (a removal that fails leaves the reply and never
+ * fails the write). Returns whether a flag was taken off.
  */
 export function setValueWithMeta(
   key: string,
   value: string | undefined,
   scope: Scope | undefined,
-  meta: { alias?: string | undefined; confirm?: boolean | undefined },
-): { flagRemoved: boolean } {
+  meta: { alias?: string | undefined; confirm?: boolean | undefined; fold?: boolean | undefined },
+): { flagRemoved: boolean; folded?: CascadeOutcome } {
   if (!isValidEntryKey(key)) {
     throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
   }
@@ -316,8 +319,15 @@ export function setValueWithMeta(
   if (value !== undefined) assertNoAliasHidesNow([key], effectiveScope);
   const otherKeys = meta.alias !== undefined ? otherStoreEntryKeys(effectiveScope) : [];
   let flagRemoved = false;
+  // #227 (O7): `--fold` takes the key's thread in the store the post is
+  // written to, decided under the lock from filenames, removed after the
+  // write commits — as `rm` takes a thread (#189).
+  const fold = meta.fold === true && value !== undefined;
+  const dir = fold ? replyDirOf(effectiveScope) : undefined;
+  let folding: string[] = [];
   updateStore(current => {
     flagRemoved = false;
+    folding = [];
     if (meta.alias !== undefined) {
       assertAliasNamesFree([meta.alias], [...entryKeysIn(current), key, ...otherKeys]);
     }
@@ -327,6 +337,19 @@ export function setValueWithMeta(
       setNestedValue(current.entries, key, value);
       next.entries = current.entries;
       next._meta = { ...(current._meta ?? {}), [key]: Date.now() };
+      if (fold) {
+        // Every other key the store holds keeps its thread: one that folds to
+        // this key's (NFC vs NFD, a case twin on a disk that keeps both)
+        // spares it, so a fold never takes another post's replies. The key
+        // as the store lists it is this entry, not another: on a disk that
+        // folds names (APFS), `café` typed in NFC opens the file stored in
+        // NFD (#305 L23, review of #331 R1). Asked of this write's scan.
+        const spelled = storedSpellingOf(effectiveScope, key) ?? key;
+        folding = repliesGoing(dir, key, () => {
+          const others = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])].filter(k => k !== key && k !== spelled);
+          return threadOwners(effectiveScope, others, [key], spelled);
+        }, true);
+      }
     }
     if (meta.alias !== undefined) {
       // One alias per entry, as setAlias keeps it.
@@ -347,7 +370,18 @@ export function setValueWithMeta(
     }
     return next;
   }, effectiveScope);
-  return { flagRemoved };
+  if (!fold) return { flagRemoved };
+  return { flagRemoved, folded: removeFolded(dir, folding) };
+}
+
+/** Remove the replies a fold took in, once the post is written. Never fails the write: what stays is reported. */
+function removeFolded(dir: string | undefined, names: string[]): CascadeOutcome {
+  if (dir === undefined || names.length === 0) return { done: 0, left: [] };
+  try {
+    return removeReplyFiles(dir, names);
+  } catch (err) {
+    return cascadeNotRun(dir, names, err);
+  }
 }
 
 /**

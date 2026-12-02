@@ -25,7 +25,7 @@ import { StoreUnreadableError, displayPath, listUnreadableFiles } from './utils/
 import { isSystemError, toStoreWriteError } from './utils/storeWriteError';
 import {
   REPLIES_DIR, REPLY_KEY_MAX_BYTES, REPLY_TYPES, cascadeNotRun, foldReplyKey, isReplyType, keyTakesReplies, notesRetiredBy,
-  removeReplyFiles, repliesGoingWith, writeReply, type CascadeOutcome, type Reply, type ReplyType,
+  removeReplyFiles, repliesGoingWith, verifiedRetiredBy, writeReply, type CascadeOutcome, type Reply, type ReplyType,
 } from './utils/replies';
 import { replyStoreDir } from './utils/replyStoreDirs';
 
@@ -100,9 +100,13 @@ export interface ReplyOutcome {
   commit?: string;
   /** Set when the writer could not be told: for the caller to show. */
   warning?: string;
-  /** A handoff note: how many of the writer's older notes it removed (O3), when any were there. */
+  /**
+   * How many older replies this one retired, when any were there: a handoff
+   * note takes its writer's older notes (O3), a `verified` reply every older
+   * `verified` one on its thread (#227).
+   */
   retired?: number;
-  /** Older notes it could not remove, each with why: for the caller to show (retiredLeftNote). */
+  /** Older replies it could not remove, each with why: for the caller to show (retiredLeftNote). */
   retiredLeft?: { path: string; reason: string }[];
 }
 
@@ -224,21 +228,23 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   const outcome: ReplyOutcome = { key, type, by: committer.handle, store, file: reply.name };
   if (reply.commit !== undefined) outcome.commit = reply.commit;
   if (committer.warning !== undefined) outcome.warning = committer.warning;
-  if (handoff && type === 'note') retireOlderNotes(dir, reply, outcome);
+  if (handoff && type === 'note') retireOlder(dir, () => notesRetiredBy(dir, reply), outcome);
+  else if (type === 'verified') retireOlder(dir, () => verifiedRetiredBy(dir, reply), outcome);
   return outcome;
 }
 
 /**
- * O3 (owner-approved 2026-11-27): a writer's new handoff note removes their
- * older ones in this store, after it is written, so a failure leaves an extra
- * note and never none. Never for `unknown` (notesRetiredBy). Never fails the
- * reply: what could not be removed is said, and the banner still leads with
- * the new note.
+ * Superseded replies retire mechanically, after the new one is written, so a
+ * failure leaves an extra reply and never none: a writer's new handoff note
+ * removes their older ones in this store (O3, owner-approved 2026-11-27;
+ * never for `unknown`, notesRetiredBy), and a new `verified` reply every
+ * older `verified` one on its thread (#227, verifiedRetiredBy). Never fails
+ * the reply: what could not be removed is said.
  */
-function retireOlderNotes(dir: string, written: Reply, outcome: ReplyOutcome): void {
+function retireOlder(dir: string, retiredBy: () => string[], outcome: ReplyOutcome): void {
   let names: string[];
   try {
-    names = notesRetiredBy(dir, written);
+    names = retiredBy();
   } catch {
     return;
   }
@@ -254,13 +260,26 @@ function retireOlderNotes(dir: string, written: Reply, outcome: ReplyOutcome): v
 }
 
 /**
- * What a reply says about an older handoff note of its writer that it could
- * not remove. It promises nothing about later notes: a directory named like
- * a note is never removed, and a refusal from the filesystem may persist.
+ * What a reply says about an older reply it retires but could not remove: a
+ * handoff note's older note by the same writer, or a `verified` reply's older
+ * verification. It promises nothing about later replies: a directory named
+ * like a reply is never removed, and a refusal from the filesystem may
+ * persist.
  */
-export function retiredLeftNote(left: { path: string; reason: string }): string {
-  return `${displayPath(left.path)} was left: ${left.reason}. It is one of your older handoff notes; `
-    + 'the banner still leads with your newest.';
+export function retiredLeftNote(left: { path: string; reason: string }, type: ReplyType): string {
+  return type === 'verified'
+    ? `${displayPath(left.path)} was left: ${left.reason}. It is an older verified reply on this thread; the new one is the latest.`
+    : `${displayPath(left.path)} was left: ${left.reason}. It is one of your older handoff notes; `
+      + 'the banner still leads with your newest.';
+}
+
+/** What a reply says it retired (`Removed 2 older handoff notes by ada-e814.`), or empty when nothing. */
+export function retiredLine(outcome: Pick<ReplyOutcome, 'retired' | 'type' | 'by'>): string {
+  const n = outcome.retired;
+  if (!n) return '';
+  return outcome.type === 'verified'
+    ? `Removed ${n} older verified repl${n === 1 ? 'y' : 'ies'}.`
+    : `Removed ${n} older handoff note${n === 1 ? '' : 's'} by ${outcome.by}.`;
 }
 
 // ── Orphaned threads ──────────────────────────────────────────────────

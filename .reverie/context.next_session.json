@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Forum slice 7 done: #329 (37b068a) and its C1 fix #330 (850b56f) merged; #215 closed. Merged branches cleaned up (only main remains, local and remote). PICK UP: open feature work per project.inFlight: #226 (open questions), #227 (compaction); slice 9 = O4 + --fold; #186 closes last. One PR per session. Until 1.4.0 is installed, hand off with `rvr set` (1.3.0 has no reply).",
+  "value": "2026-12-02 — Slice 9 (#227 compaction) is PR #331, reviewed under rule 4: R1–R3 fixed, R4 done on the owner's yes (a fold to the project store, default or scope \"project\", is refused for a global-only entry with replies). NEXT: the owner merges #331 once CI is green. After it: slice 8 (#226 open questions; reopened, the #319 merge had marked it done), then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out in local full runs depending on which test files are in the suite: #305 F25; CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796240814559
+    "updated": 1796248977273
   }
 }
