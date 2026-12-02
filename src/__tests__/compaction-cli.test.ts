@@ -170,7 +170,7 @@ describe('a global-only entry with replies, folded from inside a project', () =>
 });
 
 describe('a thread in the global store names the global scope (review of #331, R2)', () => {
-  it('inside a project: get says -G, stale marks it beside a project thread, MCP refuses the default-scope fold', async () => {
+  it('inside a project: get says -G, stale marks it beside a project thread, MCP refuses a project-scope fold', async () => {
     expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
     await globalReplies('tools.git', 5);
     await replies('arch.api', ['note', 'note', 'note', 'note', 'note']);
@@ -187,10 +187,16 @@ describe('a thread in the global store names the global scope (review of #331, R
     const mcpStale = text(await s.call('reverie_stale', { days: 100 }));
     expect(mcpStale).toContain('tools.git  (5 replies) [global]');
     expect(mcpStale).toContain('For one marked [global], use scope "global".');
-    const refused = await s.call('reverie_set', { key: 'tools.git', value: 'project value', fold: true });
-    expect(refused.isError).toBe(true);
-    expect(text(refused)).toContain('only in the global store, with its thread (5 replies)');
+    // Refused in the default scope and in the project scope named (owner, review R4): neither folds the global thread.
+    for (const scope of [undefined, 'project'] as const) {
+      const refused = await s.call('reverie_set', { key: 'tools.git', value: 'project value', fold: true, ...(scope && { scope }) });
+      expect(refused.isError, String(scope)).toBe(true);
+      expect(text(refused)).toContain('only in the global store, with its thread (5 replies)');
+    }
     expect(fs.existsSync(path.join(proj, '.reverie', 'tools.git.json'))).toBe(false);
+    // Without fold, the project scope named still writes a project entry over the global one.
+    expect(text(await s.call('reverie_set', { key: 'tools.git', value: 'project value', scope: 'project' }))).toMatch(/^Set: tools\.git \(\d+B\) → project /);
+    expect(fs.existsSync(path.join(proj, '.reverie', 'tools.git.json'))).toBe(true);
   });
 
   it('outside a project: the command get and stale print is the one that folds', async () => {

@@ -38,9 +38,10 @@ import { PINNED_CONFIG_KEY, resolvePinnedNamespaces, threadLookup } from './comm
  * before the value is written, so a refusal writes nothing. Not the handoff
  * key (owner decision 2026-12-02): its notes retire per writer, and a fold
  * would delete other writers' current handoffs. Not a global-only entry with
- * replies, in the default scope inside a project: the front page shows that
- * thread, but the write would make a project entry over the global one and
- * fold nothing, leaving the replies behind it. Not a key whose thread
+ * replies, written to the project store (the default scope inside a project,
+ * or the project scope named, owner 2026-12-02 on review R4): the front page
+ * shows that thread, but the write would make a project entry over the
+ * global one and fold nothing, leaving the replies behind it. Not a key whose thread
  * another stored key shares (case or Unicode form, as `reply` refuses it):
  * the fold would take that post's replies too. A project that cannot be
  * resolved throws, as the write would.
@@ -51,8 +52,9 @@ export function foldRefusal(key: string, scope: Scope | undefined): ReplyRefusal
       + 'and a fold would delete the other writers\' current notes.', 'INVALID_INPUT');
   }
   const id = resolveScopeForWrite(scope);
-  if (id === 'project' && scope !== 'project') {
-    const found = getValueWithStore(key, scope);
+  if (id === 'project') {
+    // Where a read finds the entry: a named project scope would only look in the project store.
+    const found = getValueWithStore(key, scope === 'project' ? undefined : scope);
     const thread = found?.store === 'global' ? threadSummariesOf('global').get(foldReplyKey(key)) : undefined;
     if (thread) {
       return new ReplyRefusal(`'${key}' is only in the global store, with its thread (${repliesPhrase(thread.count)}): `
