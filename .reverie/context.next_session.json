@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 9 (#227 compaction) is PR #331, reviewed under rule 4: R1–R3 fixed, R4 done on the owner's yes (a fold to the project store, default or scope \"project\", is refused for a global-only entry with replies). NEXT: the owner merges #331 once CI is green. After it: slice 8 (#226 open questions; reopened, the #319 merge had marked it done), then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out in local full runs depending on which test files are in the suite: #305 F25; CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — Slice 9 (#227 compaction) merged as #331 (641ce6a); #227 closed. NEXT: slice 8, open questions (#226, reopened: the #319 merge had marked it done; read its body and the #226 section of docs/design-189-forum-threads.md first). Then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out in local full runs depending on which test files are in the suite: #305 F25; CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796248977273
+    "updated": 1796249499027
   }
 }
