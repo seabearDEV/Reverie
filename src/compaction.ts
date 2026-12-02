@@ -16,7 +16,7 @@
  *   writer's older handoff notes, and older `verified` replies (reply.ts).
  */
 import path from 'path';
-import { type Scope, hasProjectStore, loadEntries } from './store';
+import { type Scope, loadEntries } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { ReplyRefusal, isHandoffKey, threadTwinRefusal } from './reply';
 import { HANDOFF_KEY } from './utils/handoff';
@@ -27,7 +27,7 @@ import { displayPath } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
-import { getValue, getValueWithStore } from './storage';
+import { entryStoreOf, getValue, getValueWithStore } from './storage';
 import { debug } from './utils/debug';
 import { PINNED_CONFIG_KEY, resolvePinnedNamespaces, threadLookup } from './commands/context';
 
@@ -63,8 +63,14 @@ export function foldRefusal(key: string, scope: Scope | undefined): ReplyRefusal
   return threadTwinRefusal(id, storedSpellingOf(id, key) ?? key);
 }
 
-/** What `set --fold` says once the post is written: how many replies it folded. */
+/**
+ * What `set --fold` says once the post is written: how many replies it
+ * folded, and of how many when some could not be removed (each is named in a
+ * warning, foldLeftNote).
+ */
 export function foldedLine(key: string, folded: CascadeOutcome): string {
+  const left = folded.left.length;
+  if (left > 0) return `Folded ${folded.done} of ${repliesPhrase(folded.done + left)} into '${key}'.`;
   return folded.done > 0 ? `Folded ${repliesPhrase(folded.done)} into '${key}'.` : `No replies to fold on '${key}'.`;
 }
 
@@ -111,11 +117,12 @@ function shellWord(s: string): string {
 
 /**
  * The line `get` prints under a thread due for a fold: what to do, with the
- * command. Names the global scope when the post is in the global store and a
- * default-scope write would go to the project's (foldRefusal refuses that).
+ * command. A post in the global store always names the global scope: inside
+ * a project a default-scope write goes to the project's store (foldRefusal
+ * refuses it), and outside one it is refused (#99) (review of #331, R2).
  */
 export function foldDueNote(key: string, store: 'project' | 'global', surface: 'cli' | 'mcp'): string {
-  const global = store === 'global' && hasProjectStore();
+  const global = store === 'global';
   const what = 'Due for a fold: rewrite the entry to take in what these replies settled, then ';
   return surface === 'cli'
     ? `${what}\`${getBinaryName()} set${global ? ' -G' : ''} ${shellWord(key)} <value> --fold\`.`
@@ -124,6 +131,8 @@ export function foldDueNote(key: string, store: 'project' | 'global', surface: '
 
 export interface DueThread {
   key: string;
+  /** The store that holds the thread (and its post), as a read finds it. */
+  store: 'project' | 'global';
   /** Replies in the thread, by filename (as the front page counts them). */
   replies: number;
   /** `changed` replies among them. */
@@ -170,10 +179,11 @@ export function dueThreads(
   const lookup = threadLookup(scope);
   if (!lookup) return [];
   const pinned = resolvePinnedNamespaces(flat).prefixes;
+  const storeOf = entryStoreOf(scope);
   const due: DueThread[] = [];
   for (const key of Object.keys(flat)) {
     const t = lookup(key);
-    if (t && isFoldDue(key, t, pinned)) due.push({ key, replies: t.count, changed: t.changed, last: { ...t.last } });
+    if (t && isFoldDue(key, t, pinned)) due.push({ key, store: storeOf(key), replies: t.count, changed: t.changed, last: { ...t.last } });
   }
   if (due.length < 2) return due;
   const reads = readCounts(due.map(d => d.key));
@@ -189,4 +199,35 @@ export function dueSummary(d: Pick<DueThread, 'replies' | 'changed'>): string {
 /** The heading of the list of threads due. */
 export function dueHeading(n: number): string {
   return `${n} thread${n === 1 ? '' : 's'} due for a fold:`;
+}
+
+/** Whether the list holds threads of both stores: then each global one is marked `[global]`. */
+function mixedStores(due: readonly DueThread[]): boolean {
+  return due.some(d => d.store === 'global') && due.some(d => d.store === 'project');
+}
+
+/** A due thread's line ends ` [global]` when the list holds both stores' threads and this is the global one's. */
+export function dueStoreMark(d: DueThread, due: readonly DueThread[]): string {
+  return d.store === 'global' && mixedStores(due) ? ' [global]' : '';
+}
+
+/**
+ * How to fold one of the threads `stale` lists, naming the global scope for
+ * a thread in the global store: a default-scope write goes to the project's
+ * store inside a project and is refused outside one (review of #331, R2).
+ * All global: the commands carry it. Mixed: global threads are marked, and
+ * the hint says what to add for them.
+ */
+export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): string {
+  const allGlobal = due.length > 0 && due.every(d => d.store === 'global');
+  const mixed = mixedStores(due);
+  if (surface === 'cli') {
+    const bin = getBinaryName();
+    const g = allGlobal ? ' -G' : '';
+    return `To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
+      + `then \`${bin} set${g} <key> <value> --fold\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
+  }
+  return allGlobal
+    ? 'To fold one: reverie_get it with scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and scope "global".'
+    : `To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.${mixed ? ' For one marked [global], use scope "global".' : ''}`;
 }

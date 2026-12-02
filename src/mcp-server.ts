@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 
 import { loadData, getValue, getValueWithStore, setValue, setValueWithMeta, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
-import { dueHeading, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
+import { dueFoldHint, dueHeading, dueStoreMark, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
 import { isValidEntryKey } from "./utils/directoryStore";
 import {
   flattenObject,
@@ -2093,8 +2093,8 @@ server.tool(
       // #227: the threads due for a fold, whatever their posts' age.
       const due = dueThreads(scope, flat);
       if (due.length > 0) {
-        text += `\n\n${dueHeading(due.length)}\n${due.map(d => `${d.key}  (${dueSummary(d)})`).join('\n')}`
-          + '\nTo fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.';
+        text += `\n\n${dueHeading(due.length)}\n${due.map(d => `${d.key}  (${dueSummary(d)})${dueStoreMark(d, due)}`).join('\n')}`
+          + `\n${dueFoldHint(due, 'mcp')}`;
       }
       return textResponse(text);
     } catch (err) {

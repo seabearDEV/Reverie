@@ -727,14 +727,14 @@ reverie
           }
         }
         // #227: the threads due for a fold, whatever their posts' age.
-        const { dueThreads, dueHeading, dueSummary } = await import('./compaction');
+        const { dueThreads, dueHeading, dueSummary, dueStoreMark, dueFoldHint } = await import('./compaction');
         const due = dueThreads(scope, flat);
         if (isJsonMode()) {
           setResult({
             thresholdDays: threshold,
             stale,
             ...(due.length > 0 && {
-              due: due.map(d => ({ key: d.key, replies: d.replies, changed: d.changed, last: new Date(d.last.created).toISOString(), by: d.last.by })),
+              due: due.map(d => ({ key: d.key, store: d.store, replies: d.replies, changed: d.changed, last: new Date(d.last.created).toISOString(), by: d.last.by })),
             }),
           });
           return;
@@ -753,12 +753,9 @@ reverie
           console.log('');
         }
         if (due.length > 0) {
-          const bin = getBinaryName();
-          const g = scope === 'global' ? ' -G' : '';
           console.log(color.bold(`${stale.length === 0 ? '\n' : ''}${dueHeading(due.length)}\n`));
-          for (const d of due) console.log(`  ${color.white(d.key.padEnd(40))} ${color.yellow(dueSummary(d))}`);
-          console.log(`\n  To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
-            + `then \`${bin} set${g} <key> <value> --fold\`.\n`);
+          for (const d of due) console.log(`  ${color.white(d.key.padEnd(40))} ${color.yellow(dueSummary(d))}${dueStoreMark(d, due)}`);
+          console.log(`\n  ${dueFoldHint(due, 'cli')}\n`);
         }
       }
     );

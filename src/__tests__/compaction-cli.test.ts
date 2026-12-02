@@ -34,8 +34,8 @@ function env(): NodeJS.ProcessEnv {
   return e as NodeJS.ProcessEnv;
 }
 
-function rvr(args: string[], input = '') {
-  const r = spawnSync('bun', [CLI, ...args], { cwd: proj, env: env(), input });
+function rvr(args: string[], input = '', cwd = proj) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd, env: env(), input });
   return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
 }
 
@@ -45,8 +45,8 @@ interface Envelope {
   error?: { code: string; message: string };
 }
 
-function json(args: string[]): Envelope & { status: number | null } {
-  const r = rvr(['--json', ...args]);
+function json(args: string[], cwd = proj): Envelope & { status: number | null } {
+  const r = rvr(['--json', ...args], '', cwd);
   return { ...(JSON.parse(r.stdout) as Envelope), status: r.status };
 }
 
@@ -62,6 +62,12 @@ async function replies(key: string, types: ('note' | 'changed' | 'verified')[]):
   for (const type of types) {
     writeReply(path.join(proj, '.reverie'), { key, type, text: `${type} ${clock}`, by: 'ada-e814', now: clock++, ...(type === 'verified' ? { commit: 'abc1234' } : {}) });
   }
+}
+
+/** Replies on a post in the global store. */
+async function globalReplies(key: string, n: number): Promise<void> {
+  const { writeReply } = await import('../utils/replies');
+  for (let i = 0; i < n; i++) writeReply(path.join(dataDir, 'store'), { key, type: 'note', text: `g ${clock}`, by: 'ada-e814', now: clock++ });
 }
 
 beforeAll(() => { assertDistHonorsDataDir(); });
@@ -106,6 +112,26 @@ describe('rvr set --fold', () => {
     expect(listed()).toEqual([]);
   });
 
+  it('a reply it cannot remove stays, named in a warning; the post stands (review of #331, R3)', async () => {
+    if (process.getuid?.() === 0) return;   // root removes it anyway
+    await replies('arch.api', ['note', 'note']);
+    fs.chmodSync(repliesDir(), 0o555);
+    try {
+      const r = rvr(['set', 'arch.api', 'v2', '--fold']);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("Folded 0 of 2 replies into 'arch.api'.");
+      expect(r.stdout).toMatch(/⚠ \S+_replies\/arch\.api@\S+ was left: EACCES\. The post was written; this reply is still in its thread\./);
+      const s = await (session = await openMcpSession({ cwd: proj, env: env() }));
+      const mcp = text(await s.call('reverie_set', { key: 'arch.api', value: 'v3', fold: true }));
+      expect(mcp).toContain("Folded 0 of 2 replies into 'arch.api'.");
+      expect(mcp).toMatch(/warning: \S+ was left: EACCES\. The post was written; this reply is still in its thread\./);
+    } finally {
+      fs.chmodSync(repliesDir(), 0o755);
+    }
+    expect(listed()).toHaveLength(2);
+    expect(rvr(['get', 'arch.api', '-p']).stdout.trim()).toBe('v3');
+  });
+
   it('refuses, writing nothing: the handoff key, a batch, a fold with no value', async () => {
     await replies('arch.api', ['note']);
     expect(rvr(['reply', 'context.next_session', 'where things stand']).status).toBe(0);
@@ -139,6 +165,46 @@ describe('a global-only entry with replies, folded from inside a project', () =>
     expect(fs.existsSync(path.join(proj, '.reverie', 'tools.git.json'))).toBe(false);
     const folded = json(['set', '-G', 'tools.git', 'global value, folded', '--fold']);
     expect(folded.result).toEqual({ key: 'tools.git', folded: 1 });
+    expect(fs.readdirSync(path.join(dataDir, 'store', '_replies'))).toEqual([]);
+  });
+});
+
+describe('a thread in the global store names the global scope (review of #331, R2)', () => {
+  it('inside a project: get says -G, stale marks it beside a project thread, MCP refuses the default-scope fold', async () => {
+    expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
+    await globalReplies('tools.git', 5);
+    await replies('arch.api', ['note', 'note', 'note', 'note', 'note']);
+    expect(rvr(['get', 'tools.git']).stdout).toMatch(/ set -G tools\.git <value> --fold`\.\n$/);
+    const stale = rvr(['stale', '100']).stdout;
+    expect(stale).toMatch(/tools\.git\s+5 replies \[global\]\n/);
+    expect(stale).toMatch(/arch\.api\s+5 replies\n/);
+    expect(stale).toContain('For one marked [global], add -G to both.');
+    const due = json(['stale', '100']).result?.due as { key: string; store: string }[];
+    expect(due.map(d => [d.key, d.store]).sort()).toEqual([['arch.api', 'project'], ['tools.git', 'global']]);
+
+    const s = await (session = await openMcpSession({ cwd: proj, env: env() }));
+    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);
+    const mcpStale = text(await s.call('reverie_stale', { days: 100 }));
+    expect(mcpStale).toContain('tools.git  (5 replies) [global]');
+    expect(mcpStale).toContain('For one marked [global], use scope "global".');
+    const refused = await s.call('reverie_set', { key: 'tools.git', value: 'project value', fold: true });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain('only in the global store, with its thread (5 replies)');
+    expect(fs.existsSync(path.join(proj, '.reverie', 'tools.git.json'))).toBe(false);
+  });
+
+  it('outside a project: the command get and stale print is the one that folds', async () => {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
+    await globalReplies('tools.git', 5);
+    expect(rvr(['get', 'tools.git'], '', outside).stdout).toMatch(/ set -G tools\.git <value> --fold`\.\n$/);
+    expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G <key>`.* set -G <key> <value> --fold`\.\n/);
+
+    const s = await (session = await openMcpSession({ cwd: outside, env: env() }));
+    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);
+    expect(text(await s.call('reverie_stale', { days: 100 }))).toContain('reverie_set it with fold: true and scope "global".');
+    expect(text(await s.call('reverie_set', { key: 'tools.git', value: 'folded', fold: true, scope: 'global' }))).toContain("Folded 5 replies into 'tools.git'.");
     expect(fs.readdirSync(path.join(dataDir, 'store', '_replies'))).toEqual([]);
   });
 });
@@ -186,7 +252,7 @@ describe('due for a fold', () => {
     expect(stale).toContain('<key> <value> --fold');
     const due = json(['stale', '100']).result?.due as Record<string, unknown>[];
     expect(due.map(d => d.key).sort()).toEqual(['arch.api', 'project.status']);
-    expect(due.find(d => d.key === 'arch.api')).toMatchObject({ replies: 5, changed: 0, by: 'ada-e814' });
+    expect(due.find(d => d.key === 'arch.api')).toMatchObject({ store: 'project', replies: 5, changed: 0, by: 'ada-e814' });
 
     // Folded: the tag and the listing are gone.
     expect(rvr(['set', 'arch.api', 'the api, with the notes', '--fold']).status).toBe(0);

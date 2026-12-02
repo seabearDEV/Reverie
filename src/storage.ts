@@ -340,10 +340,14 @@ export function setValueWithMeta(
       if (fold) {
         // Every other key the store holds keeps its thread: one that folds to
         // this key's (NFC vs NFD, a case twin on a disk that keeps both)
-        // spares it, so a fold never takes another post's replies.
+        // spares it, so a fold never takes another post's replies. The key
+        // as the store lists it is this entry, not another: on a disk that
+        // folds names (APFS), `café` typed in NFC opens the file stored in
+        // NFD (#305 L23, review of #331 R1). Asked of this write's scan.
+        const spelled = storedSpellingOf(effectiveScope, key) ?? key;
         folding = repliesGoing(dir, key, () => {
-          const others = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])].filter(k => k !== key);
-          return threadOwners(effectiveScope, others, [key], key);
+          const others = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])].filter(k => k !== key && k !== spelled);
+          return threadOwners(effectiveScope, others, [key], spelled);
         }, true);
       }
     }

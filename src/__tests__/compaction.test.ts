@@ -16,7 +16,10 @@ import path from 'path';
 import {
   composeContext, contextJsonResult, contextLines, MCP_HINTS, type ComposeOptions, type ContextPayload,
 } from '../commands/context';
-import { dueSummary, dueThreads, foldDueNote, foldRefusal, foldedLine, localReadCounts, threadFoldDue } from '../compaction';
+import {
+  dueFoldHint, dueStoreMark, dueSummary, dueThreads, foldDueNote, foldRefusal, foldedLine, localReadCounts, threadFoldDue, type DueThread,
+} from '../compaction';
+import { retiredLeftNote } from '../reply';
 import { setValueWithMeta } from '../storage';
 import { clearStoreCaches } from '../store';
 import { clearAuditLogCache } from '../utils/audit';
@@ -197,7 +200,18 @@ describe('a store on disk', () => {
       expect(r.folded?.done).toBe(1);
       expect(r.folded?.left.map(l => l.path)).toEqual([stuck]);
       expect(onDisk().entries).toEqual({ k: 'v2' });
-      expect(foldedLine('k', r.folded!)).toBe("Folded 1 reply into 'k'.");
+      expect(foldedLine('k', r.folded!)).toBe("Folded 1 of 2 replies into 'k'.");
+    });
+
+    it('a key typed in another form than it is stored folds its thread, on a disk that opens the same file (review of #331, R1)', () => {
+      const nfc = 'arch.caf\u00e9';
+      const nfd = 'arch.cafe\u0301';
+      seed({ entries: { [nfd]: 'v1' } });
+      if (!fs.existsSync(path.join(tmp.storeDir, `${nfc}.json`))) return;   // ext4: two entries; the twin test covers that disk
+      put(nfd, 'note');
+      expect(foldRefusal(nfc, 'global')).toBeUndefined();
+      expect(setValueWithMeta(nfc, 'v2', 'global', { fold: true }).folded).toEqual({ done: 1, left: [] });
+      expect(names()).toEqual([]);
     });
 
     it('a twin key the store keeps spares the thread (on a disk that keeps both Unicode forms)', () => {
@@ -239,8 +253,39 @@ describe('a store on disk', () => {
         .toMatch(/^Due for a fold: rewrite the entry to take in what these replies settled, then `\S+ set arch\.api <value> --fold`\.$/);
       expect(foldDueNote("it's a key", 'project', 'cli')).toContain(` set 'it'\\''s a key' <value> --fold\``);
       expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true.');
-      // No project here: the global store is the one a default write goes to, so no -G.
-      expect(foldDueNote('arch.api', 'global', 'cli')).not.toContain(' -G');
+    });
+
+    it('a post in the global store always names the global scope (review of #331, R2)', () => {
+      // Outside a project a default-scope write is refused (#99); inside one it goes to the project's store.
+      expect(foldDueNote('arch.api', 'global', 'cli')).toMatch(/ set -G arch\.api <value> --fold`\.$/);
+      expect(foldDueNote('arch.api', 'global', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true and scope "global".');
+    });
+  });
+
+  describe('the hint under the threads stale lists', () => {
+    const d = (key: string, store: 'project' | 'global'): DueThread => ({ key, store, replies: 5, changed: 0, last: { created: AUG_28, by: 'ada-e814' } });
+
+    it('names the global scope when every thread is global, marks global ones when the list is mixed', () => {
+      const proj = [d('a', 'project')];
+      const glob = [d('a', 'global'), d('b', 'global')];
+      const mixed = [d('a', 'project'), d('b', 'global')];
+      expect(dueFoldHint(proj, 'cli')).toMatch(/get <key>`.* set <key> <value> --fold`\.$/);
+      expect(dueFoldHint(glob, 'cli')).toMatch(/get -G <key>`.* set -G <key> <value> --fold`\.$/);
+      expect(dueFoldHint(mixed, 'cli')).toMatch(/ set <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
+      expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.');
+      expect(dueFoldHint(glob, 'mcp')).toContain('reverie_get it with scope "global"');
+      expect(dueFoldHint(glob, 'mcp')).toEndWith('reverie_set it with fold: true and scope "global".');
+      expect(dueFoldHint(mixed, 'mcp')).toEndWith('fold: true. For one marked [global], use scope "global".');
+      expect(glob.map(x => dueStoreMark(x, glob))).toEqual(['', '']);
+      expect(mixed.map(x => dueStoreMark(x, mixed))).toEqual(['', ' [global]']);
+    });
+  });
+
+  describe('retiredLeftNote', () => {
+    it('words an older verified reply and an older handoff note apart', () => {
+      const left = { path: path.join(tmp.storeDir, REPLIES_DIR, 'k@x.json'), reason: 'EACCES' };
+      expect(retiredLeftNote(left, 'verified')).toMatch(/was left: EACCES\. It is an older verified reply on this thread; the new one is the latest\.$/);
+      expect(retiredLeftNote(left, 'note')).toMatch(/It is one of your older handoff notes; the banner still leads with your newest\.$/);
     });
   });
 
@@ -275,7 +320,7 @@ describe('a store on disk', () => {
       const due = dueThreads('global', flat, reads);
       expect(due.map(d => d.key)).toEqual(['arch.c', 'project.status', 'arch.b', 'arch.a']);
       expect(asked).toHaveLength(1);
-      expect(due.find(d => d.key === 'project.status')).toMatchObject({ replies: 1, changed: 1, last: { by: 'ada-e814' } });
+      expect(due.find(d => d.key === 'project.status')).toMatchObject({ store: 'global', replies: 1, changed: 1, last: { by: 'ada-e814' } });
       expect(dueSummary(due[1])).toBe('1 reply, 1 changed');
       expect(dueSummary(due[2])).toBe('6 replies');
     });
