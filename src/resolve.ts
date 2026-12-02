@@ -33,7 +33,7 @@ import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
-import { classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
+import { StoreFileChangedError, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal } from './reply';
 
@@ -507,7 +507,10 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
     // #215 review R1: a store error can come after the post was written (the
     // even epoch, the cache). Then the file holds the kept side, and the
     // note is the only copy of the other: it stays, and the caller says so.
-    const now = readRaw(conflict.path);
+    // #329 C1: the gate's refusal comes before anything is written, even
+    // when the file was resolved to the same side meanwhile (git checkout,
+    // a second resolve): that file is not this command's, nor its note.
+    const now = err instanceof StoreFileChangedError ? undefined : readRaw(conflict.path);
     const parsed = now === undefined ? null : parseEntryWrapper(now);
     if (parsed !== null && JSON.stringify(parsed.value) === JSON.stringify(kept.value)) {
       hooks.written?.(noteName);

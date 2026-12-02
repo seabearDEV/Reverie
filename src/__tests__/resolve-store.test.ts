@@ -10,7 +10,7 @@
 // - A sidecar is replaced with its merge, under the same byte check.
 import fs from 'fs';
 import path from 'path';
-import { keepEntrySide, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
+import { keepEntrySide, keptAsideText, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
 import { resolveConflict } from '../commands/resolve';
 import { getBinaryName } from '../utils/binaryName';
 import { updateStore } from '../store';
@@ -177,6 +177,62 @@ describe('only the conflict that was read is replaced', () => {
     vi.restoreAllMocks();
     expect(changed).toBe(true);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toContain('<<<<<<< HEAD');
+    expect(replies()).toEqual([]);
+  });
+
+  /** Resolve k.json to `value` (git checkout --ours, or a second resolve) as the store takes its lock. */
+  function resolvedAtTheLock(value: string, updated: number): { text: string; changed: () => boolean } {
+    const text = serializeEntryWrapper({ value, meta: { created: T0, updated } });
+    const lockPath = `${tmp.storeDir}.lock`;
+    const realOpen = fs.openSync.bind(fs);
+    let changed = false;
+    vi.spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (!changed && String(p) === lockPath) {
+        changed = true;
+        fs.writeFileSync(file('k.json'), text);
+      }
+      return (realOpen as (...args: unknown[]) => number)(p, ...rest);
+    }) as typeof fs.openSync);
+    return { text, changed: () => changed };
+  }
+
+  it('a file resolved to the same side at the lock: refused, not said written, the note taken back (#329 C1)', () => {
+    const c = conflicted('k', 'main side', 'feat side');
+    const at = resolvedAtTheLock('main side', T0 + 2000);
+    const written: (string | undefined)[] = [];
+    expect(() => keepEntrySide(c, 'ours', 'rvr', { written: n => written.push(n) })).toThrow(StoreFileChangedError);
+    vi.restoreAllMocks();
+    expect(at.changed()).toBe(true);
+    expect(written).toEqual([]);
+    expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(at.text);
+    expect(replies()).toEqual([]);
+  });
+
+  it('two resolves keeping one side leave one note: the second takes back only its own (#329 C1)', () => {
+    const c = conflicted('k', 'main side', 'feat side');
+    // The first resolve's note, the same key, time, writer and text as the second's.
+    const first = writeReply(tmp.storeDir, { key: 'k', type: 'note', text: keptAsideText(c, 'theirs', 'rvr'), by: WHO, now: T0 + 1000 });
+    const at = resolvedAtTheLock('main side', T0 + 2000);
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(StoreFileChangedError);
+    vi.restoreAllMocks();
+    expect(at.changed()).toBe(true);
+    expect(fs.readdirSync(path.join(tmp.storeDir, REPLIES_DIR))).toEqual([first.name]);
+    expect(replies()).toEqual([`k@${T0 + 1000}:${WHO}:feat side\n[the side \`rvr resolve\` did not keep: theirs (feat)]`]);
+  });
+
+  it('the CLI gives only the refusal: no "written before the error" warning (#329 C1)', () => {
+    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    const at = resolvedAtTheLock('main side', T0 + 2000);
+    const said: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    resolveConflict('k', { keep: 'ours', global: true });
+    vi.restoreAllMocks();
+    expect(at.changed()).toBe(true);
+    expect(said.join('\n')).not.toContain('written before the error');
+    expect(said.join('\n')).toContain('changed while the command ran');
+    expect(said.join('\n')).toContain('nothing was written. Run it again.');
+    expect(process.exitCode).toBe(1);
     expect(replies()).toEqual([]);
   });
 
