@@ -96,6 +96,16 @@ describe('rvr set --fold', () => {
     expect(rvr(['get', 'arch.api', '-p']).stdout.trim()).toBe('the api, v3');
   });
 
+  it('an alias refused alone (#305 L28) still folds, and the result says so', async () => {
+    await replies('arch.api', ['note', 'note']);
+    // An alias named after an entry is refused alone with --confirm; the value and the flag are written.
+    const r = json(['set', 'arch.api', 'v2', '--confirm', '-a', 'arch.other', '--fold']);
+    expect(r.status).toBe(1);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(r.result).toEqual({ key: 'arch.api', confirm: true, folded: 2 });
+    expect(listed()).toEqual([]);
+  });
+
   it('refuses, writing nothing: the handoff key, a batch, a fold with no value', async () => {
     await replies('arch.api', ['note']);
     expect(rvr(['reply', 'context.next_session', 'where things stand']).status).toBe(0);

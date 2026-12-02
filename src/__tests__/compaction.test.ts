@@ -18,6 +18,7 @@ import {
 } from '../commands/context';
 import { dueSummary, dueThreads, foldRefusal, foldedLine, localReadCounts } from '../compaction';
 import { setValueWithMeta } from '../storage';
+import { clearStoreCaches } from '../store';
 import { clearAuditLogCache } from '../utils/audit';
 import {
   FOLD_DUE_REPLIES, REPLIES_DIR, formatReplyTag, isFoldDue, verifiedRetiredBy, writeReply, type ThreadSummary,
@@ -205,6 +206,7 @@ describe('a store on disk', () => {
       seed({ entries: { [nfc]: 'one' } });
       if (fs.existsSync(path.join(tmp.storeDir, `${nfd}.json`))) return;   // APFS, HFS+: one file; no twin can be stored
       fs.writeFileSync(path.join(tmp.storeDir, `${nfd}.json`), JSON.stringify({ value: 'two' }));
+      clearStoreCaches();   // written in the seed's mtime tick: the scan's fast skip must not miss it
       put(nfc, 'note');
       expect(foldRefusal(nfc, 'global')?.message).toContain('would share one thread');
       // Under the lock too, should the twin land after the check.
