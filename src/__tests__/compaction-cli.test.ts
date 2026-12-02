@@ -166,6 +166,14 @@ describe('due for a fold', () => {
     expect(page).toMatch(/project\.status: v1 \(1 reply, last \S+ by ada-e814, fold due\)/);
     expect(page).toMatch(/arch\.api: the api \(5 replies, last \S+ by ada-e814, fold due\)/);
     expect(page).toMatch(/arch\.other: o \(1 reply, last \S+ by ada-e814\)\n/);
+    // get says so under the thread: text, -p (stderr), JSON.
+    expect(rvr(['get', 'arch.api']).stdout).toMatch(/\(note\): note \d+\nDue for a fold: rewrite the entry .* set arch\.api <value> --fold`\.\n$/);
+    const plain = rvr(['get', 'project.status', '-p']);
+    expect(plain.stdout).toBe('v1\n');
+    expect(plain.stderr).toContain("note: Due for a fold: rewrite the entry to take in what these replies settled, then `");
+    expect(json(['get', 'project.status']).result).toMatchObject({ 'project.status': 'v1', _foldDue: true });
+    expect(json(['get', 'arch.other']).result).not.toHaveProperty('_foldDue');
+    expect(rvr(['get', 'arch.other']).stdout).not.toContain('Due for a fold');
     const replies2 = json(['context']).result?.replies as Record<string, { due?: boolean }>;
     expect(replies2['project.status'].due).toBe(true);
     expect(replies2['arch.other']).not.toHaveProperty('due');
@@ -200,6 +208,9 @@ describe('MCP', () => {
     const stale = text(await s.call('reverie_stale', { days: 100 }));
     expect(stale).toContain('No entries older than 100 days.\n\n2 threads due for a fold:\narch.api  (5 replies)\nproject.status  (1 reply, 1 changed)');
     expect(stale).toContain('reverie_set it with fold: true');
+
+    expect(text(await s.call('reverie_get', { key: 'arch.api' }))).toMatch(/\nDue for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true\.$/);
+    expect(text(await s.call('reverie_get', { key: 'arch.other' }))).not.toContain('Due for a fold');
 
     const retired = text(await s.call('reverie_reply', { key: 'arch.api', text: 'ok', type: 'verified', commit: 'def5678' }));
     expect(retired).toContain('Removed 1 older verified reply.');

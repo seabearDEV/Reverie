@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 
 import { loadData, getValue, getValueWithStore, setValue, setValueWithMeta, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
-import { dueHeading, dueSummary, dueThreads, foldLeftNote, foldRefusal, foldedLine } from "./compaction";
+import { dueHeading, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
 import { isValidEntryKey } from "./utils/directoryStore";
 import {
   flattenObject,
@@ -837,8 +837,11 @@ server.tool(
         // own notes, so nothing a reply says sits between the value and a
         // warning about it. A reply file that cannot be read gets a block of
         // its own, as an unreadable store file does, and never fails the read.
-        const thread = threadFor(isHandoffKey(resolvedKey) ? handoffStoreOf(lookupScope) : found.store, resolvedKey);
+        const threadStore = isHandoffKey(resolvedKey) ? handoffStoreOf(lookupScope) : found.store;
+        const thread = threadFor(threadStore, resolvedKey);
         const replyLines = threadLines(thread.replies);
+        // #227: a thread due for a fold says so under it, with what to call.
+        if (threadFoldDue(resolvedKey, thread.replies, lookupScope)) replyLines.push(foldDueNote(resolvedKey, threadStore, 'mcp'));
         const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
         return response;

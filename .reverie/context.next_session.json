@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 9 (#227 compaction: set --fold, verified retirement, fold due tag, stale section) is open as PR #331, unreviewed. NEXT: the rule-4 review of #331 (one review, one fix round, a confirmation pass), then the owner merges. After it: slice 8 (#226 open questions; #226 was reopened, the #319 merge had marked it done), then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out locally whenever the test-file set changes (context.bunTestCompat LOAD): not code, CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — Slice 9 (#227 compaction: set --fold, verified retirement, the fold-due tag, a fold-due line under the thread in get, the stale section) is open as PR #331, unreviewed. NEXT: the rule-4 review of #331 (one review, one fix round, a confirmation pass), then the owner merges. After it: slice 8 (#226 open questions; #226 was reopened, the #319 merge had marked it done), then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out in local full runs depending on which test files are in the suite: #305 F25 and context.bunTestCompat LOAD; not product code, CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796244574492
+    "updated": 1796246041102
   }
 }

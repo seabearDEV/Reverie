@@ -16,7 +16,7 @@ import path from 'path';
 import {
   composeContext, contextJsonResult, contextLines, MCP_HINTS, type ComposeOptions, type ContextPayload,
 } from '../commands/context';
-import { dueSummary, dueThreads, foldRefusal, foldedLine, localReadCounts } from '../compaction';
+import { dueSummary, dueThreads, foldDueNote, foldRefusal, foldedLine, localReadCounts, threadFoldDue } from '../compaction';
 import { setValueWithMeta } from '../storage';
 import { clearStoreCaches } from '../store';
 import { clearAuditLogCache } from '../utils/audit';
@@ -212,6 +212,35 @@ describe('a store on disk', () => {
       // Under the lock too, should the twin land after the check.
       expect(setValueWithMeta(nfc, 'one again', 'global', { fold: true }).folded).toEqual({ done: 0, left: [] });
       expect(names()).toHaveLength(1);
+    });
+  });
+
+  describe('what get says under a thread due for a fold', () => {
+    const r = (type: 'note' | 'changed' | 'verified', n = 1) => Array.from({ length: n }, () => ({ type }));
+
+    it('counts the replies get read; asks the pinned set only when it decides', () => {
+      seed({ entries: { k: 'v' } });
+      expect(threadFoldDue('arch.x', r('note', 4), 'global')).toBe(false);
+      expect(threadFoldDue('arch.x', r('note', 5), 'global')).toBe(true);
+      expect(threadFoldDue('arch.x', r('changed', 2), 'global')).toBe(false);
+      expect(threadFoldDue('project.inFlight', r('changed'), 'global')).toBe(true);
+      expect(threadFoldDue('context.next_session', r('note', 9), 'global')).toBe(false);
+      expect(threadFoldDue('arch.x', [], 'global')).toBe(false);
+    });
+
+    it('follows the store\'s pinned set (system.bootstrap.pinned), as the front page does', () => {
+      seed({ entries: { system: { bootstrap: { pinned: 'arch' } } } });
+      expect(threadFoldDue('arch.x', r('changed'), 'global')).toBe(true);
+      expect(threadFoldDue('project.inFlight', r('changed'), 'global')).toBe(false);
+    });
+
+    it('names the command; a key that is not a plain word is quoted for the shell', () => {
+      expect(foldDueNote('arch.api', 'project', 'cli'))
+        .toMatch(/^Due for a fold: rewrite the entry to take in what these replies settled, then `\S+ set arch\.api <value> --fold`\.$/);
+      expect(foldDueNote("it's a key", 'project', 'cli')).toContain(` set 'it'\\''s a key' <value> --fold\``);
+      expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true.');
+      // No project here: the global store is the one a default write goes to, so no -G.
+      expect(foldDueNote('arch.api', 'global', 'cli')).not.toContain(' -G');
     });
   });
 

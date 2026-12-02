@@ -30,7 +30,7 @@ import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
 import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { repliesPhrase, replyLeftNote, type CascadeOutcome } from '../utils/replies';
-import { foldLeftNote, foldRefusal, foldedLine } from '../compaction';
+import { foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from '../compaction';
 import { threadFor, threadJson, threadLines, threadPointer } from '../utils/threadView';
 import { handoffPostWarning, handoffStoreOf, isHandoffKey, orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
 import { HANDOFF_KEY } from '../utils/handoff';
@@ -1062,18 +1062,23 @@ function displaySubtree(key: string, value: Record<string, CodexValue>, aliasMap
  * what joins the result as `_replies`. A reply file that cannot be read is
  * warned about in every mode and never fails the read.
  */
-function showThread(key: string, store: EntryStore, mode: 'text' | 'plain' | 'json'): { _replies?: ReturnType<typeof threadJson> } {
+function showThread(key: string, store: EntryStore, mode: 'text' | 'plain' | 'json', scope: Scope | undefined): { _replies?: ReturnType<typeof threadJson>; _foldDue?: true } {
   const thread = threadFor(store, key);
   warnUnreadableReplies(thread.unreadable, mode);
   if (thread.replies.length === 0) return {};
-  if (mode === 'json') return { _replies: threadJson(thread.replies) };
+  // #227: a thread due for a fold says so under it, with the command; JSON
+  // says `_foldDue: true` beside `_replies` (no key starts with `_`).
+  const due = threadFoldDue(key, thread.replies, scope);
+  if (mode === 'json') return { _replies: threadJson(thread.replies), ...(due && { _foldDue: true as const }) };
   if (mode === 'plain') {
     const pointer = threadPointer(key, thread.replies);
     if (pointer !== undefined) console.error(pointer);
+    if (due) console.error(`note: ${foldDueNote(key, store, 'cli')}`);
     return {};
   }
   console.log('');
   for (const line of threadLines(thread.replies)) console.log(line);
+  if (due) console.log(foldDueNote(key, store, 'cli'));
   return {};
 }
 
@@ -1194,7 +1199,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
           return;
         }
       }
-      setResult({ [key]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json') });
+      setResult({ [key]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json', lookupScope) });
     }
     return;
   }
@@ -1289,7 +1294,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     } else {
       displayEntries({ [key]: decryptedDisplay }, aliasMap);
     }
-    showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text');
+    showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text', lookupScope);
     return;
   }
 
@@ -1324,7 +1329,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
 
   if (options.plain) {
     console.log(isEncrypted(strValue) ? '[encrypted]' : displayValue);
-    showThread(key, threadStoreOf(key, found.store, lookupScope), 'plain');
+    showThread(key, threadStoreOf(key, found.store, lookupScope), 'plain', lookupScope);
     return;
   }
 
@@ -1337,7 +1342,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     printWarning(`Entry not updated recently${staleTag}`);
   }
 
-  showThread(key, threadStoreOf(key, found.store, lookupScope), 'text');
+  showThread(key, threadStoreOf(key, found.store, lookupScope), 'text', lookupScope);
 }
 
 export async function editEntry(key: string, options: { decrypt?: boolean, global?: boolean, passwordFile?: string } = {}): Promise<void> {

@@ -9,25 +9,27 @@
  *   and removes them after the write; this module refuses a fold before the
  *   value lands and words what happened, for both surfaces.
  * - A thread is due for a fold at five replies, or at any `changed` reply on
- *   a pinned post (isFoldDue, utils/replies.ts). The front page tags it, and
- *   `stale` lists the threads due (dueThreads).
+ *   a pinned post (isFoldDue, utils/replies.ts). The front page tags it,
+ *   `get` says so under the thread (foldDueNote), and `stale` lists the
+ *   threads due (dueThreads).
  * - Superseded replies retire on their own when the new one is written: a
  *   writer's older handoff notes, and older `verified` replies (reply.ts).
  */
 import path from 'path';
-import { type Scope, loadEntries } from './store';
+import { type Scope, hasProjectStore, loadEntries } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { ReplyRefusal, isHandoffKey, threadTwinRefusal } from './reply';
 import { HANDOFF_KEY } from './utils/handoff';
 import { storedSpellingOf } from './utils/keyCollision';
-import { foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome } from './utils/replies';
+import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
+import { getBinaryName } from './utils/binaryName';
 import { displayPath } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
-import { getValueWithStore } from './storage';
+import { getValue, getValueWithStore } from './storage';
 import { debug } from './utils/debug';
-import { resolvePinnedNamespaces, threadLookup } from './commands/context';
+import { PINNED_CONFIG_KEY, resolvePinnedNamespaces, threadLookup } from './commands/context';
 
 // ── The fold ──────────────────────────────────────────────────────────
 
@@ -75,6 +77,50 @@ export function foldLeftNote(left: { path: string; reason: string }): string {
 }
 
 // ── Threads due ───────────────────────────────────────────────────────
+
+/**
+ * The pinned prefixes a front page in `scope` uses: from the store entry
+ * `system.bootstrap.pinned` as a read finds it, else the defaults. Never
+ * fails: a value that cannot be read gives the defaults.
+ */
+function pinnedPrefixesOf(scope: Scope | undefined): string[] {
+  try {
+    const v = getValue(PINNED_CONFIG_KEY, scope);
+    return resolvePinnedNamespaces(typeof v === 'string' ? { [PINNED_CONFIG_KEY]: v } : {}).prefixes;
+  } catch {
+    return resolvePinnedNamespaces({}).prefixes;
+  }
+}
+
+/**
+ * Whether the thread a `get` shows is due for a fold (isFoldDue), counted
+ * from the replies it read. The pinned set is asked only when it decides:
+ * a thread with `changed` replies and fewer than FOLD_DUE_REPLIES.
+ */
+export function threadFoldDue(key: string, replies: readonly Pick<Reply, 'type'>[], scope: Scope | undefined): boolean {
+  if (replies.length === 0) return false;
+  const t = { count: replies.length, changed: replies.filter(r => r.type === 'changed').length };
+  const pinnedDecides = t.count < FOLD_DUE_REPLIES && t.changed > 0;
+  return isFoldDue(key, t, pinnedDecides ? pinnedPrefixesOf(scope) : []);
+}
+
+/** A key as a shell word: bare when it is plain, else single-quoted. */
+function shellWord(s: string): string {
+  return /^[A-Za-z0-9._:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The line `get` prints under a thread due for a fold: what to do, with the
+ * command. Names the global scope when the post is in the global store and a
+ * default-scope write would go to the project's (foldRefusal refuses that).
+ */
+export function foldDueNote(key: string, store: 'project' | 'global', surface: 'cli' | 'mcp'): string {
+  const global = store === 'global' && hasProjectStore();
+  const what = 'Due for a fold: rewrite the entry to take in what these replies settled, then ';
+  return surface === 'cli'
+    ? `${what}\`${getBinaryName()} set${global ? ' -G' : ''} ${shellWord(key)} <value> --fold\`.`
+    : `${what}reverie_set it with fold: true${global ? ' and scope "global"' : ''}.`;
+}
 
 export interface DueThread {
   key: string;
