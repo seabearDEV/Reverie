@@ -51,8 +51,8 @@ function env(): NodeJS.ProcessEnv {
   return e as NodeJS.ProcessEnv;
 }
 
-function rvr(args: string[], cwd = proj) {
-  const r = spawnSync('bun', [CLI, ...args], { cwd, env: env(), input: '' });
+function rvr(args: string[], cwd = proj, extra: Record<string, string> = {}) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd, env: { ...env(), ...extra }, input: '' });
   return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
 }
 
@@ -63,13 +63,13 @@ interface Envelope {
   warnings?: { code: string; message: string }[];
 }
 
-function json(args: string[], cwd = proj): Envelope & { status: number | null } {
-  const r = rvr(['--json', ...args], cwd);
+function json(args: string[], cwd = proj, extra: Record<string, string> = {}): Envelope & { status: number | null } {
+  const r = rvr(['--json', ...args], cwd, extra);
   return { ...(JSON.parse(r.stdout) as Envelope), status: r.status };
 }
 
-function git(args: string[], allowFail = false): string {
-  const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', ...args], { cwd: proj, env: env() });
+function git(args: string[], allowFail = false, cwd = proj): string {
+  const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', ...args], { cwd, env: env() });
   if (r.status !== 0 && !allowFail) throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
   return r.stdout.toString();
 }
@@ -85,20 +85,20 @@ function putRaw(name: string, content: string): void {
 
 const read = (name: string) => fs.readFileSync(path.join(store(), name), 'utf8');
 
-/** A base commit, `feat` and `main` changed from it, and `main` merging `feat` (which conflicts). */
-function merge(base: () => void, feat: () => void, main: () => void, style = 'merge'): void {
+/** A base commit, `feat` and `main` changed from it, and `main` merging `feat` (which conflicts), in the repository at `cwd`. */
+function merge(base: () => void, feat: () => void, main: () => void, style = 'merge', cwd = proj): void {
   base();
-  git(['add', '-A']);
-  git(['commit', '-qm', 'base']);
-  git(['checkout', '-qb', 'feat']);
+  git(['add', '-A'], false, cwd);
+  git(['commit', '-qm', 'base'], false, cwd);
+  git(['checkout', '-qb', 'feat'], false, cwd);
   feat();
-  git(['add', '-A']);
-  git(['commit', '-qm', 'feat']);
-  git(['checkout', '-q', 'main']);
+  git(['add', '-A'], false, cwd);
+  git(['commit', '-qm', 'feat'], false, cwd);
+  git(['checkout', '-q', 'main'], false, cwd);
   main();
-  git(['add', '-A']);
-  git(['commit', '-qm', 'main']);
-  git(['-c', `merge.conflictStyle=${style}`, 'merge', 'feat'], true);
+  git(['add', '-A'], false, cwd);
+  git(['commit', '-qm', 'main'], false, cwd);
+  git(['-c', `merge.conflictStyle=${style}`, 'merge', 'feat'], true, cwd);
 }
 
 /** The replies of the store, as `<key>@<created>:<by>:<text>`. */
@@ -297,6 +297,18 @@ describe('the sidecars', () => {
     expect(JSON.parse(read('_aliases.json'))).toEqual({ y: 'j', z: 'm' });
   });
 
+  it('a sidecar whose markers do not give two valid maps takes its sides from git\'s index', () => {
+    merge(
+      () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
+      () => putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j",\n  "z": "m"\n}'),
+      () => { fs.rmSync(path.join(store(), 'k.json')); putRaw('_aliases.json', '{\n  "y": "j"\n}'); },
+    );
+    // A hand edit inside the hunk: the markers remain, the ours side no longer parses.
+    putRaw('_aliases.json', read('_aliases.json').replace('  "y": "j"\n=======', '  "y":\n======='));
+    const j = json(['resolve', '_aliases']);
+    expect(j.result).toEqual({ file: '.reverie/_aliases.json', store: 'project', kind: 'aliases', merged: { y: 'j', z: 'm' }, removed: { ours: ['x'] } });
+  });
+
   it('says which side removed what, in text', () => {
     merge(
       () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
@@ -343,10 +355,12 @@ describe('the global store', () => {
 
 describe('a modify/delete conflict', () => {
   it('is explained, never written, and fails lint', () => {
+    // A file outside the store in the same state, which only the store's own files may stand for.
+    const pkg = path.join(proj, 'pkg.json');
     merge(
-      () => put('gone.key', 'base', T0),
-      () => fs.rmSync(path.join(store(), 'gone.key.json')),
-      () => put('gone.key', 'changed on main', T0 + HOUR),
+      () => { put('gone.key', 'base', T0); fs.writeFileSync(pkg, '{"v": 1}\n'); },
+      () => { fs.rmSync(path.join(store(), 'gone.key.json')); fs.rmSync(pkg); },
+      () => { put('gone.key', 'changed on main', T0 + HOUR); fs.writeFileSync(pkg, '{"v": 2}\n'); },
     );
     const said = `.reverie/gone.key.json has a modify/delete conflict: theirs deleted 'gone.key' and ours changed it. There are no two values to choose between, `
       + `so \`${BIN} resolve\` writes nothing here. Which to keep is the user's call: keep the entry with \`git add .reverie/gone.key.json\`, `
@@ -360,12 +374,29 @@ describe('a modify/delete conflict', () => {
     expect(keep.error).toEqual({ code: 'INVALID_INPUT', message: said });
     expect(read('gone.key.json')).toBe(serializeEntryWrapper({ value: 'changed on main', meta: { created: T0, updated: T0 + HOUR } }));
 
+    const expected = [{
+      file: '.reverie/gone.key.json', deletedBy: 'theirs',
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+    }];
     const lint = json(['lint']);
     expect(lint.status).toBe(1);
     expect(lint.error?.code).toBe('INVALID_INPUT');
+    expect(lint.result?.modifyDeleteConflicts).toEqual(expected);
+    // Review R3: a GIT_DIR in the environment (a hook sets one) never makes git take the store for the work tree's root.
+    expect(json(['lint'], proj, { GIT_DIR: path.join(proj, '.git') }).result?.modifyDeleteConflicts).toEqual(expected);
+  });
+
+  it('in the global store, when that is a git repository: lint -G fails on it, naming -G (review R6)', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    git(['init', '-q', '-b', 'main'], false, g);
+    const putG = (value: string) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } }));
+    merge(() => putG('base'), () => fs.rmSync(path.join(g, 'gk.json')), () => putG('changed'), 'merge', g);
+    const lint = json(['lint', '-G']);
+    expect(lint.status).toBe(1);
     expect(lint.result?.modifyDeleteConflicts).toEqual([{
-      file: '.reverie/gone.key.json', deletedBy: 'theirs',
-      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+      file: path.join(g, 'gk.json'), deletedBy: 'theirs',
+      fix: `Which to keep is the user's call: keep the file with \`git add ${path.join(g, 'gk.json')}\`, or drop it with \`${BIN} rm -G gk\`, then \`git rm ${path.join(g, 'gk.json')}\`.`,
     }]);
   });
 });

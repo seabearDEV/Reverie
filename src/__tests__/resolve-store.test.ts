@@ -11,6 +11,8 @@
 import fs from 'fs';
 import path from 'path';
 import { keepEntrySide, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
+import { resolveConflict } from '../commands/resolve';
+import { getBinaryName } from '../utils/binaryName';
 import { updateStore } from '../store';
 import { serializeEntryWrapper } from '../utils/directoryStore';
 import { KeyCollisionError } from '../utils/keyCollision';
@@ -62,6 +64,12 @@ function conflicted(key: string, ours: string, theirs: string): EntryConflict {
   const c = readConflict(key, 'global');
   if (c.kind !== 'entry') throw new Error(`expected an entry conflict, got ${c.kind}`);
   return c;
+}
+
+/** The error a full disk gives a rename. */
+function enospc(from: fs.PathLike, to: fs.PathLike): Error {
+  return Object.assign(new Error(`ENOSPC: no space left on device, rename '${String(from)}' -> '${String(to)}'`),
+    { code: 'ENOSPC', errno: -28, syscall: 'rename', path: String(from), dest: String(to) });
 }
 
 /** The reply files of the store, as `<key>@<created>:<text>`. */
@@ -172,6 +180,44 @@ describe('only the conflict that was read is replaced', () => {
     expect(replies()).toEqual([]);
   });
 
+  it('an error after the kept side was written keeps the note: the side not kept is never lost (review R1)', () => {
+    const c = conflicted('k', 'main side', 'feat side');
+    // The commit lands; the even epoch after it does not.
+    const realRename = fs.renameSync.bind(fs);
+    let epochs = 0;
+    vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to).endsWith('_epoch.json') && ++epochs === 2) throw enospc(from, to);
+      realRename(from, to);
+    }) as typeof fs.renameSync);
+    const written: (string | undefined)[] = [];
+    expect(() => keepEntrySide(c, 'ours', 'rvr', { written: n => written.push(n) })).toThrow();
+    vi.restoreAllMocks();
+    expect(epochs).toBe(2);
+    expect(JSON.parse(fs.readFileSync(file('k.json'), 'utf8')).value).toBe('main side');
+    expect(replies()).toEqual([`k@${T0 + 1000}:${WHO}:feat side\n[the side \`rvr resolve\` did not keep: theirs (feat)]`]);
+    expect(written).toEqual([expect.stringMatching(/^k@/)]);
+  });
+
+  it('the CLI says so, beside the error', () => {
+    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    const realRename = fs.renameSync.bind(fs);
+    let epochs = 0;
+    vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to).endsWith('_epoch.json') && ++epochs === 2) throw enospc(from, to);
+      realRename(from, to);
+    }) as typeof fs.renameSync);
+    const said: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    resolveConflict('k', { keep: 'ours', global: true });
+    vi.restoreAllMocks();
+    const p = file('k.json');
+    expect(said[0]).toBe(`warning: ours (HEAD) of 'k' was written before the error below, and the other side, theirs (feat), stays a note in its thread: `
+      + `\`${getBinaryName()} get -G k\` shows it. Once the error is dealt with, mark the file resolved: \`git add ${p} ${path.join(tmp.storeDir, REPLIES_DIR)}\`.`);
+    expect(said.slice(1).join('\n')).toMatch(/_epoch\.json.*ENOSPC/);
+    expect(process.exitCode).toBe(1);
+  });
+
   it('an entry under the key refuses the write as `set` does, and the note is taken back', () => {
     seed({ entries: { k: { sub: 'child' } } });
     const c = conflicted('k', 'a', 'b');
@@ -228,6 +274,22 @@ describe('the store gate', () => {
   });
 });
 
+describe('the sidecar gate', () => {
+  const aliases = '{\n<<<<<<< HEAD\n  "a": "x"\n=======\n  "b": "y"\n>>>>>>> feat\n}';
+  const confirm = '{\n<<<<<<< HEAD\n  "x": true\n=======\n  "y": true\n>>>>>>> feat\n}';
+
+  it('opens only for the sidecar it names: the other one, conflicted too, is still refused', () => {
+    fs.writeFileSync(file('_aliases.json'), aliases);
+    fs.writeFileSync(file('_confirm.json'), confirm);
+    expect(() => updateStore(cur => ({ ...cur, aliases: { a: 'x' }, confirm: { x: true }, resolveSidecar: { kind: 'aliases', raw: aliases } }), 'global'))
+      .toThrow(StoreUnreadableError);
+    expect(() => updateStore(cur => ({ ...cur, aliases: { a: 'x' }, confirm: { x: true }, resolveSidecar: { kind: 'confirm', raw: confirm } }), 'global'))
+      .toThrow(StoreUnreadableError);
+    expect(fs.readFileSync(file('_aliases.json'), 'utf8')).toBe(aliases);
+    expect(fs.readFileSync(file('_confirm.json'), 'utf8')).toBe(confirm);
+  });
+});
+
 describe('merging a conflicted sidecar', () => {
   const aliasConflict = '{\n<<<<<<< HEAD\n  "ma": "arch.store"\n=======\n  "fa": "k2",\n  "st": "arch.store"\n>>>>>>> feat\n}';
 
@@ -248,6 +310,22 @@ describe('merging a conflicted sidecar', () => {
     expect(c.base).toEqual({ x: 'k', y: 'j' });
     expect(mergeSidecar(c, undefined)).toEqual({ kind: 'aliases', store: 'global', merged: { y: 'j', z: 'm' }, dropped: [], removed: { ours: ['x'], theirs: [] } });
     expect(JSON.parse(fs.readFileSync(file('_aliases.json'), 'utf8'))).toEqual({ y: 'j', z: 'm' });
+  });
+
+  it('only what the side not kept changed is said to be left out of it (review R2)', () => {
+    // Ours changed a, theirs b; both changed c, differently: one clash.
+    fs.writeFileSync(file('_aliases.json'), '{\n<<<<<<< HEAD\n  "a": "k3",\n  "b": "k2",\n  "c": "k6"\n||||||| base\n'
+      + '  "a": "k1",\n  "b": "k2",\n  "c": "k5"\n=======\n  "a": "k1",\n  "b": "k4",\n  "c": "k7"\n>>>>>>> feat\n}\n');
+    const c = readConflict('_aliases', 'global') as SidecarConflict;
+    expect(c.clashes).toEqual([{ kind: 'name', name: 'c', ours: 'k6', theirs: 'k7' }]);
+    expect(mergeSidecar(c, 'ours')).toMatchObject({ merged: { a: 'k3', b: 'k4', c: 'k6' }, dropped: ['c'] });
+  });
+
+  it('the same merge, the other side kept', () => {
+    fs.writeFileSync(file('_aliases.json'), '{\n<<<<<<< HEAD\n  "a": "k3",\n  "b": "k2",\n  "c": "k6"\n||||||| base\n'
+      + '  "a": "k1",\n  "b": "k2",\n  "c": "k5"\n=======\n  "a": "k1",\n  "b": "k4",\n  "c": "k7"\n>>>>>>> feat\n}\n');
+    const c = readConflict('_aliases', 'global') as SidecarConflict;
+    expect(mergeSidecar(c, 'theirs')).toMatchObject({ merged: { a: 'k3', b: 'k4', c: 'k7' }, dropped: ['c'] });
   });
 
   it('a confirmation list is the union: no flag either side has is dropped', () => {

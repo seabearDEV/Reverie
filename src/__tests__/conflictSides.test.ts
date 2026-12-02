@@ -5,6 +5,7 @@
 // diff3 and zdiff3.
 import { splitConflict } from '../utils/conflictSides';
 import { aliasClashes, mergeAliases } from '../resolve';
+import { unmergedNamed } from '../utils/gitIndex';
 
 /** Two edits of one entry: one hunk per changed line group, `{` and `}` shared. */
 const MERGE = [
@@ -192,5 +193,18 @@ describe('alias maps, name by name', () => {
     const merged = mergeAliases({ a: 'x' }, proto);
     expect(Object.keys(merged).sort()).toEqual(['__proto__', 'a']);
     expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+  });
+});
+
+describe('unmergedNamed (review R5)', () => {
+  const s = { 1: 'a', 2: 'b' };
+  it('the exact name wins over one that differs by case, wherever git lists it', () => {
+    expect(unmergedNamed(new Map([['Foo.json', { 2: 'x' }], ['foo.json', s]]), 'foo.json')).toEqual(['foo.json', s]);
+  });
+  it('else the only name that differs by case alone; none when two do, or none at all', () => {
+    expect(unmergedNamed(new Map([['Foo.json', s]]), 'foo.json')).toEqual(['Foo.json', s]);
+    expect(unmergedNamed(new Map([['Foo.json', s], ['FOO.json', s]]), 'foo.json')).toBeUndefined();
+    expect(unmergedNamed(new Map(), 'foo.json')).toBeUndefined();
+    expect(unmergedNamed(undefined, 'foo.json')).toBeUndefined();
   });
 });

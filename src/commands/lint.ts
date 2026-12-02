@@ -246,15 +246,15 @@ function orphanFix(global: boolean, key = '<key>'): string {
 }
 
 /**
- * #215 step 3: modify/delete conflicts in the project store, the one kind
- * of merge conflict that leaves no markers: the file reads, or is gone, and
- * only git's index says it is unmerged. None outside a project or with -G.
+ * #215 step 3: modify/delete conflicts in the store lint reads (as
+ * lintReplies picks it), the one kind of merge conflict that leaves no
+ * markers: the file reads, or is gone, and only git's index says it is
+ * unmerged. None when that store is in no git work tree.
  */
-function projectDeletions(global: boolean | undefined): UnmergedDeletion[] {
-  if (global || !findProjectFile()) return [];
+function storeDeletions(global: boolean | undefined): UnmergedDeletion[] {
   let dir: string | undefined;
   try {
-    dir = replyStoreDir('project');
+    dir = replyStoreDir(global || !findProjectFile() ? 'global' : 'project');
   } catch {
     dir = undefined;
   }
@@ -270,11 +270,12 @@ function describeDeletion(d: UnmergedDeletion): string {
   return `${displayPath(d.path)}: ${d.deletedBy} deleted it, ${changed} changed it`;
 }
 
-function deletionFix(d?: UnmergedDeletion): string {
+function deletionFix(global: boolean, d?: UnmergedDeletion): string {
   const bin = getBinaryName();
+  const g = global ? ' -G' : '';
   const file = d ? displayPath(d.path) : '<file>';
   const base = d ? path.basename(d.path, '.json') : '<key>';
-  const drop = base.startsWith('_') ? `\`git rm ${file}\`` : `\`${bin} rm ${base}\`, then \`git rm ${file}\``;
+  const drop = base.startsWith('_') ? `\`git rm ${file}\`` : `\`${bin} rm${g} ${base}\`, then \`git rm ${file}\``;
   return `Which to keep is the user's call: keep the file with \`git add ${file}\`, or drop it with ${drop}.`;
 }
 
@@ -430,7 +431,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
 
   // #215 step 3: a modify/delete conflict leaves no markers, so nothing
   // above sees it. A broken merge, like the pairs: it fails the command.
-  const deletions = projectDeletions(options.global);
+  const deletions = storeDeletions(options.global);
 
   if (isJsonMode()) {
     const payload: Record<string, unknown> = {
@@ -451,7 +452,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
-    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(d) }));
+    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, d) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -470,7 +471,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (orphans.length > 0) {
       failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
     } else if (deletions.length > 0) {
-      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(deletions.length === 1 ? deletions[0] : undefined)}`);
+      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`);
     }
     return;
   }
@@ -531,7 +532,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (deletions.length > 0) {
     console.log(color.red(color.bold(`\n${deletionHeadline(deletions.length)}:\n`)));
     for (const d of deletions) console.log(`  ${color.red(describeDeletion(d))}`);
-    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(deletions.length === 1 ? deletions[0] : undefined)}`)}`);
+    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;

@@ -32,7 +32,7 @@ import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
 import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
-import { gitBlob, gitUnmergedFiles, type UnmergedStages } from './utils/gitIndex';
+import { gitBlob, gitUnmergedFiles, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import { classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal } from './reply';
@@ -279,17 +279,9 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
   }
 
   // No markers: a modify/delete conflict, if git says so.
-  const unmerged = gitUnmergedFiles(dir);
-  const filename = `${name}.json`;
-  let stages: UnmergedStages | undefined;
-  let onDisk = filename;
-  for (const [n, s] of unmerged ?? []) {
-    if (n === filename || n.toLowerCase() === filename.toLowerCase()) {
-      stages = s;
-      onDisk = n;
-      break;
-    }
-  }
+  const match = unmergedNamed(gitUnmergedFiles(dir), `${name}.json`);
+  const stages: UnmergedStages | undefined = match?.[1];
+  const onDisk = match?.[0] ?? `${name}.json`;
   if (stages !== undefined && (stages[2] === undefined) !== (stages[3] === undefined)) {
     return { kind: 'deleted', key: onDisk.slice(0, -'.json'.length), store, path: path.join(dir, onDisk), deletedBy: stages[2] === undefined ? 'ours' : 'theirs' };
   }
@@ -457,7 +449,19 @@ function replyTime(ms: number | undefined): number | undefined {
  * be written refuses the whole command; a post that cannot be written takes
  * the note back, so the conflict stays as it was.
  */
-export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, onNoteLeft?: (left: CascadeOutcome['left']) => void): EntryResolution {
+/** What `keepEntrySide` tells its caller on the way out of a failed write. */
+export interface KeepHooks {
+  /** Notes it tried to take back and could not: extra copies of the side not kept. */
+  noteLeft?: (left: CascadeOutcome['left']) => void;
+  /**
+   * The error came after the kept side was written (the epoch, the cache):
+   * the file holds it, so the note stays with it. Called with the note's
+   * filename, or undefined when no note was needed.
+   */
+  written?: (note: string | undefined) => void;
+}
+
+export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, hooks: KeepHooks = {}): EntryResolution {
   const kept = conflict[side];
   const otherSide: Side = side === 'ours' ? 'theirs' : 'ours';
   const other = conflict[otherSide];
@@ -500,6 +504,15 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
       return { ...current, _meta: meta, resolveConflict: { key: conflict.key, raw: conflict.raw, created: kept.created } };
     }, conflict.store);
   } catch (err) {
+    // #215 review R1: a store error can come after the post was written (the
+    // even epoch, the cache). Then the file holds the kept side, and the
+    // note is the only copy of the other: it stays, and the caller says so.
+    const now = readRaw(conflict.path);
+    const parsed = now === undefined ? null : parseEntryWrapper(now);
+    if (parsed !== null && JSON.stringify(parsed.value) === JSON.stringify(kept.value)) {
+      hooks.written?.(noteName);
+      throw err;
+    }
     // The conflict stays as it was: take the note back. One that cannot be
     // removed is an extra copy of a side, never a loss; the caller says so.
     if (noteName !== undefined) {
@@ -509,7 +522,7 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
       } catch (removal) {
         outcome = cascadeNotRun(dir, [noteName], removal);
       }
-      if (outcome.left.length > 0) onNoteLeft?.(outcome.left);
+      if (outcome.left.length > 0) hooks.noteLeft?.(outcome.left);
     }
     throw err;
   }
@@ -560,7 +573,11 @@ export function mergeSidecar(conflict: SidecarConflict, side: Side | undefined):
       else if (t === undefined && o === base[n]) removed.theirs.push(n);
     }
     const gone = new Set([...removed.ours, ...removed.theirs]);
-    dropped = Object.keys(conflict[other]).filter(n => !gone.has(n) && own(merged, n) !== conflict[other][n]).sort();
+    // #215 review R2: only what the side not kept changed can be left out
+    // of it. A name it left as the base has it took the kept side's change.
+    const lost = (n: string): boolean => !gone.has(n) && own(merged, n) !== conflict[other][n]
+      && (conflict.base === undefined || own(conflict.base, n) !== conflict[other][n]);
+    dropped = Object.keys(conflict[other]).filter(lost).sort();
   } else {
     merged = { ...conflict.ours, ...conflict.theirs };
   }

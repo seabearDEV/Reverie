@@ -29,9 +29,23 @@ export function resetGitIndexAvailability(): void {
   gitUnavailable = false;
 }
 
-/** Whether `dir` is inside a git work tree as far as the filesystem says. Copied from trackedKeys.ts. */
+/**
+ * Variables that point git at another repository, index or work tree. With
+ * `GIT_DIR` and no `GIT_WORK_TREE`, git takes the `-C` directory (the store)
+ * for the top of the work tree and lists the repository's root files as the
+ * store's (#215 review R3); a hook's relative `GIT_DIR` points nowhere from
+ * there. Never passed: git finds the store's own repository from the store.
+ */
+const RELOCATING = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of RELOCATING) delete env[name];
+  return env;
+}
+
+/** Whether `dir` is inside a git work tree as far as the filesystem says. Adapted from trackedKeys.ts. */
 function inGitWorkTree(dir: string): boolean {
-  if (process.env.GIT_DIR) return true;
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return true;
     if (path.dirname(d) === d) return false;
@@ -53,8 +67,8 @@ function git(dir: string, args: string[]): Buffer | undefined {
     r = spawnSync('git', ['-C', path.resolve(dir), '-c', 'core.fsmonitor=false', ...args], {
       cwd: spawnDir(dir),
       // Bun gives a child the environment the process started with unless
-      // one is passed (context.bunSpawnEnv).
-      env: process.env,
+      // one is passed (context.bunSpawnEnv): this one, without RELOCATING.
+      env: gitEnv(),
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: MAX_BLOB_BYTES,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -132,4 +146,18 @@ export function unmergedDeletions(dir: string): UnmergedDeletion[] {
     out.push({ path: path.join(dir, name), deletedBy: stages[2] === undefined ? 'ours' : 'theirs' });
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * The unmerged file `filename` names, from `gitUnmergedFiles`: the file of
+ * that exact name, else the only one that differs from it by case alone (a
+ * disk that folds case stores the key as first written). Undefined when
+ * there is none, or more than one by case alone (#215 review R5).
+ */
+export function unmergedNamed(unmerged: Map<string, UnmergedStages> | undefined, filename: string): [string, UnmergedStages] | undefined {
+  if (unmerged === undefined) return undefined;
+  const exact = unmerged.get(filename);
+  if (exact !== undefined) return [filename, exact];
+  const folded = [...unmerged].filter(([n]) => n.toLowerCase() === filename.toLowerCase());
+  return folded.length === 1 ? folded[0] : undefined;
 }

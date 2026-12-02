@@ -132,11 +132,18 @@ function showEntry(c: EntryConflict): unknown {
 function keepEntry(c: EntryConflict, side: Side): unknown {
   const bin = getBinaryName();
   const left: { path: string; reason: string }[] = [];
+  let written: { note: string | undefined } | undefined;
   let outcome;
   try {
-    outcome = keepEntrySide(c, side, bin, l => left.push(...l));
+    outcome = keepEntrySide(c, side, bin, { noteLeft: l => left.push(...l), written: note => { written = { note }; } });
   } catch (err) {
     for (const l of left) warn(`The note ${displayPath(l.path)} could not be taken back (${l.reason}): it is an extra copy of the side not kept, in the thread of '${c.key}'.`);
+    if (written !== undefined) {
+      const other: Side = side === 'ours' ? 'theirs' : 'ours';
+      warn(`${sideName(c, side)} of '${c.key}' was written before the error below${written.note !== undefined
+        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it` : ''}. `
+        + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c)}.`);
+    }
     throw replyWriteError(err, c);
   }
   if (outcome.warning !== undefined) warn(outcome.warning, 'COMMITTER_UNKNOWN');
