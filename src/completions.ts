@@ -69,6 +69,7 @@ const FLAG_DESCRIPTIONS: Record<string, string> = {
   '--source': 'Show source/raw output',
   '--confirm': 'Require confirmation to run',
   '--no-confirm': 'Remove confirmation requirement',
+  '--fold': "Delete the entry's replies",
   '--values': 'Include values in output',
   '-v': 'Include values in output',
   '--depth': 'Limit key depth',
@@ -93,7 +94,7 @@ const GLOBAL_FLAGS: Record<string, string> = {
 
 // Define each command once, then reference for shortcuts
 const setDef: CommandDef = {
-  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--encrypt': FLAG_DESCRIPTIONS['--encrypt'], '-e': FLAG_DESCRIPTIONS['-e'], '--alias': FLAG_DESCRIPTIONS['--alias'], '--clear': FLAG_DESCRIPTIONS['--clear'], '-c': FLAG_DESCRIPTIONS['--clear'], '--confirm': FLAG_DESCRIPTIONS['--confirm'], '--no-confirm': FLAG_DESCRIPTIONS['--no-confirm'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
+  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--encrypt': FLAG_DESCRIPTIONS['--encrypt'], '-e': FLAG_DESCRIPTIONS['-e'], '--alias': FLAG_DESCRIPTIONS['--alias'], '--clear': FLAG_DESCRIPTIONS['--clear'], '-c': FLAG_DESCRIPTIONS['--clear'], '--confirm': FLAG_DESCRIPTIONS['--confirm'], '--no-confirm': FLAG_DESCRIPTIONS['--no-confirm'], '--fold': FLAG_DESCRIPTIONS['--fold'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
   argType: 'dataKeyPrefix',
   description: 'Set an entry',
 };

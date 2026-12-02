@@ -34,6 +34,7 @@ import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
 import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
+import { HANDOFF_KEY } from './handoff';
 
 /** The replies directory inside a store. */
 export const REPLIES_DIR = '_replies';
@@ -449,6 +450,23 @@ export function repliesGoingWith(dir: string, removed: readonly string[], remain
 }
 
 /**
+ * The `verified` replies a new one retires (#227, design: superseded replies
+ * retire mechanically): the older `verified` replies to the same thread
+ * (folded key), by any writer, strictly older than `written`, in the order
+ * replies sort. A verification says the post held at a commit; the newest one
+ * is what a reader needs, whoever checked. Strictly older, as with notes, so
+ * two written at once never take each other. Names only; no file is read.
+ */
+export function verifiedRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' | 'created'>): string[] {
+  const k = foldReplyKey(written.key);
+  return replyNamesIn(dir)
+    .filter(({ name, parts }) => parts.type === 'verified' && foldReplyKey(parts.key) === k
+      && byTime({ created: parts.created, name }, written) < 0)
+    .map(({ name }) => name)
+    .sort();
+}
+
+/**
  * The handoff notes a new one retires (#215 step 2, O3): the `note` replies
  * to the same thread (folded key) by the same writer that are strictly older
  * than `written`, in the order replies sort (time, then name). Strictly
@@ -684,14 +702,34 @@ export interface ReplyIndex {
   invalidate(): void;
 }
 
+/** A thread with this many replies is due for a fold (#227). */
+export const FOLD_DUE_REPLIES = 5;
+
+/**
+ * Whether `key`'s thread is due for a fold (#227), from committed state
+ * alone: at FOLD_DUE_REPLIES replies, or at any `changed` reply on a pinned
+ * post (a key under one of `pinnedPrefixes`, as the front page partitions
+ * them), whose value loads in full at bootstrap while the change sits in the
+ * thread (O4). Never the handoff thread (owner decision 2026-12-02): each
+ * writer's new note already retires their older ones. Pure.
+ */
+export function isFoldDue(key: string, t: Pick<ThreadSummary, 'count' | 'changed'>, pinnedPrefixes: readonly string[]): boolean {
+  if (foldReplyKey(key) === foldReplyKey(HANDOFF_KEY)) return false;
+  return t.count >= FOLD_DUE_REPLIES || (t.changed > 0 && pinnedPrefixes.some(p => key.startsWith(p)));
+}
+
+/** A thread as the front page shows it: due (#227) when a fold is. */
+export type FrontPageThread = ThreadSummary & { due?: true };
+
 /**
  * A thread's tag on the front page (#189 slice 5), after the age tag:
  * ` (3 replies, last 2026-08-28 by ada-e814)`. The date is the newest
  * reply's, in UTC. The writer is the full handle: its 4 hex keep two people
- * with one short name apart (O1).
+ * with one short name apart (O1). A thread due for a fold (#227) ends
+ * `, fold due`.
  */
-export function formatReplyTag(t: Pick<ThreadSummary, 'count' | 'last'>): string {
-  return ` (${repliesPhrase(t.count)}, last ${new Date(t.last.created).toISOString().slice(0, 10)} by ${t.last.by})`;
+export function formatReplyTag(t: Pick<ThreadSummary, 'count' | 'last'> & { due?: true | undefined }): string {
+  return ` (${repliesPhrase(t.count)}, last ${new Date(t.last.created).toISOString().slice(0, 10)} by ${t.last.by}${t.due ? ', fold due' : ''})`;
 }
 
 /** Build summaries from reply filenames. Pure. */

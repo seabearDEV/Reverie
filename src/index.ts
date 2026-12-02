@@ -110,11 +110,19 @@ reverie
   .option('--confirm', 'Require confirmation before running this entry')
   .option('--no-confirm', 'Remove confirmation requirement from this entry')
   .option('--password-file <path>', 'Read encryption password from the first line of a file (chmod 600)')
+  .option('--fold', "Delete the entry's replies: the new value takes them in")
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string }) => {
+  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
     // Batch mode: `set a=1 b=2 c=3`
     if (key.includes('=')) {
+      // #227: a fold rewrites one post with what its thread said; a batch
+      // names several. Refused before any pair is written.
+      if (options.fold) {
+        printError('--fold takes one entry: set it on its own, `set <key> <value> --fold`.', 'INVALID_INPUT');
+        process.exitCode = 1;
+        return;
+      }
       const pairs = [key, ...valueArray];
       // #202: the unresolved-reference check runs once, over every pair
       // stored, after the last one — a pair may refer to a later pair. It
@@ -221,7 +229,7 @@ reverie
     }
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '' } },
+      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }) } },
       async () => {
         // #225: stderr, like every other warning, so that `> /dev/null` does
         // not hide the one sign a value was dropped; coded in JSON mode.
@@ -229,7 +237,7 @@ reverie
           if (isJsonMode()) addWarning(stdinGaveUp, 'STDIN_SILENT');
           else console.error(`warning: ${stdinGaveUp}`);
         }
-        const result = await commands.setEntry(resolvedKey, value, options.force, options.encrypt, options.alias, options.confirm, options.global, options.passwordFile);
+        const result = await commands.setEntry(resolvedKey, value, options.force, options.encrypt, options.alias, options.confirm, options.global, options.passwordFile, options.fold);
         // #202: warn about a reference in the value that does not resolve.
         // Not for a value that is encrypted, nor for one typed at the masked
         // prompt (shownValue is undefined then): both are secrets, and the
@@ -718,23 +726,40 @@ reverie
             stale.push({ key, age: ts ? Math.floor((Date.now() - ts) / 86400000) : -1, lastUpdated: ts });
           }
         }
+        // #227: the threads due for a fold, whatever their posts' age.
+        const { dueThreads, dueHeading, dueSummary } = await import('./compaction');
+        const due = dueThreads(scope, flat);
         if (isJsonMode()) {
-          setResult({ thresholdDays: threshold, stale });
+          setResult({
+            thresholdDays: threshold,
+            stale,
+            ...(due.length > 0 && {
+              due: due.map(d => ({ key: d.key, replies: d.replies, changed: d.changed, last: new Date(d.last.created).toISOString(), by: d.last.by })),
+            }),
+          });
           return;
         }
         if (stale.length === 0) {
           console.log(color.green(`No entries older than ${threshold} days.`));
-          return;
+        } else {
+          // Sort: untracked first (most suspect), then oldest-first
+          stale.sort((a, b) => (a.lastUpdated ?? 0) - (b.lastUpdated ?? 0));
+          console.log(color.bold(`\n${stale.length} entries not updated in ${threshold}+ days:\n`));
+          for (const { key, age } of stale) {
+            const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
+            const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
+            console.log(`  ${color.white(key.padEnd(40))} ${ageColor(ageStr)}`);
+          }
+          console.log('');
         }
-        // Sort: untracked first (most suspect), then oldest-first
-        stale.sort((a, b) => (a.lastUpdated ?? 0) - (b.lastUpdated ?? 0));
-        console.log(color.bold(`\n${stale.length} entries not updated in ${threshold}+ days:\n`));
-        for (const { key, age } of stale) {
-          const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
-          const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
-          console.log(`  ${color.white(key.padEnd(40))} ${ageColor(ageStr)}`);
+        if (due.length > 0) {
+          const bin = getBinaryName();
+          const g = scope === 'global' ? ' -G' : '';
+          console.log(color.bold(`${stale.length === 0 ? '\n' : ''}${dueHeading(due.length)}\n`));
+          for (const d of due) console.log(`  ${color.white(d.key.padEnd(40))} ${color.yellow(dueSummary(d))}`);
+          console.log(`\n  To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
+            + `then \`${bin} set${g} <key> <value> --fold\`.\n`);
         }
-        console.log('');
       }
     );
   });

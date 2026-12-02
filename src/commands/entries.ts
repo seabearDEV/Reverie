@@ -30,6 +30,7 @@ import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
 import { assertAliasNameFreeNow, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { repliesPhrase, replyLeftNote, type CascadeOutcome } from '../utils/replies';
+import { foldLeftNote, foldRefusal, foldedLine } from '../compaction';
 import { threadFor, threadJson, threadLines, threadPointer } from '../utils/threadView';
 import { handoffPostWarning, handoffStoreOf, isHandoffKey, orphanedRepliesUnder, removeOrphanedThreads, repliesGoingWithRemoval } from '../reply';
 import { HANDOFF_KEY } from '../utils/handoff';
@@ -708,11 +709,19 @@ function refuseAliasOnly(refusal: KeyCollisionError, done: string, result: objec
   process.exitCode = 1;
 }
 
-export async function setEntry(key: string, value: string | undefined, force = false, encrypt = false, alias?: string, confirm?: boolean, global?: boolean, passwordFile?: string): Promise<{ key: string; alias?: string; confirm?: boolean; typed?: string; list?: 'global' | 'project'; stillGated?: true } | undefined> {
-  debug('setEntry called', { key, force, encrypt, alias, confirm, global });
+export async function setEntry(key: string, value: string | undefined, force = false, encrypt = false, alias?: string, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean): Promise<{ key: string; alias?: string; confirm?: boolean; typed?: string; list?: 'global' | 'project'; stillGated?: true; folded?: number } | undefined> {
+  debug('setEntry called', { key, force, encrypt, alias, confirm, global, fold });
   const scope = toScope(global);
   try {
     ensureDataDirectoryExists();
+
+    // #227 (O7): a fold rewrites the post with what its replies said, so it
+    // needs the value. Refused before anything is written.
+    if (fold && value === undefined) {
+      printError('--fold rewrites the entry: give the value that takes in its replies.', 'INVALID_INPUT');
+      process.exitCode = 1;
+      return;
+    }
 
     // Confirm-only or alias-only update: no value provided
     if (value === undefined) {
@@ -811,6 +820,16 @@ export async function setEntry(key: string, value: string | undefined, force = f
     }
 
     const existing = getValueForWrite(key, scope);
+    // #227: not the handoff key, nor a key whose thread another entry shares.
+    // Before the overwrite prompt, so nothing is asked that would be refused.
+    if (fold) {
+      const refused = foldRefusal(key, scope);
+      if (refused) {
+        printError(refused.message, refused.code);
+        process.exitCode = 1;
+        return;
+      }
+    }
     if (existing !== undefined && !force && process.stdin.isTTY) {
       const displayVal = typeof existing === 'object'
         ? JSON.stringify(existing)
@@ -856,16 +875,26 @@ export async function setEntry(key: string, value: string | undefined, force = f
     }
 
     let flagRemoved = false;
-    if (sidecars.length === 0) {
+    let folded: CascadeOutcome | undefined;
+    if (sidecars.length === 0 && !fold) {
       setValue(key, storedValue, scope);
     } else {
       // #268: the value, its alias and its flag in one store write — all of
       // it, or nothing. Written separately, a lock timeout or a crash between
-      // them left the command stored and ungated.
-      flagRemoved = setValueWithMeta(key, storedValue, scope, { ...(aliasWritten ? { alias: aliasWritten } : {}), confirm }).flagRemoved;
+      // them left the command stored and ungated. #227: a fold is decided in
+      // the same write, and its replies go after it.
+      const written = setValueWithMeta(key, storedValue, scope, { ...(aliasWritten ? { alias: aliasWritten } : {}), confirm, fold });
+      flagRemoved = written.flagRemoved;
+      folded = written.folded;
     }
     console.log(`Entry '${key}' set successfully.`);
     markValueStored();
+    // What the fold did, said on every path that follows, the alias refusal's included.
+    const foldResult = folded ? { folded: folded.done } : {};
+    if (folded) {
+      console.log(foldedLine(key, folded));
+      for (const left of folded.left) printWarning(foldLeftNote(left));
+    }
     if (isHandoffKey(key)) {
       // #215 step 2 (O3): the post is written; stderr, as a write's warnings are.
       const note = handoffPostWarning(`\`${getBinaryName()} reply ${HANDOFF_KEY}${global ? ' -G' : ''} <text>\``);
@@ -876,8 +905,8 @@ export async function setEntry(key: string, value: string | undefined, force = f
     if (aliasRefused) {
       // A result: the value was stored, and the caller's checks of a stored
       // value (an unresolved reference, #202) still run.
-      refuseAliasOnly(aliasRefused, `Only the alias was refused: the value was stored, and '${key}' now requires confirmation to run.`, { key, confirm: true });
-      return { key, confirm: true };
+      refuseAliasOnly(aliasRefused, `Only the alias was refused: the value was stored, and '${key}' now requires confirmation to run.`, { key, confirm: true, ...foldResult });
+      return { key, confirm: true, ...foldResult };
     }
 
     if (confirm === false) {
@@ -885,10 +914,10 @@ export async function setEntry(key: string, value: string | undefined, force = f
       // in the result too, as the flag-only form does (#257).
       const note = stillGatedNote(key, flagRemoved);
       if (note) printWarning(note.message);
-      return { key, ...(alias ? { alias } : {}), confirm: false, ...(note ? { stillGated: true as const } : {}) };
+      return { key, ...(alias ? { alias } : {}), confirm: false, ...(note ? { stillGated: true as const } : {}), ...foldResult };
     }
     if (confirm === undefined) await promptForConfirm(key, scope);
-    return { key, ...(alias ? { alias } : {}) };
+    return { key, ...(alias ? { alias } : {}), ...foldResult };
   } catch (error) {
     handleError('Failed to set entry:', error);
     return undefined;

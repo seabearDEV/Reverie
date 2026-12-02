@@ -3,7 +3,7 @@
  * thread. The decisions are reply.ts's, shared with `reverie_reply`; this is
  * the CLI's wording.
  */
-import { replyTo, ReplyRefusal, retiredLeftNote, type ReplyOutcome } from '../reply';
+import { replyTo, ReplyRefusal, retiredLeftNote, retiredLine, type ReplyOutcome } from '../reply';
 import { resolveTypedName } from '../alias';
 import { printError, printSuccess } from './helpers';
 import { handleError } from '../storage';
@@ -48,10 +48,10 @@ export function replyEntry(typed: { key: string; name: string }, text: string, o
     else console.error(`warning: ${outcome.warning}`);
   }
   for (const left of outcome.retiredLeft ?? []) {
-    if (isJsonMode()) addWarning(retiredLeftNote(left));
-    else console.error(`warning: ${retiredLeftNote(left)}`);
+    if (isJsonMode()) addWarning(retiredLeftNote(left, outcome.type));
+    else console.error(`warning: ${retiredLeftNote(left, outcome.type)}`);
   }
-  const retired = outcome.retired ? ` Removed ${outcome.retired} older handoff note${outcome.retired === 1 ? '' : 's'} by ${outcome.by}.` : '';
+  const retired = outcome.retired ? ` ${retiredLine(outcome)}` : '';
   printSuccess(`Reply added to '${outcome.key}' in the ${outcome.store} store (${outcome.type}, by ${outcome.by}).${retired}`);
   // The warnings are in warnings[] already; the result is what was written.
   const written: ReplyOutcome = { ...outcome };
