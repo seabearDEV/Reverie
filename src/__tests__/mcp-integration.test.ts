@@ -850,7 +850,8 @@ describe('MCP Integration (real I/O)', () => {
       expect(r.isError).toBe(true);
       expect(r.content[0].text).toMatch(/^Cannot read entry 'context\.next_session'/);
       expect(r.content[0].text).toContain('unresolved git conflict markers');
-      expect(r.content[0].text).toContain('git checkout --ours --');
+      // #215 step 3: the fix is `resolve`, which shows both sides.
+      expect(r.content[0].text).toMatch(/`\S+ resolve -G context\.next_session` shows both sides/)   // a global store: -G (#215 step 3);
     });
 
     it('an error carries the code and the files as a second, machine-readable block', () => {
@@ -1123,7 +1124,6 @@ describe('MCP Integration (real I/O)', () => {
       await withMcpSession(async call => {
         const r = await call('reverie_get', { key: HANDOFF });
         expect(r.isError).toBe(true);
-        expect(r.content[0].text).toContain(`\`git checkout --ours -- ${absolute}\``);
         expect(r.content[0].text).toContain(`\`git add ${absolute}\``);
       }, { cwd: real, dataDir: real });
     });

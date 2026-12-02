@@ -175,8 +175,10 @@ If you need to bulk-import or restructure, do it through the CLI.
 
 **If git leaves conflict markers in a file here** (two branches wrote the
 same entry), Reverie will not read that file and refuses to write over it.
-Keep one side whole — \`git checkout --ours -- <file>\` or
-\`git checkout --theirs -- <file>\` — then \`git add <file>\`.
+\`rvr resolve <key>\` shows both sides; \`rvr resolve <key> --keep ours\`
+(or \`theirs\`) keeps one and saves the other as a note in the entry's
+thread. \`rvr resolve _aliases\` or \`_confirm\` merges both sides of a
+sidecar. Then \`git add <file>\`. Which side to keep is the user's call.
 \`rvr lint\` lists every file in this state.
 
 A file that is not a conflict but simply invalid (truncated, emptied) is
@@ -399,6 +401,26 @@ function probeEntryFile(filePath: string, key: string): UnreadableFile | undefin
   return parseEntryWrapper(raw)
     ? undefined
     : { kind: 'entry', path: filePath, key, reason: classifyUnparseable(raw) };
+}
+
+/**
+ * #215 step 3: does `filePath` hold exactly `raw`, a file with git conflict
+ * markers that `unparsed` confirms is no valid store file? Read fresh,
+ * never through a symlink.
+ */
+function holdsConflict(filePath: string, raw: string, unparsed: (raw: string) => boolean): boolean {
+  let now: string;
+  try {
+    now = readStoreFile(filePath);
+  } catch {
+    return false;
+  }
+  return now === raw && unparsed(raw) && classifyUnparseable(raw) === 'conflict';
+}
+
+/** The refusal when a file `resolve` read is no longer that conflict. */
+function resolveChangedMessage(filePath: string): string {
+  return `${displayPath(filePath)} changed while the command ran, so the sides it read may not be the file's now: nothing was written. Run it again.`;
 }
 
 /**
@@ -1146,8 +1168,28 @@ export function createDirectoryStore(
       // #305 L16: `data reset` replaces a sidecar that cannot be read. It
       // loaded as {}, so writing {} looked like no change: the reset said
       // the list was empty and left the broken file.
-      const replaceAliases = !!aliasesCache?.unreadable && (data.replaceUnreadable ?? []).includes('aliases');
-      const replaceConfirm = !!confirmCache?.unreadable && (data.replaceUnreadable ?? []).includes('confirm');
+      // #215 step 3: `rvr resolve` replaces a conflicted file, and only the
+      // one whose bytes it rebuilt both sides from. Checked from a fresh read
+      // under the lock: a file changed since (resolved through git, merged
+      // again, repaired) refuses the write, and nothing is written.
+      const resolving = data.resolveConflict;
+      if (resolving !== undefined) {
+        const p = entryFilePath(dir, resolving.key);
+        if (!toWrite.some(([k]) => k === resolving.key) || !holdsConflict(p, resolving.raw, raw => parseEntryWrapper(raw) === null)) {
+          throw new StoreFileChangedError(resolveChangedMessage(p));
+        }
+      }
+      const resolvingSidecar = data.resolveSidecar;
+      if (resolvingSidecar !== undefined) {
+        const p = path.join(dir, resolvingSidecar.kind === 'aliases' ? ALIASES_FILE : CONFIRM_FILE);
+        if (!holdsConflict(p, resolvingSidecar.raw, () => readSidecar(p, resolvingSidecar.kind).unreadable?.reason === 'conflict')) {
+          throw new StoreFileChangedError(resolveChangedMessage(p));
+        }
+      }
+      const replaceAliases = !!aliasesCache?.unreadable
+        && ((data.replaceUnreadable ?? []).includes('aliases') || resolvingSidecar?.kind === 'aliases');
+      const replaceConfirm = !!confirmCache?.unreadable
+        && ((data.replaceUnreadable ?? []).includes('confirm') || resolvingSidecar?.kind === 'confirm');
       const rewriteAliases = replaceAliases || !aliasesCache || aliasesCache.mtimeMs === -1 || !shallowEquals(aliasesCache.data, data.aliases);
       const rewriteConfirm = replaceConfirm || !confirmCache || confirmCache.mtimeMs === -1 || !shallowEquals(confirmCache.data, data.confirm);
 
@@ -1160,6 +1202,7 @@ export function createDirectoryStore(
       //     All-or-nothing: checked before any delta is applied.
       const refused: UnreadableFile[] = [];
       for (const [key] of toWrite) {
+        if (key === resolving?.key) continue;   // the conflict `resolve` read, checked above
         const broken = probeEntryFile(entryFilePath(dir, key), key);
         if (broken) refused.push(broken);
       }
@@ -1279,7 +1322,9 @@ export function createDirectoryStore(
           // Preserve `meta.created` from the existing wrapper if present; set it
           // to `updated` only on first write. Untracked entries (migrated without
           // a timestamp) stay bare — no `meta` block at all.
-          const existingCreated = entryCache.get(key)?.wrapper.meta?.created;
+          // #215 step 3: a resolved conflict keeps the kept side's own.
+          const existingCreated = entryCache.get(key)?.wrapper.meta?.created
+            ?? (key === resolving?.key ? resolving.created : undefined);
           const wrapper: EntryWrapper = updated !== undefined
             ? { value, meta: { created: existingCreated ?? updated, updated } }
             : { value };

@@ -8,3 +8,4 @@ export { showContext } from './context';
 export { showTopology } from './topology';
 export { showManifest } from './manifest';
 export { replyEntry, replyKey } from './reply';
+export { resolveConflict } from './resolve';

@@ -172,6 +172,16 @@ const replyDef: CommandDef = {
   description: 'Reply to an entry',
 };
 
+// #215 step 3. No key completion: a conflicted file holds no entry to offer.
+const resolveDef: CommandDef = {
+  flags: {
+    '--keep': 'ours or theirs: the side to keep',
+    '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'],
+  },
+  argType: null,
+  description: 'Resolve a merge conflict in a store file',
+};
+
 const CLI_TREE: Record<string, CommandDef> = {
   set: setDef, s: setDef,
   get: getDef, g: getDef,
@@ -203,6 +213,7 @@ const CLI_TREE: Record<string, CommandDef> = {
   rename: renameDef, rn: renameDef,
   remove: removeDef, rm: removeDef,
   reply: replyDef,
+  resolve: resolveDef,
   alias: {
     flags: {},
     argType: null,

@@ -113,6 +113,19 @@ function keysHeld(id: 'project' | 'global'): string[] {
 }
 
 /**
+ * Two stored keys that differ only by Unicode normalization (or case, on a
+ * disk that keeps both) would share one thread: the refusal, naming both, or
+ * undefined. Asks the store's last scan (the caller loads it first).
+ */
+export function threadTwinRefusal(store: 'project' | 'global', key: string): ReplyRefusal | undefined {
+  const folded = foldReplyKey(key);
+  const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
+  if (twins.length === 0) return undefined;
+  return new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
+    + `(their keys differ only by case or Unicode form). Rename or remove one of them first.`, 'INVALID_INPUT');
+}
+
+/**
  * Write a reply to `req.key`'s thread. The key must name an existing entry —
  * a leaf, not a namespace — and the reply lands in the store that holds it:
  * in the default scope that is the project store, or the global one when the
@@ -176,14 +189,8 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   if (!keyTakesReplies(key)) {
     throw new ReplyRefusal(`'${key}' is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, and a reply's filename must fit in 255.`, 'INVALID_INPUT');
   }
-  // Two stored keys that differ only by Unicode normalization (or case, on a
-  // disk that keeps both) would share one thread: refused, naming both.
-  const folded = foldReplyKey(key);
-  const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
-  if (twins.length > 0) {
-    throw new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
-      + `(their keys differ only by case or Unicode form). Rename or remove one of them first.`, 'INVALID_INPUT');
-  }
+  const twins = threadTwinRefusal(store, key);
+  if (twins) throw twins;
 
   const dir = storeDirOf(store);
   // A store that has never been written has no directory yet; only the
