@@ -63,6 +63,16 @@ export interface UnifiedData {
    * (`data reset`). Any other write to an unreadable sidecar is refused.
    */
   replaceUnreadable?: ('aliases' | 'confirm')[] | undefined;
+  /**
+   * #215 step 3 (`rvr resolve --keep`): the one entry whose conflicted file
+   * the write replaces, the exact bytes the caller rebuilt both sides from,
+   * and the kept side's `created`. Allowed past the refusal to replace an
+   * unreadable file only while the file still holds those bytes and they are
+   * a conflict; otherwise the write refuses (StoreFileChangedError).
+   */
+  resolveConflict?: { key: string; raw: string; created?: number | undefined } | undefined;
+  /** #215 step 3 (`rvr resolve _aliases`, `_confirm`): the same, for a sidecar the write replaces with its merge. */
+  resolveSidecar?: { kind: 'aliases' | 'confirm'; raw: string } | undefined;
 }
 
 export type Scope = 'project' | 'global' | 'auto';

@@ -1,0 +1,399 @@
+// #215 step 3, forum slice 7 (docs/design-189-forum-threads.md, O5): `rvr
+// resolve` on conflicts a real `git merge` (and `git rebase`) leaves in a
+// project store, through the built CLI.
+//
+// - Both sides of an entry, from the markers or, when they do not give two
+//   valid entries, from git's index. Ours is what git calls ours: under a
+//   rebase, the branch being rebased onto.
+// - `--keep` writes the kept side; the other is a note dated at its own
+//   `updated` (owner decision 2026-12-02), so a handoff banner orders the
+//   two sides by when each was written.
+// - Sidecars merge name by name; a clash needs `--keep`; flags are a union.
+// - A modify/delete conflict is explained, never written, and fails lint.
+//
+// Spawns the built dist (assumes `bun run build` has run) with a private
+// HOME, RVR_DATA_DIR and git repository. git is spawned directly and the
+// entry files written as the store writes them, so the rvr spawns stay few
+// (F18); the in-process cases are in resolve-store.test.ts.
+
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { assertDistHonorsDataDir } from './helpers/spawnGuard';
+import { committerHandle } from '../utils/committer';
+import { serializeEntryWrapper } from '../utils/directoryStore';
+import { parseReplyFilename } from '../utils/replies';
+
+const CLI = path.resolve('dist/index.js');
+/** What the CLI calls itself when run as `bun dist/index.js` (getBinaryName). */
+const BIN = path.basename(CLI);
+const ADA = 'ada@example.com';
+const WHO = committerHandle(ADA);
+/** 2026-08-28 23:30:07.123 UTC. */
+const T0 = Date.UTC(2026, 7, 28, 23, 30, 7, 123);
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let template: string;
+let root: string;
+let home: string;
+let dataDir: string;
+let proj: string;
+const store = () => path.join(proj, '.reverie');
+
+function env(): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = {
+    ...process.env, HOME: home, RVR_DATA_DIR: dataDir, RVR_COMMITTER: ADA, RVR_AGENT_NAME: 'test-agent', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'XDG_CONFIG_HOME', 'TZ']) delete e[name];
+  for (const name of Object.keys(e)) if (name.startsWith('GIT_') && name !== 'GIT_CONFIG_NOSYSTEM') delete e[name];
+  return e as NodeJS.ProcessEnv;
+}
+
+function rvr(args: string[], cwd = proj) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd, env: env(), input: '' });
+  return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
+}
+
+interface Envelope {
+  ok: boolean;
+  result?: Record<string, unknown>;
+  error?: { code: string; message: string };
+  warnings?: { code: string; message: string }[];
+}
+
+function json(args: string[], cwd = proj): Envelope & { status: number | null } {
+  const r = rvr(['--json', ...args], cwd);
+  return { ...(JSON.parse(r.stdout) as Envelope), status: r.status };
+}
+
+function git(args: string[], allowFail = false): string {
+  const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', ...args], { cwd: proj, env: env() });
+  if (r.status !== 0 && !allowFail) throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
+  return r.stdout.toString();
+}
+
+/** An entry file as the store writes it. */
+function put(key: string, value: string, updated: number, created = T0): void {
+  fs.writeFileSync(path.join(store(), `${key}.json`), serializeEntryWrapper({ value, meta: { created, updated } }));
+}
+
+function putRaw(name: string, content: string): void {
+  fs.writeFileSync(path.join(store(), name), content);
+}
+
+const read = (name: string) => fs.readFileSync(path.join(store(), name), 'utf8');
+
+/** A base commit, `feat` and `main` changed from it, and `main` merging `feat` (which conflicts). */
+function merge(base: () => void, feat: () => void, main: () => void, style = 'merge'): void {
+  base();
+  git(['add', '-A']);
+  git(['commit', '-qm', 'base']);
+  git(['checkout', '-qb', 'feat']);
+  feat();
+  git(['add', '-A']);
+  git(['commit', '-qm', 'feat']);
+  git(['checkout', '-q', 'main']);
+  main();
+  git(['add', '-A']);
+  git(['commit', '-qm', 'main']);
+  git(['-c', `merge.conflictStyle=${style}`, 'merge', 'feat'], true);
+}
+
+/** The replies of the store, as `<key>@<created>:<by>:<text>`. */
+function replies(): string[] {
+  const dir = path.join(store(), '_replies');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).sort().map(n => {
+    const p = parseReplyFilename(n)!;
+    return `${p.key}@${p.created}:${p.by}:${(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as { reply: string }).reply}`;
+  });
+}
+
+/** `2026-08-28 23:30Z`. */
+const minute = (ms: number) => `${new Date(ms).toISOString().slice(0, 10)} ${new Date(ms).toISOString().slice(11, 16)}Z`;
+
+beforeAll(() => {
+  assertDistHonorsDataDir();
+  // One `rvr init`, copied into each test's repository.
+  template = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-resolve-template-')));
+  home = path.join(template, 'home');
+  dataDir = path.join(template, 'data');
+  proj = path.join(template, 'proj');
+  for (const d of [home, dataDir, proj]) fs.mkdirSync(d);
+  const r = rvr(['init', '--no-scan', '--no-claude']);
+  if (r.status !== 0) throw new Error(`init: ${r.stderr}`);
+});
+
+afterAll(() => {
+  fs.rmSync(template, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-resolve-')));
+  home = path.join(root, 'home');
+  dataDir = path.join(root, 'data');
+  proj = path.join(root, 'proj');
+  for (const d of [home, dataDir]) fs.mkdirSync(d);
+  fs.cpSync(path.join(template, 'proj'), proj, { recursive: true });
+  git(['init', '-q', '-b', 'main']);
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('an entry both branches wrote', () => {
+  const world = (style = 'merge') => merge(
+    () => put('arch.store', 'base value', T0),
+    () => put('arch.store', 'feature value', T0 + HOUR),
+    () => put('arch.store', 'main value\nsecond line', T0 + 2 * HOUR),
+    style,
+  );
+
+  it('shows both sides, in text and JSON, and names the way to keep one', () => {
+    world();
+    const t = rvr(['resolve', 'arch.store']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe([
+      '.reverie/arch.store.json has a merge conflict. Both sides:',
+      '',
+      `  ours (HEAD), updated ${minute(T0 + 2 * HOUR)}:`,
+      '    main value',
+      '    second line',
+      '',
+      `  theirs (feat), updated ${minute(T0 + HOUR)}:`,
+      '    feature value',
+      '',
+      'Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).',
+      `\`${BIN} resolve arch.store --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then \`git add .reverie/arch.store.json\`.`,
+      '',
+    ].join('\n'));
+    // The file the output named is not named again on stderr.
+    expect(t.stderr).toBe('');
+
+    const j = json(['resolve', 'arch.store']);
+    expect(j.result).toEqual({
+      key: 'arch.store', file: '.reverie/arch.store.json', store: 'project', from: 'markers',
+      sides: {
+        ours: { label: 'HEAD', value: 'main value\nsecond line', created: new Date(T0).toISOString(), updated: new Date(T0 + 2 * HOUR).toISOString() },
+        theirs: { label: 'feat', value: 'feature value', created: new Date(T0).toISOString(), updated: new Date(T0 + HOUR).toISOString() },
+      },
+    });
+  });
+
+  it('keeps one side with its own timestamps; the other is a note dated at its own updated; lint then passes', () => {
+    world('diff3');
+    const j = json(['resolve', 'arch.store', '--keep', 'theirs']);
+    expect(j.ok).toBe(true);
+    expect(j.result).toEqual({
+      key: 'arch.store', store: 'project', kept: 'theirs',
+      note: { file: expect.stringMatching(/^arch\.store@20260829T013007123Z-n-/), by: WHO, created: new Date(T0 + 2 * HOUR).toISOString() },
+    });
+    expect(read('arch.store.json')).toBe(serializeEntryWrapper({ value: 'feature value', meta: { created: T0, updated: T0 + HOUR } }));
+    expect(replies()).toEqual([`arch.store@${T0 + 2 * HOUR}:${WHO}:main value\nsecond line\n[the side \`${BIN} resolve\` did not keep: ours (HEAD)]`]);
+
+    const g = rvr(['get', 'arch.store']);
+    expect(g.stdout).toContain('arch.store: feature value');
+    expect(g.stdout).toContain(`- ${minute(T0 + 2 * HOUR)} ${WHO} (note): main value\n  second line\n  [the side \`${BIN} resolve\` did not keep: ours (HEAD)]`);
+    // git still lists the file as unmerged until `git add`: no store check fails on that.
+    expect(git(['ls-files', '-u'])).toContain('arch.store.json');
+    expect(rvr(['lint']).status).toBe(0);
+  });
+
+  it('the text form says where the note is and names both paths for git add', () => {
+    world();
+    const t = rvr(['resolve', 'arch.store', '--keep', 'ours']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe(`✓ Kept ours (HEAD) of 'arch.store' in the project store. The other side, theirs (feat), is a note in its thread: `
+      + `\`${BIN} get arch.store\` shows it. Mark the file resolved: \`git add .reverie/arch.store.json .reverie/_replies\`.\n`);
+    expect(read('arch.store.json')).toBe(serializeEntryWrapper({ value: 'main value\nsecond line', meta: { created: T0, updated: T0 + 2 * HOUR } }));
+  });
+
+  it('under a rebase, ours is the branch being rebased onto', () => {
+    put('arch.store', 'base value', T0);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    git(['checkout', '-qb', 'feat']);
+    put('arch.store', 'feature value', T0 + HOUR);
+    git(['commit', '-qam', 'feat']);
+    git(['checkout', '-q', 'main']);
+    put('arch.store', 'main value', T0 + 2 * HOUR);
+    git(['commit', '-qam', 'main']);
+    git(['checkout', '-q', 'feat']);
+    git(['rebase', 'main'], true);
+    const j = json(['resolve', 'arch.store']);
+    const sides = j.result!.sides as Record<'ours' | 'theirs', { value: string }>;
+    expect(sides.ours.value).toBe('main value');
+    expect(sides.theirs.value).toBe('feature value');
+  });
+
+  it('takes the sides from git\'s index when the markers do not give two valid entries', () => {
+    world();
+    // A hand edit inside the hunk: the markers remain, the ours side no longer parses.
+    putRaw('arch.store.json', read('arch.store.json').replace('"value": "main value\\nsecond line",', '"value": '));
+    const j = json(['resolve', 'arch.store']);
+    expect(j.result).toMatchObject({ from: 'index', sides: { ours: { value: 'main value\nsecond line' }, theirs: { value: 'feature value' } } });
+  });
+});
+
+describe('the handoff key', () => {
+  it('keeping the older side: the newer one, a note now, leads the banner (owner decision 2026-12-02)', () => {
+    const recent = Date.now() - HOUR;
+    merge(
+      () => put('context.next_session', 'base handoff', recent - 2 * HOUR),
+      () => put('context.next_session', 'feat handoff, written first', recent - HOUR),
+      () => put('context.next_session', 'main handoff, written last', recent),
+    );
+    expect(rvr(['resolve', 'context.next_session', '--keep', 'theirs']).status).toBe(0);
+    const lines = rvr(['context', '--plain']).stdout.split('\n').slice(0, 5);
+    expect(lines).toEqual([
+      `→ Handoff from previous session (1h ago, by ${WHO}):`,
+      '  main handoff, written last',
+      `  [the side \`${BIN} resolve\` did not keep: ours (HEAD)]`,
+      `  Earlier, last 7 days (${BIN} get context.next_session):`,
+      '  - 2h ago, the post: feat handoff, written first',
+    ]);
+  });
+});
+
+describe('the sidecars', () => {
+  it('an alias map whose sides clash is refused until a side is chosen; then each clash goes to it', () => {
+    // Each side renamed the alias of one entry (an entry has one alias): a clash even against the base.
+    merge(
+      () => { put('arch.store', 's', T0); put('k2', 'v', T0); putRaw('_aliases.json', '{\n  "st": "arch.store"\n}'); },
+      () => putRaw('_aliases.json', '{\n  "fa": "k2",\n  "fs": "arch.store"\n}'),
+      () => putRaw('_aliases.json', '{\n  "ma": "arch.store"\n}'),
+    );
+    const conflicted = read('_aliases.json');
+    const refused = json(['resolve', '_aliases']);
+    expect(refused.status).toBe(1);
+    expect(refused.error).toEqual({
+      code: 'INVALID_INPUT',
+      message: 'The two sides of .reverie/_aliases.json disagree (1 clash): entry \'arch.store\': ours calls it \'ma\', theirs \'fs\'. Nothing was written. '
+        + 'Which side wins is the user\'s call: `--keep ours` or `--keep theirs` decides each clash; every other change either side made is kept.',
+    });
+    expect(read('_aliases.json')).toBe(conflicted);
+
+    const t = rvr(['resolve', '_aliases', '--keep', 'theirs']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe('✓ Merged both sides of .reverie/_aliases.json: 2 aliases. 1 clash went to theirs (feat); left out of ours (HEAD): \'ma\'. '
+      + 'Mark the file resolved: `git add .reverie/_aliases.json`.\n');
+    expect(JSON.parse(read('_aliases.json'))).toEqual({ fa: 'k2', fs: 'arch.store' });
+  });
+
+  it.each(['merge', 'zdiff3'])('an alias one side removed stays removed, with the base from %s (git\'s index, or the markers)', style => {
+    // main removed `k`, which took its alias `x` with it; feat added `z`. The union would bring `x` back, pointing at nothing.
+    merge(
+      () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
+      () => putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j",\n  "z": "m"\n}'),
+      () => { fs.rmSync(path.join(store(), 'k.json')); putRaw('_aliases.json', '{\n  "y": "j"\n}'); },
+      style,
+    );
+    const j = json(['resolve', '_aliases']);
+    expect(j.ok).toBe(true);
+    expect(j.result).toEqual({ file: '.reverie/_aliases.json', store: 'project', kind: 'aliases', merged: { y: 'j', z: 'm' }, removed: { ours: ['x'] } });
+    expect(JSON.parse(read('_aliases.json'))).toEqual({ y: 'j', z: 'm' });
+  });
+
+  it('says which side removed what, in text', () => {
+    merge(
+      () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
+      () => { fs.rmSync(path.join(store(), 'k.json')); putRaw('_aliases.json', '{\n  "y": "j"\n}'); },
+      () => putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j",\n  "z": "m"\n}'),
+    );
+    const t = rvr(['resolve', '_aliases']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe('✓ Merged both sides of .reverie/_aliases.json: 2 aliases; theirs (feat) removed \'x\', so the merge leaves it out. '
+      + 'Mark the file resolved: `git add .reverie/_aliases.json`.\n');
+  });
+
+  it('a confirmation list keeps every flag either side has, with no side to choose', () => {
+    merge(
+      () => { put('a', 'x', T0); put('b', 'y', T0); put('c', 'z', T0); putRaw('_confirm.json', '{\n  "a": true\n}'); },
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "c": true\n}'),
+      () => putRaw('_confirm.json', '{\n  "b": true\n}'),
+    );
+    const j = json(['resolve', '_confirm']);
+    expect(j.ok).toBe(true);
+    expect(j.result).toEqual({ file: '.reverie/_confirm.json', store: 'project', kind: 'confirm', merged: ['a', 'b', 'c'] });
+    expect(JSON.parse(read('_confirm.json'))).toEqual({ a: true, b: true, c: true });
+  });
+});
+
+describe('the global store', () => {
+  it('-G shows and resolves a conflict there, and says -G where it names a command', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    fs.writeFileSync(path.join(g, 'gk.json'), '<<<<<<< HEAD\n{"value": "encrypted::v1:AAAA"}\n=======\n{"value": "b"}\n>>>>>>> other\n');
+    // An encrypted side is never printed, in JSON as in text: as `get --json` shows one.
+    const shown = json(['resolve', '-G', 'gk']);
+    expect(shown.result).toEqual({
+      key: 'gk', file: path.join(g, 'gk.json'), store: 'global', from: 'markers',
+      sides: { ours: { label: 'HEAD', value: '[encrypted]' }, theirs: { label: 'other', value: 'b' } },
+    });
+    const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe(`✓ Kept theirs (other) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
+      + `Mark the file resolved: \`git add ${path.join(g, 'gk.json')} ${path.join(g, '_replies')}\`.\n`);
+    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b' }));
+  });
+});
+
+describe('a modify/delete conflict', () => {
+  it('is explained, never written, and fails lint', () => {
+    merge(
+      () => put('gone.key', 'base', T0),
+      () => fs.rmSync(path.join(store(), 'gone.key.json')),
+      () => put('gone.key', 'changed on main', T0 + HOUR),
+    );
+    const said = `.reverie/gone.key.json has a modify/delete conflict: theirs deleted 'gone.key' and ours changed it. There are no two values to choose between, `
+      + `so \`${BIN} resolve\` writes nothing here. Which to keep is the user's call: keep the entry with \`git add .reverie/gone.key.json\`, `
+      + `or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`;
+    const t = rvr(['resolve', 'gone.key']);
+    expect(t.status).toBe(0);
+    expect(t.stdout).toBe(`${said}\n`);
+
+    const keep = json(['resolve', 'gone.key', '--keep', 'ours']);
+    expect(keep.status).toBe(1);
+    expect(keep.error).toEqual({ code: 'INVALID_INPUT', message: said });
+    expect(read('gone.key.json')).toBe(serializeEntryWrapper({ value: 'changed on main', meta: { created: T0, updated: T0 + HOUR } }));
+
+    const lint = json(['lint']);
+    expect(lint.status).toBe(1);
+    expect(lint.error?.code).toBe('INVALID_INPUT');
+    expect(lint.result?.modifyDeleteConflicts).toEqual([{
+      file: '.reverie/gone.key.json', deletedBy: 'theirs',
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+    }]);
+  });
+});
+
+describe('what resolve refuses', () => {
+  it('a key with no conflict, a key that is not there, a file that is merely invalid, and a bad --keep', () => {
+    put('fine', 'v', T0);
+    putRaw('bad.json', '{"value": ');
+    expect(json(['resolve', 'fine']).error).toEqual({ code: 'INVALID_INPUT', message: "'fine' has no merge conflict to resolve." });
+    expect(json(['resolve', 'nope']).error).toEqual({ code: 'NOT_FOUND', message: "Entry 'nope' not found, and no conflicted file has that name." });
+    const bad = json(['resolve', 'bad']);
+    expect(bad.error?.code).toBe('STORE_UNREADABLE');
+    expect(bad.error?.message).toBe(`'bad' has no merge conflict to resolve: .reverie/bad.json is not a valid store file. `
+      + `Restore .reverie/bad.json from version control or a backup, or remove it: \`${BIN} rm bad\`.`);
+    expect(json(['resolve', 'fine', '--keep', 'mine']).error).toEqual({ code: 'INVALID_INPUT', message: '--keep takes ours or theirs, not "mine".' });
+    expect(json(['resolve', '_aliases']).error).toEqual({ code: 'INVALID_INPUT', message: 'The alias map of the project store has no merge conflict to resolve.' });
+  });
+
+  it('outside a project, as `set` refuses, unless -G names the global store', () => {
+    const outside = path.join(root, 'elsewhere');
+    fs.mkdirSync(outside);
+    expect(json(['resolve', 'k'], outside).error?.code).toBe('PROJECT_UNRESOLVED');
+  });
+
+  it('is listed by the manifest, with --keep', () => {
+    const m = json(['manifest']);
+    const commands = (m.result as { commands: { name: string; options: { flags: string }[] }[] }).commands;
+    const resolve = commands.find(c => c.name === 'resolve');
+    expect(resolve?.options.map(o => o.flags)).toEqual(['--keep <side>', '-G, --global']);
+  });
+});

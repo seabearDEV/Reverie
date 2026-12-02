@@ -129,6 +129,7 @@ export function showHelp(): void {
   cmd('rename',   'rn', '<old> <new>',         'Rename an entry key or alias');
   cmd('remove',   'rm', '<key>',              'Remove an entry and its alias');
   cmd('reply',    '',   '<key> [text]',       'Reply to an entry: an append-only note in its thread');
+  cmd('resolve',  '',   '<key>',              'Show both sides of a merge conflict; --keep one');
   cmd('context',  '',   '[--tier <tier>]',    'Show compact knowledge summary');
   cmd('info',     '',   '',                   'Show version, stats, and storage paths');
   cmd('alias',    '',   '<subcommand>',       'Manage key aliases');

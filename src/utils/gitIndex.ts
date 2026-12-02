@@ -1,0 +1,135 @@
+/**
+ * What git's index holds for a store file that a merge left unmerged (#215
+ * step 3, `rvr resolve`): the stage of each side, and a stage's bytes.
+ *
+ * The posture of trackedKeys.ts (#305 L44), whose helpers are copied here as
+ * committer.ts copies them (several suites mock trackedKeys.ts with a
+ * factory): ask the filesystem for a work tree before starting git, start
+ * git from the home directory, point it at the store with -C, no shell, a
+ * timeout, and core.fsmonitor off. A stage is read by its blob id with
+ * `cat-file blob`, which applies no filter or textconv a repository's
+ * config could name, and needs no path quoting.
+ */
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+/** How long a command waits on git before going on without it. */
+const GIT_TIMEOUT_MS = 2000;
+
+/** Store files are small; an entry is capped far below this. */
+const MAX_BLOB_BYTES = 64 * 1024 * 1024;
+
+/** Set once git could not be started or did not answer in time: this process asks it no more. */
+let gitUnavailable = false;
+
+/** For tests: forget that git was unavailable. */
+export function resetGitIndexAvailability(): void {
+  gitUnavailable = false;
+}
+
+/** Whether `dir` is inside a git work tree as far as the filesystem says. Copied from trackedKeys.ts. */
+function inGitWorkTree(dir: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
+/** Where git is started from: home, or the root of the store's filesystem. Copied from trackedKeys.ts. */
+function spawnDir(dir: string): string {
+  const home = os.homedir();
+  if (home && fs.existsSync(home)) return home;
+  return path.parse(path.resolve(dir)).root;
+}
+
+/** git's stdout for `args` run against `dir`, or undefined when git cannot say. */
+function git(dir: string, args: string[]): Buffer | undefined {
+  if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
+  let r: ReturnType<typeof spawnSync>;
+  try {
+    r = spawnSync('git', ['-C', path.resolve(dir), '-c', 'core.fsmonitor=false', ...args], {
+      cwd: spawnDir(dir),
+      // Bun gives a child the environment the process started with unless
+      // one is passed (context.bunSpawnEnv).
+      env: process.env,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_BLOB_BYTES,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+  } catch {
+    gitUnavailable = true;
+    return undefined;
+  }
+  if (r.error) {
+    // ENOBUFS (a blob past the cap) is this file's, not git's absence.
+    if ((r.error as NodeJS.ErrnoException).code !== 'ENOBUFS') gitUnavailable = true;
+    return undefined;
+  }
+  if (r.status !== 0 || !r.stdout) return undefined;
+  return Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout);
+}
+
+/** The blob id of each stage git holds for one unmerged file: 1 the merge base, 2 ours, 3 theirs. */
+export interface UnmergedStages {
+  1?: string;
+  2?: string;
+  3?: string;
+}
+
+/**
+ * The unmerged files directly in the store directory `dir`, by filename, or
+ * undefined when git cannot say (no git, not a work tree, a timeout). Empty
+ * when nothing there is unmerged.
+ */
+export function gitUnmergedFiles(dir: string): Map<string, UnmergedStages> | undefined {
+  const out = git(dir, ['ls-files', '-u', '-z', '--', '.']);
+  if (out === undefined) return undefined;
+  const files = new Map<string, UnmergedStages>();
+  // `<mode> <object> <stage>\t<path>`, NUL-terminated; paths relative to `dir`.
+  for (const record of out.toString('utf8').split('\0')) {
+    const m = /^[0-7]+ ([0-9a-f]{40,64}) ([123])\t(.+)$/s.exec(record);
+    if (!m) continue;
+    const name = m[3];
+    if (name.includes('/')) continue;
+    const stages = files.get(name) ?? {};
+    stages[Number(m[2]) as 1 | 2 | 3] = m[1];
+    files.set(name, stages);
+  }
+  return files;
+}
+
+/** A blob's bytes as text, or undefined when git cannot give them. */
+export function gitBlob(dir: string, id: string): string | undefined {
+  if (!/^[0-9a-f]{40,64}$/.test(id)) return undefined;
+  return git(dir, ['cat-file', 'blob', id])?.toString('utf8');
+}
+
+/** A store file one side of a merge changed and the other deleted: git leaves no markers in it. */
+export interface UnmergedDeletion {
+  /** Absolute path of the file. */
+  path: string;
+  /** The side that deleted it. */
+  deletedBy: 'ours' | 'theirs';
+}
+
+/**
+ * The modify/delete conflicts in the store directory `dir`: an entry file or
+ * a sidecar git lists as unmerged with only one side. The file reads, or is
+ * gone, so no store check sees one (#215 step 3); `lint` reports them. A
+ * file with both sides is a conflict the store already reports, or one
+ * `resolve` settled and git has not been told yet; neither is listed.
+ */
+export function unmergedDeletions(dir: string): UnmergedDeletion[] {
+  const files = gitUnmergedFiles(dir);
+  if (!files) return [];
+  const out: UnmergedDeletion[] = [];
+  for (const [name, stages] of files) {
+    if (!name.endsWith('.json') || (stages[2] === undefined) === (stages[3] === undefined)) continue;
+    out.push({ path: path.join(dir, name), deletedBy: stages[2] === undefined ? 'ours' : 'theirs' });
+  }
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}

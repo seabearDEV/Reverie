@@ -8,6 +8,7 @@ import type { UnreadableFile } from '../utils/unreadable';
 import { aliasesOverEntriesIn } from '../alias';
 import type { AliasOverEntry } from '../utils/aliasNames';
 import { projectTrackedPairs, TRACKED_PAIR_FIX } from '../utils/trackedKeys';
+import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
@@ -244,6 +245,39 @@ function orphanFix(global: boolean, key = '<key>'): string {
   return `\`${bin} rm${g} ${key}\` removes them; \`${bin} set${g} ${key} <value>\` gives them an entry again.`;
 }
 
+/**
+ * #215 step 3: modify/delete conflicts in the project store, the one kind
+ * of merge conflict that leaves no markers: the file reads, or is gone, and
+ * only git's index says it is unmerged. None outside a project or with -G.
+ */
+function projectDeletions(global: boolean | undefined): UnmergedDeletion[] {
+  if (global || !findProjectFile()) return [];
+  let dir: string | undefined;
+  try {
+    dir = replyStoreDir('project');
+  } catch {
+    dir = undefined;
+  }
+  return dir === undefined ? [] : unmergedDeletions(dir);
+}
+
+function deletionHeadline(n: number): string {
+  return `${n} store file${n === 1 ? ' has' : 's have'} a modify/delete conflict`;
+}
+
+function describeDeletion(d: UnmergedDeletion): string {
+  const changed = d.deletedBy === 'ours' ? 'theirs' : 'ours';
+  return `${displayPath(d.path)}: ${d.deletedBy} deleted it, ${changed} changed it`;
+}
+
+function deletionFix(d?: UnmergedDeletion): string {
+  const bin = getBinaryName();
+  const file = d ? displayPath(d.path) : '<file>';
+  const base = d ? path.basename(d.path, '.json') : '<key>';
+  const drop = base.startsWith('_') ? `\`git rm ${file}\`` : `\`${bin} rm ${base}\`, then \`git rm ${file}\``;
+  return `Which to keep is the user's call: keep the file with \`git add ${file}\`, or drop it with ${drop}.`;
+}
+
 function orphanHeadline(n: number): string {
   return `${n} thread${n === 1 ? '' : 's'} of replies ${n === 1 ? 'has' : 'have'} no entry`;
 }
@@ -394,6 +428,10 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // Fails the command, as the other pairs a write refuses do.
   const overEntries = aliasesOverEntriesIn(scope);
 
+  // #215 step 3: a modify/delete conflict leaves no markers, so nothing
+  // above sees it. A broken merge, like the pairs: it fails the command.
+  const deletions = projectDeletions(options.global);
+
   if (isJsonMode()) {
     const payload: Record<string, unknown> = {
       issues: namespaceIssues,
@@ -413,6 +451,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
+    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(d) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -430,6 +469,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     } else if (orphans.length > 0) {
       failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
+    } else if (deletions.length > 0) {
+      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(deletions.length === 1 ? deletions[0] : undefined)}`);
     }
     return;
   }
@@ -484,6 +525,15 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (deletions.length > 0) {
+    console.log(color.red(color.bold(`\n${deletionHeadline(deletions.length)}:\n`)));
+    for (const d of deletions) console.log(`  ${color.red(describeDeletion(d))}`);
+    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(deletions.length === 1 ? deletions[0] : undefined)}`)}`);
+    console.log('');
+    if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 

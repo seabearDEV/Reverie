@@ -94,15 +94,16 @@ export function describeUnreadable(f: UnreadableFile): string {
 }
 
 /**
- * How to get out of it. For a conflict the only supported resolution is
- * whole-file: one side or the other. Hand-merging the JSON is not suggested —
- * `_README.md` declares hand edits unsupported. The commands are written so
- * that copying the first one verbatim is valid, and the choice of side is
- * named as the user's: an agent that picks one to unblock itself discards
- * the other committer's entry.
+ * How to get out of it. For a conflict in an entry or a sidecar, `resolve`
+ * (#215 step 3): it shows both sides of an entry, keeps the one chosen and
+ * saves the other as a note in the entry's thread, and merges a sidecar.
+ * Hand-merging the JSON is not suggested — `_README.md` declares hand edits
+ * unsupported. The commands are written so that copying the first one
+ * verbatim is valid, and the choice of side is named as the user's: an agent
+ * that picks one to unblock itself puts the other committer's entry aside.
  */
 export function resolutionHint(f: UnreadableFile): string {
-  if (f.reason === 'conflict') return conflictHint(displayPath(f.path));
+  if (f.reason === 'conflict') return conflictHint(f);
   if (isRepliesDir(f)) {
     return `Replace ${displayPath(f.path)} with a directory, or delete it by hand (the store does not follow a symbolic link or read through a file in its place).`;
   }
@@ -114,8 +115,33 @@ export function resolutionHint(f: UnreadableFile): string {
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
-function conflictHint(p: string): string {
+/** A conflict `resolve` settles: an entry or a sidecar. A reply file never conflicts unless edited by hand: git's whole-file way. */
+function conflictHint(f: UnreadableFile): string {
+  const p = displayPath(f.path);
+  const bin = getBinaryName();
+  const g = inGlobalStore(f) ? ' -G' : '';
+  if (f.kind === 'entry') {
+    const key = f.key ?? path.basename(f.path, '.json');
+    return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
+      + `keeps one and saves the other as a note in its thread; then \`git add ${p}\`.`;
+  }
+  if (f.kind === 'aliases') {
+    return `\`${bin} resolve${g} _aliases\` merges both sides (where they disagree, which side wins is the user's call: \`--keep ours\` or \`theirs\`); `
+      + `then \`git add ${p}\`.`;
+  }
+  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag; then \`git add ${p}\`.`;
+  return gitConflictHint(p);
+}
+
+function gitConflictHint(p: string): string {
   return `Which side to keep is the user's call: \`git checkout --ours -- ${p}\` (or \`--theirs\`), then \`git add ${p}\`.`;
+}
+
+/** The fix for conflicts named in one list: `resolve`, by key or sidecar name. */
+function sharedConflictHint(): string {
+  const bin = getBinaryName();
+  return `Which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file, `
+    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`.`;
 }
 
 /**
@@ -161,7 +187,7 @@ function readHint(lead: string, it: string): string {
  */
 function sharedHints(files: UnreadableFile[]): string[] {
   const hints: [UnreadableReason, string, string][] = [
-    ['conflict', 'With conflict markers', conflictHint('<file>')],
+    ['conflict', 'With conflict markers', sharedConflictHint()],
     ['parse', 'Not a valid store file', restoreHint('Restore each', `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
     ['read', 'Not a regular file', readHint('Replace each', 'it')],
   ];

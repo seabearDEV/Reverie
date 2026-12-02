@@ -75,7 +75,7 @@ describe('a store with git conflict markers in it (#215)', () => {
       expect(r.stdout).toBe('');
       expect(r.stderr).toContain(`Cannot read entry '${HANDOFF}'`);
       expect(r.stderr).toContain('unresolved git conflict markers');
-      expect(r.stderr).toContain('git checkout --ours --');
+      expect(r.stderr).toMatch(/`\S+ resolve -G context\.next_session` shows both sides/)   // a global store: -G (#215 step 3);
       expect(r.stderr).not.toMatch(/not found\b(?!")/);
       // One line, not a stack trace.
       expect(r.stderr).not.toContain('    at ');

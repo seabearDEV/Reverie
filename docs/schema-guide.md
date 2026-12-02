@@ -366,18 +366,25 @@ Reverie treats a store file that exists but does not parse as an error, never as
 - **`rvr lint` fails** and lists each file.
 - **`rvr run` fails closed**: while `_confirm.json` is unreadable every entry requires confirmation, and while the global `_aliases.json` is unreadable so does every run in a project except a `-G` one.
 
-To resolve, keep one side of the file whole, then mark it resolved:
+To resolve, use `rvr resolve` (CLI only; [#215](https://github.com/seabearDEV/reverie/issues/215) step 3), then mark the file resolved:
 
 ```bash
-git checkout --ours -- .reverie/context.next_session.json     # or --theirs
-git add .reverie/context.next_session.json
+rvr resolve arch.store                  # both sides: value and updated time of each
+rvr resolve arch.store --keep theirs    # keep one; the other becomes a note in its thread
+git add .reverie/arch.store.json .reverie/_replies
 ```
+
+- **Both sides** come from the conflict markers (either `merge.conflictStyle`; a diff3 base section belongs to neither side), or from git's index (stages 2 and 3) when the markers do not give two valid entries. Ours and theirs swap under a rebase, so neither is offered as the default.
+- **`--keep ours|theirs`** writes that side with its own `created` and `updated`, and saves the other side's value as a `note` reply, dated at that side's own `updated` and written by you, so `rvr get <key>` still shows it. On `context.next_session` the banner therefore orders the two by when each was written; your next handoff note retires it, as it does your older notes. When both sides hold the same value no note is written. The note is written first: if the entry then cannot be written, the note is taken back and the conflict stays as it was.
+- **Only that conflict is replaced.** The store checks under its lock that the file still holds the bytes `resolve` read; a file changed since (resolved through git, merged again) refuses the write, and nothing is written. `resolve` never runs `git add`.
+- **The sidecars** merge name by name: `rvr resolve _aliases` keeps every alias of both sides, unless the two sides point one name at different entries, or give one entry different names (an entry has one alias). Each such clash is the user's call: `--keep ours|theirs` decides every clash, and the rest of both sides is kept. With the merge base (a `|||||||` section under `merge.conflictStyle` diff3 or zdiff3, or git's index), an alias one side removed or changed while the other left it alone takes that side's change, as git's own merge would; without it, an alias only one side has is kept. `rvr resolve _confirm` keeps every flag either side has.
+- **A modify/delete conflict** (one side changed the entry, the other deleted it) leaves no markers. `rvr resolve <key>` explains it and writes nothing, and `rvr lint` fails on it: keep the file with `git add`, or drop it with `rvr rm <key>`, then `git rm`.
 
 A file that is not a conflict but simply invalid — truncated, emptied — is reported the same way, with a different fix: restore it from version control or a backup, or remove it: `rvr rm <key>` for an entry, `rvr data reset aliases` or `rvr data reset confirm` for a sidecar (which empties it). `rvr rm` still refuses a file with conflict markers. `rvr data reset` removes every file it cannot read in the sections it resets, conflicts included, after its automatic backup.
 
 Any way of repairing the file works, including an editor save or `cp` over it; a running MCP server picks the repair up on its next call.
 
-Which side to keep is a human decision — an agent that picks one to unblock itself discards the other committer's entry. Combining the two sides by editing the JSON is not supported (see `_README.md` in the store). If you are an agent and hit `STORE_UNREADABLE`: do not write a replacement entry under another key and do not resolve the conflict yourself; report it.
+Which side to keep is a human decision — an agent that picks one to unblock itself puts the other committer's entry aside. Combining the two sides by editing the JSON is not supported (see `_README.md` in the store). If you are an agent and hit `STORE_UNREADABLE`: do not write a replacement entry under another key and do not choose a side yourself; show the user `rvr resolve <key>` and keep the side they choose.
 
 ### What merges cleanly but still needs a look
 

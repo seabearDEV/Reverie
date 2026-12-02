@@ -365,6 +365,7 @@ export function classifyOp(tool: string): TelemetryEntry['op'] {
     case 'reverie_config_set':
     case 'reverie_confirm_set':
     case 'reverie_reply':
+    case 'reverie_resolve':
       return 'write';
     case 'reverie_remove':
     case 'reverie_alias_remove':

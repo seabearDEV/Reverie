@@ -485,7 +485,7 @@ describe('messages', () => {
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.parse(process.cwd()).root);
       try {
         expect(displayPath(inCwd)).toBe(inCwd);
-        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git checkout --ours -- ${inCwd}`);
+        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git add ${inCwd}`);
       } finally {
         cwd.mockRestore();
       }
@@ -539,7 +539,8 @@ describe('messages', () => {
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     for (const lines of [unreadableWarningBlock([entry, truncated]), bootstrapUnreadableLines([entry, truncated])]) {
       const fixes = lines.slice(-2).map(l => l.trim());
-      expect(fixes[0]).toBe("With conflict markers: which side to keep is the user's call: `git checkout --ours -- <file>` (or `--theirs`), then `git add <file>`.");
+      expect(fixes[0]).toBe(`With conflict markers: which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
+        + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.');
       expect(fixes[1]).toBe(`Not a valid store file: restore each from version control or a backup, or remove it: ${removeEach}.`);
     }
     // One kind only: one line, unlabelled.
@@ -547,10 +548,18 @@ describe('messages', () => {
       .toBe(`Restore each from version control or a backup, or remove it: ${removeEach}.`);
   });
 
-  it('the conflict fix is whole-file, valid as written, and leaves the choice of side to the user', () => {
+  it('the conflict fix is `resolve`, valid as written, and leaves the choice of side to the user', () => {
+    const bin = getBinaryName();
     const hint = resolutionHint(entry);
-    expect(hint).toContain("Which side to keep is the user's call");
-    expect(hint).toContain('`git checkout --ours -- /repo/.reverie/context.next_session.json` (or `--theirs`)');
+    expect(hint).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
+      + 'keeps one and saves the other as a note in its thread; then `git add /repo/.reverie/context.next_session.json`.');
+    // #215 step 3: each sidecar names its own merge.
+    expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
+      + "the user's call: `--keep ours` or `theirs`); then `git add /repo/.reverie/_aliases.json`.");
+    expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add /repo/.reverie/_confirm.json\`.`);
+    // A reply file never conflicts unless edited by hand: git's whole-file way.
+    expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' }))
+      .toContain('`git checkout --ours -- /repo/.reverie/_replies/r.json` (or `--theirs`)');
     // No form that fails when pasted as one command, and no invitation to hand-edit.
     expect(hint).not.toContain('--ours|--theirs');
     expect(hint).not.toMatch(/edit|merge by hand/i);
@@ -569,7 +578,7 @@ describe('messages', () => {
     const block = unreadableWarningBlock([entry, aliases]);
     expect(block[0]).toBe('warning: 2 store files cannot be read:');
     expect(block).toHaveLength(4);
-    expect(block.filter(l => l.includes('git checkout'))).toHaveLength(1);
+    expect(block.filter(l => l.includes('resolve <key>'))).toHaveLength(1);
   });
 
   it('the bootstrap block leads with the count and the instruction not to write over them', () => {

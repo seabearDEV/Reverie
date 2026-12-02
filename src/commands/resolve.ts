@@ -1,0 +1,218 @@
+/**
+ * `rvr resolve <key>` (#215 step 3, forum slice 7): show both sides of a
+ * conflicted store file, keep one, or merge a sidecar. The decisions are
+ * resolve.ts's; this is the CLI's wording. CLI only: no MCP tool.
+ */
+import path from 'path';
+import {
+  type Conflict, type EntryConflict, type EntrySide, type SidecarConflict, type Side,
+  ResolveRefusal, describeClash, keepEntrySide, mergeSidecar, readConflict,
+} from '../resolve';
+import { printError, printSuccess } from './helpers';
+import { handleError } from '../storage';
+import { isJsonMode, setResult, addWarning } from '../utils/output';
+import { getBinaryName } from '../utils/binaryName';
+import { isEncrypted } from '../utils/crypto';
+import { REPLIES_DIR } from '../utils/replies';
+import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
+import { StoreFileChangedError, StoreUnreadableError, displayPath, markUnreadableShown, type UnreadableFile } from '../utils/unreadable';
+
+export interface ResolveOptions {
+  keep?: string | undefined;
+  global?: boolean | undefined;
+}
+
+/** `2026-08-28 14:03Z`, as a thread prints a reply's time. */
+function minute(ms: number): string {
+  const iso = new Date(ms).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
+}
+
+/** The file as the store's warnings name it, so the wrapper does not name it again. */
+function shownFile(c: Conflict): UnreadableFile {
+  const kind = c.kind === 'deleted' ? 'entry' : c.kind;
+  return { kind, path: c.path, ...(c.kind === 'entry' || c.kind === 'deleted' ? { key: c.key } : {}), reason: 'conflict' };
+}
+
+function sideName(c: EntryConflict | SidecarConflict, side: Side): string {
+  const label = c.labels[side];
+  return label !== undefined ? `${side} (${label})` : side;
+}
+
+/** A value as stored, every line indented: never interpolated, an encrypted one never shown. */
+function valueLines(value: unknown, indent: string): string[] {
+  if (typeof value === 'string' && isEncrypted(value)) return [`${indent}[encrypted]`];
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return text.split(/\r\n|\r|\n/).map(line => `${indent}${line}`);
+}
+
+function sideJson(c: EntryConflict, side: Side): Record<string, unknown> {
+  const s: EntrySide = c[side];
+  const out: Record<string, unknown> = {};
+  if (c.labels[side] !== undefined) out.label = c.labels[side];
+  // As `get --json` shows one: an encrypted value is never printed.
+  out.value = typeof s.value === 'string' && isEncrypted(s.value) ? '[encrypted]' : s.value;
+  if (s.created !== undefined) out.created = new Date(s.created).toISOString();
+  if (s.updated !== undefined) out.updated = new Date(s.updated).toISOString();
+  return out;
+}
+
+function gitAdd(c: Conflict): string {
+  return `\`git add ${displayPath(c.path)}\``;
+}
+
+function scopeFlag(c: Conflict): string {
+  return c.store === 'global' ? ' -G' : '';
+}
+
+/** The refusals a resolve can end in, each in its own words and code. */
+function refuse(err: unknown): undefined {
+  if (err instanceof ResolveRefusal) {
+    if (err.file) markUnreadableShown([err.file]);
+    printError(err.message, err.code);
+    return undefined;
+  }
+  // The file the sides came from changed under the lock (resolved through
+  // git, merged again): nothing was written.
+  if (err instanceof StoreFileChangedError) {
+    printError(err.message);
+    return undefined;
+  }
+  handleError('Failed to resolve:', err);
+  return undefined;
+}
+
+export function resolveConflict(name: string, options: ResolveOptions = {}): unknown {
+  const scope = options.global ? 'global' as const : undefined;
+  let side: Side | undefined;
+  if (options.keep !== undefined) {
+    if (options.keep !== 'ours' && options.keep !== 'theirs') {
+      printError(`--keep takes ours or theirs, not ${JSON.stringify(options.keep)}.`, 'INVALID_INPUT');
+      return undefined;
+    }
+    side = options.keep;
+  }
+  let conflict: Conflict;
+  try {
+    conflict = readConflict(name, scope);
+  } catch (err) {
+    return refuse(err);
+  }
+  markUnreadableShown([shownFile(conflict)]);
+  try {
+    if (conflict.kind === 'deleted') return showDeleted(conflict, side);
+    if (conflict.kind === 'entry') return side === undefined ? showEntry(conflict) : keepEntry(conflict, side);
+    return mergeSidecarFile(conflict, side);
+  } catch (err) {
+    return refuse(err);
+  }
+}
+
+// ── An entry ───────────────────────────────────────────────────────────
+
+function showEntry(c: EntryConflict): unknown {
+  const bin = getBinaryName();
+  const result = { key: c.key, file: displayPath(c.path), store: c.store, from: c.from, sides: { ours: sideJson(c, 'ours'), theirs: sideJson(c, 'theirs') } };
+  if (isJsonMode()) {
+    setResult(result);
+    return result;
+  }
+  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'index' ? ' (from git\'s index: the markers in the file do not give two valid entries)' : ''}:`, ''];
+  for (const side of ['ours', 'theirs'] as const) {
+    const s = c[side];
+    lines.push(`  ${sideName(c, side)}${s.updated !== undefined ? `, updated ${minute(s.updated)}` : ''}:`);
+    lines.push(...valueLines(s.value, '    '), '');
+  }
+  lines.push('Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).');
+  lines.push(`\`${bin} resolve${scopeFlag(c)} ${c.key} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
+  console.log(lines.join('\n'));
+  return result;
+}
+
+function keepEntry(c: EntryConflict, side: Side): unknown {
+  const bin = getBinaryName();
+  const left: { path: string; reason: string }[] = [];
+  let outcome;
+  try {
+    outcome = keepEntrySide(c, side, bin, l => left.push(...l));
+  } catch (err) {
+    for (const l of left) warn(`The note ${displayPath(l.path)} could not be taken back (${l.reason}): it is an extra copy of the side not kept, in the thread of '${c.key}'.`);
+    throw replyWriteError(err, c);
+  }
+  if (outcome.warning !== undefined) warn(outcome.warning, 'COMMITTER_UNKNOWN');
+  const other: Side = side === 'ours' ? 'theirs' : 'ours';
+  const result: Record<string, unknown> = { key: outcome.key, store: outcome.store, kept: side };
+  if (outcome.note) result.note = { file: outcome.note.file, by: outcome.note.by, created: new Date(outcome.note.created).toISOString() };
+  const said = outcome.note
+    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it.`
+    : 'Both sides held the same value, so no note was needed.';
+  // The note is a new file under `_replies/`: committed with the post, or it stays on this clone.
+  const add = outcome.note ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c);
+  printSuccess(`Kept ${sideName(c, side)} of '${c.key}' in the ${c.store} store. ${said} Mark the file resolved: ${add}.`);
+  if (isJsonMode()) setResult(result);
+  return result;
+}
+
+/** A note the filesystem would not write is the store's refusal, as `reply` reports one. */
+function replyWriteError(err: unknown, c: EntryConflict): unknown {
+  if (isSystemError(err)) return toStoreWriteError(err, true);
+  const cause = err instanceof Error ? err.cause : undefined;
+  if (isSystemError(cause)) return toStoreWriteError(cause, true);
+  if (err instanceof Error && err.message.startsWith('Refusing to write a reply:')) {
+    return new StoreUnreadableError([{ kind: 'reply', path: path.join(path.dirname(c.path), REPLIES_DIR), reason: 'read' }], 'write',
+      `Refusing to resolve '${c.key}', whose other side would go in its thread`);
+  }
+  return err;
+}
+
+function warn(message: string, code?: string): void {
+  // stderr, as every warning a write gives, so `> /dev/null` does not hide it.
+  if (isJsonMode()) addWarning(message, code);
+  else console.error(`warning: ${message}`);
+}
+
+// ── A modify/delete conflict ───────────────────────────────────────────
+
+function showDeleted(c: Extract<Conflict, { kind: 'deleted' }>, side: Side | undefined): unknown {
+  const bin = getBinaryName();
+  const changed: Side = c.deletedBy === 'ours' ? 'theirs' : 'ours';
+  const message = `${displayPath(c.path)} has a modify/delete conflict: ${c.deletedBy} deleted '${c.key}' and ${changed} changed it. `
+    + `There are no two values to choose between, so \`${bin} resolve\` writes nothing here. Which to keep is the user's call: `
+    + `keep the entry with ${gitAdd(c)}, or drop it with \`${bin} rm${scopeFlag(c)} ${c.key}\`, then \`git rm ${displayPath(c.path)}\`.`;
+  if (side !== undefined) {
+    printError(message, 'INVALID_INPUT');
+    return undefined;
+  }
+  const result = { key: c.key, file: displayPath(c.path), store: c.store, conflict: 'modify/delete', deletedBy: c.deletedBy };
+  if (isJsonMode()) setResult(result);
+  else console.log(message);
+  return result;
+}
+
+// ── A sidecar ──────────────────────────────────────────────────────────
+
+function mergeSidecarFile(c: SidecarConflict, side: Side | undefined): unknown {
+  const r = mergeSidecar(c, side);
+  const n = Object.keys(r.merged).length;
+  const what = c.kind === 'aliases' ? `${n} alias${n === 1 ? '' : 'es'}` : `${n} flag${n === 1 ? '' : 's'}, every one either side had`;
+  const result: Record<string, unknown> = { file: displayPath(c.path), store: c.store, kind: c.kind, merged: c.kind === 'aliases' ? r.merged : Object.keys(r.merged) };
+  const quote = (names: string[]): string => names.map(n => `'${n}'`).join(', ');
+  const removers = (['ours', 'theirs'] as const).filter(sd => r.removed[sd].length > 0);
+  const nRemoved = r.removed.ours.length + r.removed.theirs.length;
+  // A removal one side made since the merge base, the other side's copy unchanged: taken, as git takes it.
+  const removedText = removers.length === 0 ? ''
+    : `; ${removers.map(sd => `${sideName(c, sd)} removed ${quote(r.removed[sd])}`).join(' and ')}, so the merge leaves ${nRemoved === 1 ? 'it' : 'them'} out`;
+  if (removers.length > 0) result.removed = Object.fromEntries(removers.map(sd => [sd, r.removed[sd]]));
+  let decided = '';
+  if (r.kept !== undefined) {
+    result.kept = r.kept;
+    result.clashes = c.clashes.map(describeClash);
+    if (r.dropped.length > 0) result.dropped = r.dropped;
+    const other: Side = r.kept === 'ours' ? 'theirs' : 'ours';
+    decided = ` ${c.clashes.length} clash${c.clashes.length === 1 ? '' : 'es'} went to ${sideName(c, r.kept)}`
+      + `${r.dropped.length > 0 ? `; left out of ${sideName(c, other)}: ${quote(r.dropped)}` : ''}.`;
+  }
+  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided} Mark the file resolved: ${gitAdd(c)}.`);
+  if (isJsonMode()) setResult(result);
+  return result;
+}

@@ -430,6 +430,22 @@ reverie
     );
   });
 
+// Resolve command (#215 step 3, forum slice 7): CLI only, no MCP tool
+reverie
+  .command('resolve <key>')
+  .description('Settle a merge conflict in a store file: show both sides of an entry, keep one (the other becomes a note in its thread), or merge _aliases / _confirm')
+  .option('--keep <side>', 'ours or theirs: the side to keep, or the side that wins each alias clash')
+  .option('-G, --global', 'Resolve a file in the global store')
+  .action(async (key: string, options: { keep?: string, global?: boolean }) => {
+    const scope = options.global ? 'global' as const : undefined;
+    // Showing both sides writes nothing; keeping one, or merging a sidecar, writes.
+    const writes = options.keep !== undefined || key.startsWith('_');
+    await withCliInstrumentation(
+      { tool: writes ? 'reverie_resolve' : 'reverie_resolve_show', key, rawKey: key, keyResolved: true, scope, params: { key, ...(options.keep !== undefined && { keep: options.keep }) } },
+      () => commands.resolveConflict(key, options)
+    );
+  });
+
 // ── Alias subcommand group ────────────────────────────────────────────
 
 const aliasCommand = reverie

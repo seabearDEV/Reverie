@@ -1,0 +1,590 @@
+/**
+ * `rvr resolve` (#215 step 3, forum slice 7; design
+ * docs/design-189-forum-threads.md, O5): the supported way out of a merge
+ * conflict in a store file, the one case replies do not prevent, two edits
+ * to one post.
+ *
+ * - An entry: both sides are rebuilt from the conflict markers, or from git's
+ *   index when the markers do not give two valid files. `--keep ours|theirs`
+ *   writes that side, with its own timestamps, and saves the other as a
+ *   `note` reply dated at the other side's own `updated` (owner decision
+ *   2026-12-02), so nothing is discarded and a handoff's banner orders the
+ *   two by when each was written.
+ * - A sidecar (`_aliases`, `_confirm`): both maps merged name by name. A
+ *   name the two sides point at different targets, or a target the two
+ *   sides give different names (one alias per entry), is a clash, and
+ *   `--keep` decides each. Flags are never dropped: the list is the union.
+ * - A modify/delete conflict leaves no markers: reported, never written.
+ *
+ * The one writer allowed past #222's refusal, and only while the file is
+ * still the conflict it read (the store checks the bytes under its lock).
+ * It does not run `git add`. CLI only.
+ */
+import fs from 'fs';
+import path from 'path';
+import type { CodexValue } from './types';
+import { type Scope, loadEntries, storeDirOf, updateStore } from './store';
+import { resolveScopeForWrite } from './projectResolution';
+import { loadConfig } from './config';
+import { resolveCommitter } from './utils/committer';
+import { resolveAgentIdentity } from './utils/agentIdentity';
+import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
+import { assertKeyWritable } from './utils/keyCollision';
+import { setNestedValue } from './utils/objectPath';
+import { splitConflict } from './utils/conflictSides';
+import { gitBlob, gitUnmergedFiles, type UnmergedStages } from './utils/gitIndex';
+import { classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
+import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
+import { threadTwinRefusal } from './reply';
+
+export type Side = 'ours' | 'theirs';
+
+/** The sidecar names `resolve` takes: no entry key starts with `_`. */
+export const SIDECAR_NAMES = { _aliases: 'aliases', _confirm: 'confirm' } as const;
+export type SidecarName = keyof typeof SIDECAR_NAMES;
+
+export function isSidecarName(name: string): name is SidecarName {
+  return Object.hasOwn(SIDECAR_NAMES, name);
+}
+
+/** One side of a conflicted entry. */
+export interface EntrySide {
+  value: CodexValue;
+  created?: number;
+  updated?: number;
+}
+
+interface Located {
+  store: 'project' | 'global';
+  /** The conflicted file. */
+  path: string;
+}
+
+/** What git called each side, from the first hunk's markers (`HEAD`, a branch). */
+export interface SideLabels {
+  ours?: string;
+  theirs?: string;
+}
+
+export interface EntryConflict extends Located {
+  kind: 'entry';
+  /** The key as the file names it. */
+  key: string;
+  /** Where the sides came from: the file's markers, or git's index (stages 2 and 3). */
+  from: 'markers' | 'index';
+  labels: SideLabels;
+  /** The file's bytes the sides were rebuilt from. */
+  raw: string;
+  ours: EntrySide;
+  theirs: EntrySide;
+}
+
+/**
+ * A name, or a target, the two sides of an alias map disagree on. A name's
+ * side is undefined where that side removed the alias (known only from the
+ * merge base).
+ */
+export type AliasClash =
+  | { kind: 'name'; name: string; ours: string | undefined; theirs: string | undefined }
+  | { kind: 'target'; target: string; ours: string[]; theirs: string[] };
+
+export interface SidecarConflict extends Located {
+  kind: 'aliases' | 'confirm';
+  from: 'markers' | 'index';
+  labels: SideLabels;
+  raw: string;
+  ours: Record<string, string>;
+  theirs: Record<string, string>;
+  /**
+   * The merge base, when there is one: a diff3 section in every hunk, or
+   * git's stage 1. With it, an alias one side removed or changed while the
+   * other left it alone takes that side's change, as git's own merge would.
+   */
+  base?: Record<string, string>;
+  /** Alias maps only; a confirmation list has none. */
+  clashes: AliasClash[];
+}
+
+/** One side changed the entry, the other deleted it: no markers, nothing to rebuild. */
+export interface DeletedConflict extends Located {
+  kind: 'deleted';
+  key: string;
+  /** The side that deleted the file. */
+  deletedBy: Side;
+}
+
+export type Conflict = EntryConflict | SidecarConflict | DeletedConflict;
+
+/** `resolve` cannot do what was asked. Nothing was written. */
+export class ResolveRefusal extends Error {
+  readonly code: 'NOT_FOUND' | 'INVALID_INPUT' | 'STORE_UNREADABLE' | 'RUNTIME';
+  /** The file the refusal is about, when there is one (the CLI marks it shown). */
+  readonly file: UnreadableFile | undefined;
+
+  constructor(message: string, code: 'NOT_FOUND' | 'INVALID_INPUT' | 'STORE_UNREADABLE' | 'RUNTIME', file?: UnreadableFile) {
+    super(message);
+    this.name = 'ResolveRefusal';
+    this.code = code;
+    this.file = file;
+  }
+}
+
+// ── Reading the sides ──────────────────────────────────────────────────
+
+/** The file's bytes, never through a link; undefined when it cannot be read. */
+function readRaw(filePath: string): string | undefined {
+  try {
+    if (!fs.lstatSync(filePath).isFile()) return undefined;
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/** Two keys open one file on this disk (a case or Unicode variant). */
+function sameFile(a: string, b: string): boolean {
+  try {
+    const x = fs.lstatSync(a, { bigint: true });
+    const y = fs.lstatSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
+function asEntrySide(raw: string | undefined): EntrySide | undefined {
+  if (raw === undefined) return undefined;
+  const w = parseEntryWrapper(raw);
+  if (!w) return undefined;
+  const side: EntrySide = { value: w.value };
+  if (typeof w.meta?.created === 'number') side.created = w.meta.created;
+  if (typeof w.meta?.updated === 'number') side.updated = w.meta.updated;
+  return side;
+}
+
+function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const map = parsed as Record<string, unknown>;
+    if (kind === 'aliases' && !Object.values(map).every(t => typeof t === 'string')) return undefined;
+    return kind === 'aliases' ? map as Record<string, string> : Object.fromEntries(Object.keys(map).map(k => [k, 'true']));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Both sides of a conflicted file: from its markers, else from git's index
+ * (stages 2 and 3), each checked by `parse`. Undefined when neither gives
+ * two valid sides.
+ */
+function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw: string | undefined) => T | undefined, withBase = false):
+  { ours: T; theirs: T; base?: T; from: 'markers' | 'index'; labels: SideLabels } | undefined {
+  const split = splitConflict(raw);
+  const labels: SideLabels = {};
+  if (split?.oursLabel !== undefined) labels.ours = split.oursLabel;
+  if (split?.theirsLabel !== undefined) labels.theirs = split.theirsLabel;
+  let stages: UnmergedStages | undefined;
+  let staged = false;
+  const stagesOf = (): UnmergedStages | undefined => {
+    if (!staged) stages = gitUnmergedFiles(dir)?.get(path.basename(filePath));
+    staged = true;
+    return stages;
+  };
+  // The base: the markers' own, else git's stage 1. None for an add/add conflict.
+  const baseOf = (fromMarkers: string | undefined): T | undefined => {
+    if (!withBase) return undefined;
+    const b = fromMarkers !== undefined ? parse(fromMarkers) : undefined;
+    if (b !== undefined) return b;
+    const s1 = stagesOf()?.[1];
+    return s1 !== undefined ? parse(gitBlob(dir, s1)) : undefined;
+  };
+  const withBaseOf = <S extends { ours: T; theirs: T }>(sides: S, base: T | undefined): S & { base?: T } =>
+    (base !== undefined ? { ...sides, base } : sides);
+  if (split) {
+    const ours = parse(split.ours);
+    const theirs = parse(split.theirs);
+    if (ours !== undefined && theirs !== undefined) return withBaseOf({ ours, theirs, from: 'markers' as const, labels }, baseOf(split.base));
+  }
+  const s = stagesOf();
+  if (s?.[2] !== undefined && s[3] !== undefined) {
+    const ours = parse(gitBlob(dir, s[2]));
+    const theirs = parse(gitBlob(dir, s[3]));
+    if (ours !== undefined && theirs !== undefined) return withBaseOf({ ours, theirs, from: 'index' as const, labels }, baseOf(undefined));
+  }
+  return undefined;
+}
+
+function noSidesRefusal(file: UnreadableFile): ResolveRefusal {
+  const p = file.path;
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, `
+    + `and git's index has no two sides of it. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
+    + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
+}
+
+/** A file `resolve` found unreadable for another reason than a conflict: its own fix. */
+function notConflictRefusal(file: UnreadableFile, what: string): ResolveRefusal {
+  return new ResolveRefusal(`${what} has no merge conflict to resolve: ${describeUnreadable(file)}. ${resolutionHint(file)}`, 'STORE_UNREADABLE', file);
+}
+
+/**
+ * Find and read the conflict `name` names in the store a write in `scope`
+ * goes to: an entry key, or `_aliases` / `_confirm`. Throws a
+ * ResolveRefusal when there is none to resolve, or its sides cannot be
+ * rebuilt; a ProjectResolutionError as `set` would.
+ */
+export function readConflict(name: string, scope: Scope | undefined): Conflict {
+  const store = resolveScopeForWrite(scope);
+  const dir = storeDirOf(store);
+
+  if (isSidecarName(name)) {
+    const kind = SIDECAR_NAMES[name];
+    const label = kind === 'aliases' ? 'The alias map' : 'The confirmation list';
+    // Read fresh, as the store's own guard reads a sidecar (readSidecar):
+    // the alias maps are read through alias.ts alone, and this is the file.
+    const filePath = path.join(dir, `${name}.json`);
+    const file = sidecarProblem(filePath, kind);
+    if (!file) throw new ResolveRefusal(`${label} of the ${store} store has no merge conflict to resolve.`, 'INVALID_INPUT');
+    if (file.reason !== 'conflict') throw notConflictRefusal(file, label);
+    const raw = readRaw(file.path);
+    if (raw === undefined || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
+    const sides = rebuildSides(raw, file.path, dir, r => asSidecarSide(r, kind), kind === 'aliases');
+    if (!sides) throw noSidesRefusal(file);
+    const conflict: SidecarConflict = {
+      kind, store, path: file.path, from: sides.from, labels: sides.labels, raw,
+      ours: sides.ours, theirs: sides.theirs,
+      clashes: kind === 'aliases' ? aliasClashes(sides.ours, sides.theirs, sides.base) : [],
+    };
+    if (sides.base !== undefined) conflict.base = sides.base;
+    return conflict;
+  }
+
+  if (!isValidEntryKey(name)) {
+    throw new ResolveRefusal(`Invalid key: ${JSON.stringify(name)}. Name an entry, or _aliases or _confirm for the store's alias map or confirmation list.`, 'INVALID_INPUT');
+  }
+  const tree = loadEntries(store);
+  const typedPath = path.join(dir, `${name}.json`);
+  const file = listUnreadableFiles(store).find(f => f.kind === 'entry' && (f.key === name || sameFile(f.path, typedPath)));
+  if (file) {
+    const key = file.key ?? name;
+    if (file.reason !== 'conflict') throw notConflictRefusal(file, `'${key}'`);
+    const raw = readRaw(file.path);
+    if (raw === undefined || parseEntryWrapper(raw) !== null || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
+    const sides = rebuildSides(raw, file.path, dir, asEntrySide);
+    if (!sides) throw noSidesRefusal(file);
+    return { kind: 'entry', key, store, path: file.path, from: sides.from, labels: sides.labels, raw, ours: sides.ours, theirs: sides.theirs };
+  }
+
+  // No markers: a modify/delete conflict, if git says so.
+  const unmerged = gitUnmergedFiles(dir);
+  const filename = `${name}.json`;
+  let stages: UnmergedStages | undefined;
+  let onDisk = filename;
+  for (const [n, s] of unmerged ?? []) {
+    if (n === filename || n.toLowerCase() === filename.toLowerCase()) {
+      stages = s;
+      onDisk = n;
+      break;
+    }
+  }
+  if (stages !== undefined && (stages[2] === undefined) !== (stages[3] === undefined)) {
+    return { kind: 'deleted', key: onDisk.slice(0, -'.json'.length), store, path: path.join(dir, onDisk), deletedBy: stages[2] === undefined ? 'ours' : 'theirs' };
+  }
+  const exists = fs.existsSync(typedPath) || hasLeaf(tree, name);
+  if (stages !== undefined) {
+    throw new ResolveRefusal(`'${name}' has no conflict markers left: git still lists ${displayRel(path.join(dir, onDisk))} as unmerged. `
+      + `If it holds what you want, mark it resolved: \`git add ${displayRel(path.join(dir, onDisk))}\`.`, 'INVALID_INPUT');
+  }
+  throw new ResolveRefusal(exists ? `'${name}' has no merge conflict to resolve.` : `Entry '${name}' not found, and no conflicted file has that name.`,
+    exists ? 'INVALID_INPUT' : 'NOT_FOUND');
+}
+
+/** A sidecar that exists and is no valid map, as the store classifies one; undefined when it reads, or is missing or empty. */
+function sidecarProblem(filePath: string, kind: 'aliases' | 'confirm'): UnreadableFile | undefined {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    return undefined;
+  }
+  const raw = st.isFile() ? readRaw(filePath) : undefined;
+  if (raw === undefined) return { kind, path: filePath, reason: 'read' };
+  if (asSidecarSide(raw, kind) !== undefined) return undefined;
+  return { kind, path: filePath, reason: classifyUnparseable(raw) };
+}
+
+function hasLeaf(tree: Record<string, unknown>, key: string): boolean {
+  let node: unknown = tree;
+  for (const part of key.split('.')) {
+    if (node === null || typeof node !== 'object' || !Object.hasOwn(node, part)) return false;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return typeof node === 'string';
+}
+
+function changedRefusal(file: UnreadableFile): ResolveRefusal {
+  return new ResolveRefusal(`${displayRel(file.path)} changed while the command ran: nothing was written. Run it again.`, 'RUNTIME', file);
+}
+
+// ── Alias maps ─────────────────────────────────────────────────────────
+
+function namesOf(map: Record<string, string>, target: string): string[] {
+  return Object.keys(map).filter(n => map[n] === target).sort();
+}
+
+const own = (map: Record<string, string>, name: string): string | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
+
+/**
+ * Both sides with the changes only one side made applied to the other, as
+ * a three-way merge takes them: where one side left a name as the base has
+ * it, that side takes the other's change, removal included. Without a base
+ * nothing is known about removals, and the sides are as read.
+ */
+function settled(ours: Record<string, string>, theirs: Record<string, string>, base: Record<string, string> | undefined):
+  [Record<string, string>, Record<string, string>] {
+  if (base === undefined) return [ours, theirs];
+  const o = new Map(Object.entries(ours));
+  const t = new Map(Object.entries(theirs));
+  for (const name of new Set([...Object.keys(ours), ...Object.keys(theirs), ...Object.keys(base)])) {
+    const ov = own(ours, name);
+    const tv = own(theirs, name);
+    const bv = own(base, name);
+    if (ov === tv) continue;
+    const take = (side: Map<string, string>, v: string | undefined): void => {
+      if (v === undefined) side.delete(name);
+      else side.set(name, v);
+    };
+    if (ov === bv) take(o, tv);
+    else if (tv === bv) take(t, ov);
+  }
+  return [Object.fromEntries(o), Object.fromEntries(t)];
+}
+
+/**
+ * Where the two alias maps disagree, once each side's change that the other
+ * left alone is taken (with the merge base):
+ * - a name both sides changed differently: pointed at different entries,
+ *   or one removed it and the other changed it;
+ * - an entry both sides gave an alias, under different names, where neither
+ *   kept the base's (one alias per entry, as `alias set` keeps it: the merge
+ *   would give the entry both).
+ * Without a base, a name only one side has is no disagreement (it is kept).
+ */
+export function aliasClashes(ours: Record<string, string>, theirs: Record<string, string>, base?: Record<string, string>): AliasClash[] {
+  const [o, t] = settled(ours, theirs, base);
+  const clashes: AliasClash[] = [];
+  for (const name of [...new Set([...Object.keys(o), ...Object.keys(t)])].sort()) {
+    const ov = own(o, name);
+    const tv = own(t, name);
+    if (ov === tv) continue;
+    if (base !== undefined || (ov !== undefined && tv !== undefined)) clashes.push({ kind: 'name', name, ours: ov, theirs: tv });
+  }
+  const targets = new Set([...Object.values(ours), ...Object.values(theirs)]);
+  for (const target of [...targets].sort()) {
+    const on = namesOf(ours, target);
+    const tn = namesOf(theirs, target);
+    if (on.length === 0 || tn.length === 0 || on.join('\0') === tn.join('\0')) continue;
+    if (base !== undefined) {
+      const bn = namesOf(base, target).join('\0');
+      if (on.join('\0') === bn || tn.join('\0') === bn) continue;   // one side left it as it was
+    }
+    clashes.push({ kind: 'target', target, ours: on, theirs: tn });
+  }
+  return clashes;
+}
+
+/**
+ * The merged alias map, `kept` deciding each clash:
+ * - every name in no clash, as the three-way merge leaves it (with no base,
+ *   the union);
+ * - a name the sides clash on, as `kept` has it (removed, if `kept` has none);
+ * - an entry the sides name differently: `kept`'s own names for it, and no
+ *   other (one alias per entry).
+ * With no clash this is the same whichever side is `kept`.
+ */
+export function mergeAliases(kept: Record<string, string>, other: Record<string, string>, base?: Record<string, string>): Record<string, string> {
+  const [k, o] = settled(kept, other, base);
+  const clashes = aliasClashes(kept, other, base);
+  const clashNames = new Set(clashes.flatMap(c => (c.kind === 'name' ? [c.name] : [])));
+  const clashTargets = new Set(clashes.flatMap(c => (c.kind === 'target' ? [c.target] : [])));
+  // A Map, never assignment to an object: a map read from a clone may name an alias `__proto__`.
+  const merged = new Map<string, string>();
+  for (const [name, target] of [...Object.entries(k), ...Object.entries(o)]) {
+    if (!clashNames.has(name) && !clashTargets.has(target) && !merged.has(name)) merged.set(name, target);
+  }
+  for (const name of clashNames) {
+    const target = own(kept, name);
+    if (target !== undefined) merged.set(name, target);
+  }
+  for (const [name, target] of Object.entries(kept)) if (clashTargets.has(target)) merged.set(name, target);
+  return Object.fromEntries(merged);
+}
+
+// ── Writing ────────────────────────────────────────────────────────────
+
+export interface EntryResolution {
+  key: string;
+  store: 'project' | 'global';
+  kept: Side;
+  /** The other side's note in the entry's thread; absent when both sides held the same value. */
+  note?: { file: string; by: string; created: number };
+  /** Set when the writer of the note could not be told: for the caller to show. */
+  warning?: string;
+}
+
+/** The note's text: the other side's value as stored, then where it came from. */
+export function keptAsideText(conflict: EntryConflict, other: Side, bin: string): string {
+  const v = conflict[other].value;
+  const value = typeof v === 'string' ? v : JSON.stringify(v);
+  const label = conflict.labels[other];
+  return `${value}\n[the side \`${bin} resolve\` did not keep: ${other}${label !== undefined ? ` (${label})` : ''}]`;
+}
+
+/** A time a reply's filename can carry, else undefined. */
+function replyTime(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isInteger(ms) || ms < 0) return undefined;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) || d.getUTCFullYear() > 9999 ? undefined : ms;
+}
+
+/**
+ * Keep one side of a conflicted entry: the other side goes first, as a note
+ * in the entry's thread (unless both sides hold the same value), then the
+ * kept side replaces the file, with its own timestamps. A note that cannot
+ * be written refuses the whole command; a post that cannot be written takes
+ * the note back, so the conflict stays as it was.
+ */
+export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, onNoteLeft?: (left: CascadeOutcome['left']) => void): EntryResolution {
+  const kept = conflict[side];
+  const otherSide: Side = side === 'ours' ? 'theirs' : 'ours';
+  const other = conflict[otherSide];
+  if (typeof kept.value !== 'string') {
+    throw new ResolveRefusal(`The ${side} side of '${conflict.key}' is not an entry's value (${typeof kept.value}): keep it through git.`, 'INVALID_INPUT');
+  }
+  const dir = path.dirname(conflict.path);
+  const outcome: EntryResolution = { key: conflict.key, store: conflict.store, kept: side };
+
+  let noteName: string | undefined;
+  if (JSON.stringify(kept.value) !== JSON.stringify(other.value)) {
+    if (!keyTakesReplies(conflict.key)) {
+      throw new ResolveRefusal(`'${conflict.key}' is too long to take replies (over ${REPLY_KEY_MAX_BYTES} bytes), so the side not kept could not be saved as a note. `
+        + `Nothing was written. Keep a side through git: \`git checkout --${side} -- ${displayRel(conflict.path)}\`.`, 'INVALID_INPUT');
+    }
+    const twins = threadTwinRefusal(conflict.store, conflict.key);
+    if (twins) throw new ResolveRefusal(`${twins.message} Nothing was written.`, 'INVALID_INPUT');
+    const committer = resolveCommitter({ dir, configured: loadConfig().committer });
+    const note = writeReply(dir, {
+      key: conflict.key,
+      type: 'note',
+      text: keptAsideText(conflict, otherSide, bin),
+      by: committer.handle,
+      agent: resolveAgentIdentity().agent,
+      ...(replyTime(other.updated) !== undefined && { now: other.updated }),
+    });
+    noteName = note.name;
+    outcome.note = { file: note.name, by: note.by, created: note.created };
+    if (committer.warning !== undefined) outcome.warning = committer.warning;
+  }
+
+  try {
+    updateStore(current => {
+      // #216 / #224: no entry in the way, as `set` refuses one, decided under the lock.
+      assertKeyWritable(current.entries, conflict.key);
+      setNestedValue(current.entries, conflict.key, kept.value as string);
+      const meta = { ...(current._meta ?? {}) };
+      if (kept.updated !== undefined) meta[conflict.key] = kept.updated;
+      else delete meta[conflict.key];
+      return { ...current, _meta: meta, resolveConflict: { key: conflict.key, raw: conflict.raw, created: kept.created } };
+    }, conflict.store);
+  } catch (err) {
+    // The conflict stays as it was: take the note back. One that cannot be
+    // removed is an extra copy of a side, never a loss; the caller says so.
+    if (noteName !== undefined) {
+      let outcome: CascadeOutcome;
+      try {
+        outcome = removeReplyFiles(dir, [noteName]);
+      } catch (removal) {
+        outcome = cascadeNotRun(dir, [noteName], removal);
+      }
+      if (outcome.left.length > 0) onNoteLeft?.(outcome.left);
+    }
+    throw err;
+  }
+  return outcome;
+}
+
+export interface SidecarResolution {
+  kind: 'aliases' | 'confirm';
+  store: 'project' | 'global';
+  /** The side that decided the clashes; absent when there were none. */
+  kept?: Side;
+  /** The map written. */
+  merged: Record<string, string>;
+  /** Names of the side not kept that lost a clash: the merge leaves them out. */
+  dropped: string[];
+  /**
+   * Aliases one side removed since the merge base while the other left them
+   * as they were: the merge leaves them out, as git's own merge would. By
+   * the side that removed them; empty without a base.
+   */
+  removed: Record<Side, string[]>;
+}
+
+/**
+ * Write the merge of a conflicted sidecar. An alias map with clashes needs
+ * `side`, which decides each; a confirmation list is the union of both, and
+ * no flag either side has is dropped.
+ */
+export function mergeSidecar(conflict: SidecarConflict, side: Side | undefined): SidecarResolution {
+  let merged: Record<string, string>;
+  let dropped: string[] = [];
+  const removed: Record<Side, string[]> = { ours: [], theirs: [] };
+  const decided = conflict.kind === 'aliases' && conflict.clashes.length > 0 ? side : undefined;
+  if (conflict.kind === 'aliases') {
+    if (conflict.clashes.length > 0 && side === undefined) {
+      throw new ResolveRefusal(clashMessage(conflict), 'INVALID_INPUT');
+    }
+    const keep = side ?? 'ours';
+    const other: Side = keep === 'ours' ? 'theirs' : 'ours';
+    merged = mergeAliases(conflict[keep], conflict[other], conflict.base);
+    const base = conflict.base ?? {};
+    const clashNames = new Set(conflict.clashes.flatMap(c => (c.kind === 'name' ? [c.name] : [])));
+    for (const n of Object.keys(base).sort()) {
+      if (clashNames.has(n) || Object.hasOwn(merged, n)) continue;
+      const o = own(conflict.ours, n);
+      const t = own(conflict.theirs, n);
+      if (o === undefined && t === base[n]) removed.ours.push(n);
+      else if (t === undefined && o === base[n]) removed.theirs.push(n);
+    }
+    const gone = new Set([...removed.ours, ...removed.theirs]);
+    dropped = Object.keys(conflict[other]).filter(n => !gone.has(n) && own(merged, n) !== conflict[other][n]).sort();
+  } else {
+    merged = { ...conflict.ours, ...conflict.theirs };
+  }
+  const written = Object.fromEntries(Object.keys(merged).sort().map(k => [k, merged[k]]));
+  const resolveSidecar = { kind: conflict.kind, raw: conflict.raw };
+  updateStore(current => (conflict.kind === 'aliases'
+    ? { ...current, aliases: { ...written }, resolveSidecar }
+    : { ...current, confirm: Object.fromEntries(Object.keys(written).map(k => [k, true as const])), resolveSidecar }), conflict.store);
+  const result: SidecarResolution = { kind: conflict.kind, store: conflict.store, merged: written, dropped, removed };
+  if (decided !== undefined) result.kept = decided;
+  return result;
+}
+
+/** One line per clash, for the refusal and the listing. */
+export function describeClash(c: AliasClash): string {
+  const at = (t: string | undefined): string => (t === undefined ? 'removed it' : `points at '${t}'`);
+  return c.kind === 'name'
+    ? `alias '${c.name}': ours ${at(c.ours)}, theirs ${at(c.theirs)}`
+    : `entry '${c.target}': ours calls it ${c.ours.map(n => `'${n}'`).join(', ')}, theirs ${c.theirs.map(n => `'${n}'`).join(', ')}`;
+}
+
+function clashMessage(conflict: SidecarConflict): string {
+  const n = conflict.clashes.length;
+  return `The two sides of ${displayRel(conflict.path)} disagree (${n} clash${n === 1 ? '' : 'es'}): `
+    + `${conflict.clashes.map(describeClash).join('; ')}. Nothing was written. Which side wins is the user's call: `
+    + `\`--keep ours\` or \`--keep theirs\` decides each clash; every other change either side made is kept.`;
+}
