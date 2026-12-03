@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 9 (#227 compaction) merged as #331 (641ce6a); #227 closed. NEXT: slice 8, open questions (#226, reopened: the #319 merge had marked it done; read its body and the #226 section of docs/design-189-forum-threads.md first). Then slice 10 (export/import replies, docs; #186 closes last), #321, #322. Two mcp-integration gate tests time out in local full runs depending on which test files are in the suite: #305 F25; CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — Slice 8 (#226 open questions) is PR #332: review, fix round (39d1761), second fix round on the owner's yes (a0841f2), confirmation passes done; marked ready once CI is green (CI flaked once each on two tests outside the diff: #273 config-tools rows in mcp-integration, #259 rename undo; both pass locally every time). Owner to answer R6 on #332 (case-folded answer check). NEXT: slice 10 (export/import replies, docs, Forum CHANGELOG; #186 closes last), #321, #322. One-off hook failure in alias-store-of-origin.test.ts (#260) seen once locally: #332 body, not worked on. #305 F25 gate-test timeouts: CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796249499027
+    "updated": 1796262257520
   }
 }
