@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-03 — #322: PR #335 open, CI green, not merged; owner review. The docs site is served by seabear.dev's server (Caddy behind Cloudflare), not GitHub Pages: its one-time setup is pushed in the seabear.dev repo and is applied from the owner's other Mac, the one with the Cloudflare token (that repo's handoff lists the steps); after the release, npm run deploy:reverie -- v1.4.0 there. Four cosmetic findings for #305 Found after freeze are in #335's body, not yet on #305. After the merge, NEXT is the FINISH LINE (project.inFlight). Docs gate on scripts/docs/check.mjs and site.mjs --verify. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
+  "value": "2026-12-03 — #335 merged (d5c6871), #322 closed; #305 is the v1.4.0 milestone's last open issue. #335's four cosmetic findings are #305 F32–F35; its two owner calls (init templates prefer MCP; rvr.seabear.dev) are unanswered. NEXT: the FINISH LINE (project.inFlight). After the tag, deploy the docs site from the seabear.dev repo on the owner's other Mac: npm run deploy:reverie -- v1.4.0. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796326434211
+    "updated": 1796326946433
   }
 }
