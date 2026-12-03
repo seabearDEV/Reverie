@@ -1,5 +1,5 @@
 # Jekyll settings for the docs site, reverie.seabear.dev. The site is built
 # from the pages scripts/docs/site.mjs lists, not from all of docs/.
 title: Reverie
-description: Memory for AI coding agents, committed with your code.
+description: Bicameral memory for AI-assisted development.
 url: https://reverie.seabear.dev

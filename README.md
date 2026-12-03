@@ -1,6 +1,6 @@
 # Reverie
 
-> Memory for AI coding agents, committed with your code.
+> Bicameral memory for AI-assisted development.
 
 A coding agent starts every session knowing nothing about your project. It reads code to rediscover what the last session already worked out: why the cache is keyed that way, which test is flaky and why, what was half done. Then the session ends and it forgets again.
 
@@ -43,10 +43,6 @@ $ rvr context
 → Handoff from previous session (just now, by ada-b5fc):
   Invoice export half done: CSV works, PDF not started. Start at src/export/pdf.ts.
 
-context.dateTz: All dates are stored in UTC; the UI converts with the user's tz from /api/me, not the browser's.
-context.initialized: scaffold — arch.* and context.* namespaces need deep analysis by an AI agent
-commands.build: npm run build
-commands.test: npm run test
 …
 [tier: standard (8 entries: 6 in full, 2 indexed) — open an entry with rvr get <key>, or use --tier full for everything]
 ```

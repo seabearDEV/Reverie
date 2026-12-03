@@ -1,5 +1,7 @@
 # Reverie
 
+> Bicameral memory for AI-assisted development.
+
 Reverie gives your coding agents a memory that outlives the session. It keeps what a project has learned, its decisions, gotchas and commands, in a store committed with the code. Every agent reads it when a session starts and writes back what it finds.
 
 New here? Start with [Getting started](guides/getting-started.md): install, create a store, connect your agent, run the first session.

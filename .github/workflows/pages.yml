@@ -1,39 +1,54 @@
 # Publishes the docs site, reverie.seabear.dev (#322): the pages that
-# scripts/docs/site.mjs lists, built with Jekyll, at each published release
-# (from the release's tag) and on demand (from the ref you pick).
+# scripts/docs/site.mjs lists, built with Jekyll.
+#
+# - After the Release workflow succeeds on a stable tag (v1.4.0, not
+#   v1.4.0-beta.1), from that tag's commit. A release published with the
+#   default token triggers no workflow, so `on: release` would never run.
+# - On demand, from the ref you pick: run it from main.
+# - On pull requests that touch the pages: build only, no deploy.
 #
 # Needs, once, in the repository settings: Pages with source "GitHub Actions"
-# and the custom domain; the github-pages environment allowing tags v* to
-# deploy, or a release run is refused. The domain's DNS has a CNAME record for
+# and the custom domain reverie.seabear.dev, with a DNS CNAME record for
 # reverie pointing at seabeardev.github.io.
 name: Docs site
 
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'scripts/docs/site.mjs'
+      - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v') &&
+       !contains(github.event.workflow_run.head_branch, '-'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The released commit after a release; otherwise the event's own ref.
+          ref: ${{ github.event.workflow_run.head_sha || '' }}
 
       # Inside the workspace: the Jekyll action runs in a container that sees only it.
       - name: Stage the published pages
         run: node scripts/docs/site.mjs ./_site_src
-
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
         with:
@@ -44,6 +59,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

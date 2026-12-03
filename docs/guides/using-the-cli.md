@@ -2,6 +2,8 @@
 
 `rvr` is also a tool for you: a notebook of commands, paths and facts, at the same keys your agents read. This page is a tour; [Commands](../reference/commands.md) lists every option.
 
+The examples run inside a project, where writes go to its store. Anywhere else, a write needs `-G` and goes to your global store; without it, `rvr` refuses rather than guess (see [Project and global stores](../concepts/stores.md)).
+
 ## Store and read
 
 ```bash
