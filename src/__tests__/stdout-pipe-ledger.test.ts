@@ -78,12 +78,20 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     expect(last?.responseSize).toBe(BIG.length + 1);
   }, 30_000);
 
-  it('a reader that closes early: exit 0 and nothing on stderr', () => {
+  // A stream write to a closed pipe fails with EPIPE, as an unhandled 'error'
+  // unless the write has a callback; Bun's native console.log stayed quiet.
+  // The one-write case passed with that error unhandled: only output written
+  // a line at a time, after the reader has gone, reaches it.
+  it.each([
+    ['get big.value -p', 'head -c 10'],
+    ['context --tier full', 'head -1'],
+    ['get many -v', 'head -c 70000'],
+    ['get many -v', '(sleep 0.5; head -c 100)'],
+  ])('a reader that closes early (%s | %s): exit 0 and nothing on stderr', (args, reader) => {
     const status = path.join(testDir, 'status.txt');
     const err = path.join(testDir, 'err.txt');
-    const out = sh(`(bun dist/index.js get big.value -p 2>"${err}"; echo $? > "${status}") | head -c 10`);
-    expect(out.toString('utf8')).toBe('x'.repeat(10));
-    expect(fs.readFileSync(status, 'utf8').trim()).toBe('0');
+    sh(`(bun dist/index.js ${args} 2>"${err}"; echo $? > "${status}") | ${reader} > /dev/null`);
     expect(fs.readFileSync(err, 'utf8')).toBe('');
+    expect(fs.readFileSync(status, 'utf8').trim()).toBe('0');
   }, 30_000);
 });
