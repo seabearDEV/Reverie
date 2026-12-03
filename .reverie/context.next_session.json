@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-03 — #336 open for #305's last items (L61, L62, L63 from its review, F36 fuzzer model): review, two fix rounds (the second owner-approved), confirmation of each; CI green, seed-40 long fuzz green. NEXT: the owner merges #336 and ticks L61-L63, then the release security audit, then the owner's one call on Found after freeze (F22's rule-5 question first) → close #305 → tag (project.inFlight). Read the weekly gate-fuzz run each Monday. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
+  "value": "2026-12-03 — #336 open for #305's last items (L61, L62, L63 from its review, F36 fuzzer model): review, two fix rounds (the second owner-approved), confirmation of each; head c959273, CI green, seed-40 long fuzz green. Leftovers are #305 F37-F42. NEXT: the owner merges #336 and ticks L61-L63, then the release security audit, then the owner's one call on Found after freeze (F22's rule-5 question first) → close #305 → tag (project.inFlight). Read the weekly gate-fuzz run each Monday. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796332162617
+    "updated": 1796332989067
   }
 }

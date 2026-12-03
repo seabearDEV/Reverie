@@ -1,7 +1,7 @@
 {
-  "value": "APFS name equivalence, measured 2026-12-03 (#336): one file per code point, grouped by inode, all of the BMP and plane 1. It equals foldForDisk (keyCollision.ts): NFC, then toUpperCase().toLowerCase(), twice, with U+0131 (dotless i) kept apart. That is 0 over-joins and 0 splits; ß=ẞ=ss, ς=σ, Kelvin sign = k, and fullwidth or superscript stay apart. NFC + toLowerCase (foldReplyKey, the case checks) misses 21 groups: ſ/s, µ/μ, Greek symbol forms. NFKC over-joins 2,381 characters. HFS+ was not measured. Linux ext4 keeps every spelling as its own file, so a pair written there loses one file on an APFS checkout. L61 and L63 refuse such a write; nothing else in the store folds this way. To reproduce on a Mac, a case-sensitive APFS disk image keeps ſ and s apart but still folds NFC/NFD; NFC/NFD behaviour only shows on Linux CI (dispatch test.yml on the branch).",
+  "value": "APFS name equivalence, measured 2026-12-03 (#336): one file per code point, grouped by inode, all of the BMP and plane 1. It equals foldForDisk (keyCollision.ts): NFC, then toUpperCase().toLowerCase(), twice, with U+0131 (dotless i) kept apart. That is 0 over-joins and 0 splits; ß=ẞ=ss, ς=σ, Kelvin sign = k, and fullwidth or superscript stay apart. NFC + toLowerCase (foldReplyKey, the case checks) keeps apart 21 groups of single characters (ſ/s, µ/μ, Greek symbol forms), and 71 counting spellings of several letters (ß/ss, ﬁ/fi, ᾳ/αι). NFKC over-joins 2,381 characters. HFS+ was not measured. Linux ext4 keeps every spelling as its own file, so a pair written there loses one file on an APFS checkout. L61 and L63 refuse such a write; nothing else in the store folds this way. To reproduce on a Mac, a case-sensitive APFS disk image keeps ſ and s apart but still folds NFC/NFD; NFC/NFD behaviour only shows on Linux CI (dispatch test.yml on the branch).",
   "meta": {
     "created": 1796332162666,
-    "updated": 1796332162666
+    "updated": 1796332988977
   }
 }
