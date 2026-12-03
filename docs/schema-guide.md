@@ -285,7 +285,7 @@ Each command writes one entry file. In a terminal, `rvr set` on a key that `init
 
 Four entries across four namespaces, on top of what `init` detected, and an agent already knows: what the project is, how to build and test it, how errors should look, and why auth works the way it does. That's enough to be useful on day one. Add `arch.*`, `files.*`, and `deps.*` entries as you discover things worth keeping.
 
-The Reverie project's own [`.reverie/`](../.reverie/) is the reference implementation — entries across seven of the eight namespaces (it has no `system.*` entries), with aliases for common lookups and confirm metadata for the release command. Use it as a model for comprehensive coverage.
+The Reverie project's own [`.reverie/`](https://github.com/seabearDEV/reverie/tree/main/.reverie) is the reference implementation — entries across seven of the eight namespaces (it has no `system.*` entries), with aliases for common lookups and confirm metadata for the release command. Use it as a model for comprehensive coverage.
 
 ## Bootstrap tiers
 
@@ -417,6 +417,6 @@ rvr lint -G
 rvr lint --json
 ```
 
-In JSON mode the lint payload (`issues`, `allowed`, optional `seedQuality`, and `unresolvedReferences` when an entry holds a `${name}` that does not resolve) is nested inside the standard envelope's `result` field — parse `.result.issues`, and branch on the top-level `ok` / exit code. See the README's [Structured JSON Output](../README.md#structured-json-output) for the full envelope contract and error codes.
+In JSON mode the lint payload (`issues`, `allowed`, optional `seedQuality`, and `unresolvedReferences` when an entry holds a `${name}` that does not resolve) is nested inside the standard envelope's `result` field — parse `.result.issues`, and branch on the top-level `ok` / exit code. See [JSON output](reference/json-output.md) for the full envelope contract and error codes.
 
 For namespaces, lint is guidance, not a gate: it lists entries outside the recommended set and still exits 0. Declaring extra namespaces is not supported for directory stores yet, so a project that genuinely needs one will see it listed — that is expected, not an error.

@@ -1,0 +1,19 @@
+# Jekyll settings for the docs site, reverie.seabear.dev. The site is built
+# from the pages scripts/docs/site.mjs lists, not from all of docs/, and
+# served by seabear.dev's server (.github/workflows/docs-site.yml).
+title: Reverie
+description: Bicameral memory for AI-assisted development.
+url: https://reverie.seabear.dev
+# Set, so the build does not guess them from the repository's GitHub Pages
+# settings: unset, a build gave every link a /pages/seabearDEV/Reverie prefix.
+baseurl: ""
+# The theme gives the stylesheet; the layout is docs/_layouts/default.html.
+theme: jekyll-theme-primer
+# Pages are built from Markdown without front matter; leave the Markdown out.
+optional_front_matter:
+  remove_originals: true
+# Where the layout's "Edit this page" link edits each page.
+github:
+  source:
+    branch: main
+    path: docs

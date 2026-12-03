@@ -1,0 +1,27 @@
+{% comment %}
+  The one layout of the docs site, reverie.seabear.dev, in place of the
+  theme's: the theme's loads a script from a CDN and runs one inline, and
+  the Content-Security-Policy the site is served with allows neither.
+  So: no script, no style attribute or element, nothing from another origin.
+  `node scripts/docs/site.mjs --verify` fails a build that has any of them.
+  The stylesheet is the theme's, built into the site.
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page.title and page.title != site.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}</title>
+<meta name="description" content="{{ site.description | escape }}">
+<link rel="canonical" href="{{ page.url | absolute_url }}">
+<link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
+</head>
+<body>
+<div class="container-lg px-3 my-5 markdown-body">
+<p class="text-gray"><a href="{{ '/' | relative_url }}">Reverie documentation</a></p>
+{{ content }}
+<div class="footer border-top border-gray-light mt-5 pt-3 text-gray">
+<a href="{{ '/' | relative_url }}">Contents</a> · {% github_edit_link "Edit this page" %} · <a href="https://github.com/seabearDEV/reverie">GitHub</a> · <a href="https://seabear.dev/work/reverie/">SeaBear Studios</a>
+</div>
+</div>
+</body>
+</html>
