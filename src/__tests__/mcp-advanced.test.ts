@@ -381,6 +381,7 @@ vi.mock('../utils/telemetry', () => ({
   classifyOp: vi.fn(() => 'meta'),
   getTelemetryPath: vi.fn(() => '/mock/telemetry.jsonl'),
   getMissPathsPath: vi.fn(() => '/mock/miss-paths.jsonl'),
+  loadMissPaths: vi.fn(() => []),
   MissWindowTracker: class { onToolCall() { return []; } flushAll() { return []; } readonly openCount = 0; },
   appendMissPath: vi.fn(() => Promise.resolve()),
   getSessionId: vi.fn(() => 'mock-session'),
