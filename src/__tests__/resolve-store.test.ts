@@ -401,8 +401,9 @@ describe('merging a conflicted sidecar', () => {
   });
 });
 
-describe('#305 L61, L63 (#336 confirmation): a conflicted key stored beside its twin still resolves', () => {
+describe('#305 L63 (#336 confirmation): a conflicted key stored beside its twin', () => {
   const LONG_S = String.fromCodePoint(0x17f);
+  const FI = String.fromCodePoint(0xfb01);
   const NFC = `caf${String.fromCodePoint(0xe9)}`;
   const NFD = NFC.normalize('NFD');
 
@@ -413,16 +414,28 @@ describe('#305 L61, L63 (#336 confirmation): a conflicted key stored beside its 
     return !fs.existsSync(path.join(dir, b));
   }
 
+  // The store's form check (step 3d) skips the key being resolved: its own
+  // file is there. Only a disk that keeps both spellings can hold the pair.
   it.each([
     ['a long s', 'k.sx', `k.${LONG_S}x`],
-    ['another Unicode form', `k.${NFC}`, `k.${NFD}`],
-  ])('beside its twin by %s, written by an older build', (_name, key, twin) => {
-    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;   // a folding disk cannot hold the pair
+    ['the fi ligature', 'k.file', `k.${FI}le`],
+  ])('beside its twin by %s, written by an older build: resolves', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
     seed({ entries: { k: { [key.slice(2)]: 'one', [twin.slice(2)]: 'twin' } } });
     const c = conflicted(key, 'main value', 'feature value');
     keepEntrySide(c, 'ours', 'rvr');
     expect(fs.readFileSync(file(`${key}.json`), 'utf8'))
       .toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
     expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+  });
+
+  it('beside its twin in another Unicode form: refused before the store, as since #215 (one thread for two keys)', () => {
+    if (!keepsBoth(`k.${NFC}.json`, `k.${NFD}.json`)) return;
+    seed({ entries: { k: { [NFC]: 'one', [NFD]: 'twin' } } });
+    const c = conflicted(`k.${NFC}`, 'main value', 'feature value');
+    const before = fs.readFileSync(file(`k.${NFC}.json`), 'utf8');
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow('would share one thread');
+    expect(fs.readFileSync(file(`k.${NFC}.json`), 'utf8')).toBe(before);
+    expect(JSON.parse(fs.readFileSync(file(`k.${NFD}.json`), 'utf8')).value).toBe('twin');
   });
 });
