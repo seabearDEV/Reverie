@@ -97,6 +97,18 @@ describe('missQuestions', () => {
     expect(missQuestions(later, inProjectView, never, NOW + 17 * DAY)).toEqual([]);
   });
 
+  it('a writeback dated after now answers nothing until it is not (confirmation pass of #332, b)', () => {
+    const misses = [row(2, 's1', 'k'), row(1, 's2', 'k')];
+    const farResolved = row(3, 's3', 'k', { resolution: 'writeback', resolvedAt: 1e300 });
+    const farTs = { ...row(3, 's3', 'k', { resolution: 'writeback' }), ts: 1e300, resolvedAt: undefined } as unknown as MissPath;
+    for (const wb of [farResolved, farTs]) {
+      expect(missQuestions([...misses, wb], inProjectView, never, NOW)).toHaveLength(1);
+    }
+    const tomorrow = row(3, 's3', 'k', { resolution: 'writeback', resolvedAt: NOW + DAY });
+    expect(missQuestions([...misses, tomorrow], inProjectView, never, NOW)).toHaveLength(1);
+    expect(missQuestions([...misses, tomorrow], inProjectView, never, NOW + 2 * DAY)).toEqual([]);
+  });
+
   it('a writeback with no usable resolvedAt is dated at its own time', () => {
     const rows = [row(3, 's1', 'k'), row(2, 's2', 'k', { resolution: 'writeback', resolvedAt: Number.NaN }), row(1, 's3', 'k'), row(0.5, 's4', 'k')];
     expect(missQuestions(rows, inProjectView, never, NOW)).toEqual([{ from: 'miss', key: 'k', sessions: 2, last: NOW - 0.5 * DAY }]);
@@ -336,6 +348,15 @@ describe('openQuestionsFor: the store in view, and what answers a key', () => {
     expect(openQuestionsFor(undefined, [], undefined)).toEqual([]);
   });
 
+  it('a line that is not a row, on a project page, leaves the others listed (confirmation pass of #332, c)', () => {
+    seed({ entries: { g: { only: 'g' } } });
+    inProject(projectRoot => {
+      fs.writeFileSync(path.join(tmp.root, 'miss-paths.jsonl'),
+        ['null', '7', '"text"', '[]', ...missed('p.open', projectRoot).map(r => JSON.stringify(r))].join('\n') + '\n');
+      expect(keysOf(openQuestionsFor(undefined, [], undefined))).toEqual(['p.open']);
+    });
+  });
+
   it('a project directory spelled through a symbolic link is that project (review of #332, R7)', () => {
     seed({ entries: { g: { only: 'g' } } });
     inProject(projectRoot => {
@@ -362,7 +383,7 @@ describe('openQuestionsFor: the store in view, and what answers a key', () => {
     process.env.RVR_BOOTSTRAP_MAX_BYTES = String(report.totalBytes + report.overheadBytes - 1);
     try {
       const tight = computeContextSizeReport(flat, 'standard', undefined, cliHints());
-      expect(formatContextSizeReport(tight)).toContain('EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, and demote, shorten gists, or shed if that is not enough');
+      expect(formatContextSizeReport(tight)).toEndWith('EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, demote, shorten gists, or shed');
     } finally {
       delete process.env.RVR_BOOTSTRAP_MAX_BYTES;
     }

@@ -81,10 +81,14 @@ export function missQuestions(
   }
   const out: OpenQuestion[] = [];
   for (const list of byKey.values()) {
-    // A writeback answers the misses before it, its own included.
+    // A writeback answers the misses before it, its own included. One dated
+    // after now waits until it is not, as a miss does: it would answer every
+    // later miss of the key for good (confirmation pass of #332, b).
     let writtenBack = -Infinity;
     for (const r of list) {
-      if (r.resolution === 'writeback') writtenBack = Math.max(writtenBack, Number.isFinite(r.resolvedAt) ? r.resolvedAt : r.ts);
+      if (r.resolution !== 'writeback') continue;
+      const at = Number.isFinite(r.resolvedAt) ? r.resolvedAt : r.ts;
+      if (at <= now) writtenBack = Math.max(writtenBack, at);
     }
     const open = list.filter(r => r.ts >= since && r.ts <= now && r.ts > writtenBack && r.resolution !== 'writeback');
     const sessions = new Set(open.map(r => r.session));

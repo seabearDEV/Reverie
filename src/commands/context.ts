@@ -814,8 +814,8 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
     ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget)`
     : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit'
       : report.questions !== undefined
-        // The section collapses first, and may be all that gives way (review of #332, R4).
-        ? 'EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, and demote, shorten gists, or shed if that is not enough'
+        // The section collapses first when that makes it shorter (review of #332, R4).
+        ? 'EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, demote, shorten gists, or shed'
         : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
   return lines.join('\n');
 }
