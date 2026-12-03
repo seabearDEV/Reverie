@@ -1,0 +1,252 @@
+// #186 slice 10: the `replies` section of an export and an import, the pure
+// half (utils/replySection.ts, utils/envelope.ts, and the store-layer helpers
+// in utils/replies.ts they use). The commands on both surfaces are covered
+// end to end in forum-export-import.test.ts.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { computePayloadHash, tryUnwrapImport, wrapExport } from '../utils/envelope';
+import {
+  REPLIES_DIR,
+  addReplyFiles,
+  parseExportedReply,
+  readThreads,
+  replyFilename,
+  type ReplyFile,
+  type ReplyName,
+} from '../utils/replies';
+import {
+  ReplyImportRefusal,
+  applyReplyImport,
+  assertRepliesOwned,
+  exportReplies,
+  parseRepliesSection,
+  planReplyImport,
+  previewReplyLines,
+  repliesGoingWithReplace,
+  repliesToAdd,
+} from '../utils/replySection';
+
+const T0 = Date.UTC(2026, 11, 2, 12, 0, 0, 123);   // 20261202T120000123Z
+const WHO = 'ada-e814';
+const CIPHER = 'encrypted::v1:abc';   // crypto.ts PREFIX
+
+let tmp: string;
+let store: string;
+let other: string;
+
+beforeEach(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rvr-reply-section-')));
+  store = path.join(tmp, 'a');
+  other = path.join(tmp, 'b');
+  for (const d of [store, other]) fs.mkdirSync(d, { mode: 0o700 });
+});
+
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+let ids = 0;
+const nameFor = (key: string, over: Partial<ReplyName> = {}): string =>
+  replyFilename({ key, created: T0, type: 'note', by: WHO, id: (ids++).toString(16).padStart(6, '0'), ...over });
+
+const fileFor = (over: Partial<ReplyFile> = {}, meta: Partial<ReplyFile['meta']> = {}): ReplyFile =>
+  ({ reply: 'hello', type: 'note', ...over, meta: { created: T0, by: WHO, ...meta } });
+
+/** Put reply files in `dir`'s _replies/, as a store holds them. Returns their names. */
+function plant(dir: string, ...entries: [key: string, text?: string][]): string[] {
+  fs.mkdirSync(path.join(dir, REPLIES_DIR), { recursive: true });
+  return entries.map(([k, text]) => {
+    const n = nameFor(k);
+    fs.writeFileSync(path.join(dir, REPLIES_DIR, n), JSON.stringify(fileFor({ reply: text ?? 'hello' })));
+    return n;
+  });
+}
+
+const listed = (dir: string): string[] =>
+  (fs.existsSync(path.join(dir, REPLIES_DIR)) ? fs.readdirSync(path.join(dir, REPLIES_DIR)).sort() : []);
+
+describe('the envelope: replies hashed apart', () => {
+  const payload = { entries: { arch: { api: 'x' } } };
+  const replies = { [nameFor('arch.api')]: fileFor() };
+
+  it('keeps sha256 over the sections 1.3.0 knows, and hashes the replies on their own', () => {
+    const w = wrapExport({ type: 'entries', scope: 'project', includesEncrypted: false, payload, replies, version: '1.4.0' });
+    const meta = w.$reverie as Record<string, unknown>;
+    // What 1.3.0 recomputes: the entries alone. It matches, so 1.3.0 imports the file.
+    expect(meta.sha256).toBe(computePayloadHash(payload));
+    expect(meta.repliesSha256).toBe(computePayloadHash({ replies }));
+    expect(w.replies).toEqual(replies);
+    const u = tryUnwrapImport(JSON.parse(JSON.stringify(w)) as Record<string, unknown>, '1.4.0');
+    expect(u.payload.replies).toEqual(replies);
+    expect(u.envelope?.repliesSha256).toBe(meta.repliesSha256);
+  });
+
+  it('writes no replies field and no repliesSha256 when there are none', () => {
+    const w = wrapExport({ type: 'entries', scope: 'project', includesEncrypted: false, payload, version: '1.4.0' });
+    expect(Object.keys(w).sort()).toEqual(['$reverie', 'entries']);
+    expect(Object.keys(w.$reverie as object)).not.toContain('repliesSha256');
+  });
+
+  it('refuses replies changed since the export', () => {
+    const w = JSON.parse(JSON.stringify(wrapExport({ type: 'all', scope: 'project', includesEncrypted: false, payload, replies, version: '1.4.0' }))) as Record<string, Record<string, ReplyFile>>;
+    w.replies[Object.keys(replies)[0]].reply = 'changed';
+    expect(() => tryUnwrapImport(w, '1.4.0')).toThrow(/repliesSha256 mismatch/);
+  });
+
+  it('refuses a replies section that is not an object, and ignores one on a type that carries no entries', () => {
+    const w = wrapExport({ type: 'entries', scope: 'project', includesEncrypted: false, payload, version: '1.4.0' });
+    expect(() => tryUnwrapImport({ ...w, replies: [] }, '1.4.0')).toThrow(/'replies' must be an object/);
+    const a = wrapExport({ type: 'aliases', scope: 'project', includesEncrypted: false, payload: { aliases: {} }, version: '1.4.0' });
+    expect(tryUnwrapImport({ ...a, replies: { x: 1 } }, '1.4.0').payload.replies).toBeUndefined();
+  });
+});
+
+describe('parseExportedReply / parseRepliesSection', () => {
+  it('takes a reply as the store would read it', () => {
+    const n = nameFor('arch.api', { type: 'verified' });
+    const f = fileFor({ type: 'verified' }, { commit: 'abc1234', agent: 'fable' });
+    expect(parseExportedReply(n, f)).toEqual({ parts: expect.objectContaining({ key: 'arch.api', type: 'verified' }) as unknown, file: f });
+    expect(parseRepliesSection({ [n]: f })).toEqual([{ name: n, key: 'arch.api', file: f }]);
+  });
+
+  it('refuses a name the store would not write, or a body that disagrees with its name', () => {
+    const n = nameFor('arch.api');
+    const bad: Record<string, unknown> = {
+      'arch.api.json': fileFor(),                                   // not a reply filename
+      '../etc@20261202T120000123Z-n-ada-e814-000001.json': fileFor(), // a path in the key
+      [`${'k'.repeat(200)}@20261202T120000123Z-n-ada-e814-000002.json`]: fileFor(),   // too long to take replies
+      [nameFor('arch.db', { type: 'question' })]: fileFor(),        // body says note
+      [nameFor('arch.x')]: fileFor({}, { by: 'bob-0000' }),          // writer disagrees
+      [nameFor('arch.y')]: { ...fileFor(), value: 'x' },             // an entry body
+      [nameFor('arch.z')]: 'hello',                                  // not an object
+    };
+    for (const [name, body] of Object.entries(bad)) {
+      expect(parseExportedReply(name, body), name).toBeUndefined();
+    }
+    expect(() => parseRepliesSection({ ...bad, [n]: fileFor() })).toThrow(ReplyImportRefusal);
+    expect(() => parseRepliesSection(bad)).toThrow(/holds 7 entries that are not reply files/);
+  });
+
+  it('refuses an own __proto__ property instead of passing over it', () => {
+    const section = JSON.parse(`{"__proto__": ${JSON.stringify(fileFor())}}`) as Record<string, unknown>;
+    expect(() => parseRepliesSection(section)).toThrow(/"__proto__"/);
+  });
+
+  it('refuses the [encrypted] placeholder, naming the flag that carries the ciphertext', () => {
+    const n = nameFor('arch.api');
+    expect(() => parseRepliesSection({ [n]: fileFor({ reply: '[encrypted]' }) })).toThrow(/--include-encrypted/);
+  });
+});
+
+describe('assertRepliesOwned', () => {
+  const r = (key: string) => ({ name: nameFor(key), key, file: fileFor() });
+
+  it('passes replies on keys an owner holds, in any case or Unicode form, and handoff notes with no post', () => {
+    expect(() => assertRepliesOwned([r('Arch.API'), r('context.next_session')], ['arch.api'])).not.toThrow();
+  });
+
+  it('refuses a reply on a key no entry will own, naming it', () => {
+    expect(() => assertRepliesOwned([r('arch.api'), r('arch.gone'), r('arch.gone')], ['arch.api']))
+      .toThrow(/to a key that will hold no entry: "arch.gone"/);
+  });
+});
+
+describe('repliesGoingWithReplace', () => {
+  it('takes the threads of the keys the replace removes, and only those', () => {
+    const [gone, kept, orphan, handoff] = plant(store, ['old.k'], ['arch.api'], ['never.was'], ['context.next_session']);
+    expect(repliesGoingWithReplace(store, ['old.k', 'arch.api', 'context.next_session'], ['arch.api'], [])).toEqual([gone]);
+    // An orphan the store already had is lint's, not the import's; handoff notes have no post by design.
+    expect(listed(store)).toEqual([gone, kept, orphan, handoff].sort());
+  });
+
+  it('spares a thread an unreadable entry file or a case twin still owns', () => {
+    plant(store, ['bad.k'], ['Arch.Api']);
+    expect(repliesGoingWithReplace(store, ['bad.k', 'Arch.Api'], ['arch.api'], ['bad.k'])).toEqual([]);
+  });
+});
+
+describe('planReplyImport', () => {
+  const r = (key: string) => ({ name: nameFor(key), key, file: fileFor() });
+  const current = { entries: { arch: { api: 'a' }, old: { k: 'o' } }, hidden: ['old.k.sub'] };
+
+  it('merge: owners are the store and the file; nothing goes', () => {
+    plant(store, ['old.k']);
+    expect(planReplyImport(store, [r('old.k'), r('old.k.sub')], false, current, { arch: { api: 'a', db: 'd' }, old: { k: 'o' } })).toEqual([]);
+  });
+
+  it('replace: owners are the file, plus unreadable posts; the dropped posts\' threads go', () => {
+    const [gone, hiddenGone] = plant(store, ['old.k'], ['old.k.sub']);
+    expect(() => planReplyImport(store, [r('old.k')], true, current, { arch: { api: 'a' } })).toThrow(/"old.k"/);
+    expect(planReplyImport(store, [r('arch.api')], true, current, { arch: { api: 'a' } })).toEqual([gone, hiddenGone].sort());
+    const unreadable = [{ kind: 'entry' as const, key: 'old.k', path: '/x', reason: 'parse' as const }];
+    expect(planReplyImport(store, [r('old.k')], true, { ...current, unreadable }, { arch: { api: 'a' } })).toEqual([hiddenGone]);
+  });
+});
+
+describe('exportReplies', () => {
+  it('reads each key\'s thread from its store, the handoff notes from theirs, and masks ciphertext', () => {
+    const [p1] = plant(store, ['arch.api', 'p']);
+    plant(store, ['arch.db']);                    // the global post's key: not the project's thread
+    const [g1] = plant(other, ['arch.db', 'g']);
+    const [h1] = plant(store, ['context.next_session', CIPHER]);
+    plant(store, ['unexported.k']);
+    const storeOf = (k: string) => (k === 'arch.db' ? 'global' as const : 'project' as const);
+    const dirOf = (id: 'project' | 'global') => (id === 'project' ? store : other);
+    const out = exportReplies(['arch.api', 'arch.db'], storeOf, 'project', dirOf, false);
+    expect(Object.keys(out.section ?? {})).toEqual([p1, g1, h1].sort());
+    expect(out.section?.[h1].reply).toBe('[encrypted]');
+    expect(exportReplies(['arch.api'], storeOf, 'project', dirOf, true).section?.[h1].reply).toBe(CIPHER);
+    expect(out.unreadable).toEqual([]);
+  });
+
+  it('has no section when no exported key has a reply, and names a reply file it cannot read', () => {
+    expect(exportReplies(['arch.api'], () => 'project', 'project', () => store, false)).toEqual({ unreadable: [] });
+    const [n] = plant(store, ['arch.api']);
+    fs.writeFileSync(path.join(store, REPLIES_DIR, n), '<<<<<<< ours\n');
+    const out = exportReplies(['arch.api'], () => 'project', 'project', () => store, false);
+    expect(out.section).toBeUndefined();
+    expect(out.unreadable.map(u => path.basename(u.path))).toEqual([n]);
+  });
+});
+
+describe('writing what an import brings', () => {
+  it('adds each reply the store lacks under its own name, and leaves one it has as it is', () => {
+    const [had] = plant(store, ['arch.api', 'mine']);
+    const n = nameFor('arch.api');
+    const replies = [{ name: had, key: 'arch.api', file: fileFor({ reply: 'theirs' }) }, { name: n, key: 'arch.api', file: fileFor() }];
+    expect(repliesToAdd(store, replies)).toEqual([n]);
+    const out = applyReplyImport(store, [], replies);
+    expect(out.added).toEqual({ added: 1, present: 1, left: [] });
+    expect(readThreads(store, ['arch.api']).replies.map(r => r.text).sort()).toEqual(['hello', 'mine']);
+  });
+
+  it('makes _replies/ in a store without one, and refuses one that is a symbolic link', () => {
+    const n = nameFor('arch.api');
+    expect(addReplyFiles(store, [{ name: n, file: fileFor() }]).added).toBe(1);
+    expect(listed(store)).toEqual([n]);
+    fs.symlinkSync(path.join(store, REPLIES_DIR), path.join(other, REPLIES_DIR));
+    const out = addReplyFiles(other, [{ name: nameFor('arch.db'), file: fileFor() }]);
+    expect(out.added).toBe(0);
+    expect(out.left).toHaveLength(1);
+    expect(listed(store)).toEqual([n]);
+  });
+
+  it('removes what a replace took before it adds', () => {
+    const [gone] = plant(store, ['old.k']);
+    const n = nameFor('arch.api');
+    const out = applyReplyImport(store, [gone], [{ name: n, key: 'arch.api', file: fileFor() }]);
+    expect(out.removed.done).toBe(1);
+    expect(listed(store)).toEqual([n]);
+  });
+});
+
+describe('previewReplyLines', () => {
+  it('counts by key, removals first', () => {
+    const add = [nameFor('arch.api'), nameFor('arch.api'), nameFor('arch.db')];
+    expect(previewReplyLines(add, [nameFor('old.k')])).toEqual({
+      remove: ['  [remove] old.k: 1 reply (the entry goes)'],
+      add: ['  [add]    arch.api: 2 replies', '  [add]    arch.db: 1 reply'],
+    });
+  });
+});

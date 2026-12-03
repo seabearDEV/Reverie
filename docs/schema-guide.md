@@ -19,6 +19,7 @@ A store is a directory. Every entry is its own file, named by its key, and a few
 ├── arch.api.json
 ├── _aliases.json            short names for entries
 ├── _confirm.json            entries that ask before they run
+├── _replies/                reply threads: one file per reply
 ├── _README.md               "do not hand-edit" note
 ├── .gitignore               keeps _epoch.json out of git
 └── _epoch.json              per-clone write counter, not committed
@@ -87,6 +88,14 @@ Marks commands that should prompt before execution:
 ```
 
 When `rvr run commands.release` is called, the user gets a confirmation prompt before the command executes. This is useful for deploy scripts, destructive operations, or anything you don't want to fire accidentally. Set the flag with `rvr set <key> <value> --confirm` or `rvr confirm set <key>`.
+
+### `_replies/` — threads
+
+An entry is a post: the current truth, rewritten with `set`. Replies are its talk page — `rvr reply <key> <text>` (MCP `reverie_reply`) adds one, append-only, as a file of its own in `_replies/` named `<key>@<UTC time>-<n|v|c|q>-<writer>-<6 hex>.json`. Every reply takes a new name, so two clones adding replies never conflict in git. The types are `note` (the default), `verified` (names the commit it checked: `--commit <sha>`), `changed` and `question`. The writer is a handle, the committer's short name and 4 hex of a hash of their identity (`RVR_COMMITTER`, else git's `user.email`, else `rvr config set committer <email or name>`), so a committed store never publishes an email.
+
+Replies never load at bootstrap, except [handoff notes](#contextnext_session--the-handoff). The front page tags each entry that has a thread (see [Index lines](#index-lines)), and `rvr get <key>` prints the thread under the post. A thread follows its post: `rm` takes it, `rename` moves it, `copy` takes none, `data reset entries` empties `_replies/`, and `data export entries` / `all` carry it. An import adds the replies the store lacks, and a replace takes the threads of the entries it removes. A thread whose entry is gone (left by a 1.3.0 `rm`, or by a merge) fails `rvr lint`, and `rvr rm <key>` clears it.
+
+When the replies have settled, fold them in: rewrite the post to take in what they settled and `rvr set <key> <value> --fold`, which deletes the thread. The front page marks a thread `fold due` at five replies, or at a `changed` reply on a pinned entry, and `rvr stale` lists them. A new `verified` reply retires the older ones on its thread.
 
 ### The other files
 

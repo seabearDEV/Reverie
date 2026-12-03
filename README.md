@@ -722,6 +722,8 @@ rvr data reset entries
 rvr data reset all -f
 ```
 
+Reply threads (`rvr reply`) ride with the entries: `export entries` and `export all` carry them, and an import adds the replies the store lacks, so importing a file twice adds nothing. A replace import takes the threads of the entries it removes.
+
 > **Auto-backup:** Before destructive operations (`data reset`, non-merge `data import`), Reverie automatically creates a timestamped backup in `~/.reverie/.backups/`. The last 10 backups are kept by default — configure with `rvr config set max_backups <n>` (set to `0` to disable rotation).
 
 ### Context (Knowledge Summary)

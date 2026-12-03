@@ -138,8 +138,9 @@ vi.mock('../storage', () => {
     removeValue: vi.fn((key: string) => removeNestedMock(mockData, key)),
     getEntriesFlat: vi.fn(() => flattenMock(mockData)),
     validateImportEntries: _realStorage.validateImportEntries,
-    // #280: for listings in the CLI; the MCP tools read one store at a time.
-    entryStoreOf: vi.fn(() => { throw new Error('entryStoreOf is not mocked in this suite'); }),
+    // #280: for listings in the CLI. #186 slice 10: reverie_export asks it
+    // which store each exported key's thread is in; this mock has one store.
+    entryStoreOf: vi.fn(() => () => 'project'),
     validateImportAliases: vi.fn(),
     validateImportConfirm: vi.fn(),
   };

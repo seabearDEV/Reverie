@@ -308,6 +308,62 @@ export function readThread(dir: string, key: string): Thread {
   return { replies, unreadable };
 }
 
+/**
+ * The replies to every key in `keys` (folded, as threads compare them) in the
+ * store at `dir`, in one listing: an export reads every thread it carries.
+ * Oldest first, as readThread orders one thread.
+ */
+export function readThreads(dir: string, keys: Iterable<string>): Thread {
+  const wanted = foldedSet(keys);
+  if (wanted.size === 0) return { replies: [], unreadable: [] };
+  const listed = listNames(dir);
+  if ('unreadable' in listed) return { replies: [], unreadable: [listed.unreadable] };
+  const replies: Reply[] = [];
+  const unreadable: UnreadableReply[] = [];
+  for (const name of listed.names) {
+    const parts = parseReplyFilename(name);
+    if (!parts || !wanted.has(foldReplyKey(parts.key))) continue;
+    const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
+    if (r === undefined) continue;
+    if ('text' in r) replies.push(r);
+    else unreadable.push(r);
+  }
+  replies.sort(byTime);
+  unreadable.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { replies, unreadable };
+}
+
+/** A reply as its file holds it. */
+export function replyFileOf(r: Pick<Reply, 'type' | 'text' | 'created' | 'by' | 'agent' | 'commit'>): ReplyFile {
+  const file: ReplyFile = { reply: r.text, type: r.type, meta: { created: r.created, by: r.by } };
+  if (r.agent !== undefined) file.meta.agent = r.agent;
+  if (r.commit !== undefined) file.meta.commit = r.commit;
+  return file;
+}
+
+/**
+ * A reply file another store held, from an export (#186 slice 10): its name
+ * and its contents. Undefined unless the store would read it as a reply —
+ * a name it writes (replyFilename gives it back, so its key can take
+ * replies) and a body parseReplyFile accepts that agrees with the name, as
+ * readReply requires. An import writes the file under that name, so the
+ * name is checked before it is ever a path.
+ */
+export function parseExportedReply(name: string, body: unknown): { parts: ReplyName; file: ReplyFile } | undefined {
+  const parts = parseReplyFilename(name);
+  if (!parts) return undefined;
+  try {
+    if (replyFilename(parts) !== name) return undefined;
+  } catch {
+    return undefined;
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const file = parseReplyFile(JSON.stringify(body));
+  if (!file) return undefined;
+  if (file.type !== parts.type || file.meta.created !== parts.created || file.meta.by !== parts.by) return undefined;
+  return { parts, file };
+}
+
 // ── Writing ────────────────────────────────────────────────────────────
 
 export interface NewReply {
@@ -399,6 +455,56 @@ export function writeReply(dir: string, input: NewReply): Reply {
     return reply;
   }
   throw new Error('Could not find a free reply filename');
+}
+
+/** What an import's reply files came to. */
+export interface ReplyAddOutcome {
+  /** Files written. */
+  added: number;
+  /** Names the store already had: the same reply, imported before. */
+  present: number;
+  /** Files not written, each with why. */
+  left: { path: string; reason: string }[];
+}
+
+/**
+ * Write reply files under the names they had (#186 slice 10: an import),
+ * each one the store lacks; a name already there is that reply, and stays as
+ * it is. Names come from parseExportedReply. Takes no store lock and does not
+ * bump the epoch, as writeReply.
+ */
+export function addReplyFiles(dir: string, files: readonly { name: string; file: ReplyFile }[]): ReplyAddOutcome {
+  const outcome: ReplyAddOutcome = { added: 0, present: 0, left: [] };
+  if (files.length === 0) return outcome;
+  assertNotTestCheckout(dir);
+  let repliesDir: string;
+  try {
+    repliesDir = ensureRepliesDir(dir);
+  } catch (err) {
+    for (const { name } of files) outcome.left.push({ path: path.join(dir, REPLIES_DIR, name), reason: errnoReason(err) });
+    return outcome;
+  }
+  for (const { name, file } of files) {
+    const filePath = path.join(repliesDir, name);
+    try {
+      fs.lstatSync(filePath);
+      outcome.present++;
+      continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        outcome.left.push({ path: filePath, reason: errnoReason(err) });
+        continue;
+      }
+    }
+    try {
+      atomicWriteFileSync(filePath, serializeReplyFile(file));
+      outcome.added++;
+    } catch (err) {
+      outcome.left.push({ path: filePath, reason: errnoReason(err) });
+    }
+  }
+  if (outcome.added > 0) writeGeneration++;
+  return outcome;
 }
 
 // ── Cascades ───────────────────────────────────────────────────────────
