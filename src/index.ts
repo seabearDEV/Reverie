@@ -13,7 +13,6 @@ import { withPager } from './utils/pager';
 import { getDataDirectory } from './utils/paths';
 import { getBinaryName } from './utils/binaryName';
 import fs from 'fs';
-import { formatWithOptions } from 'util';
 import { DEFAULT_LLM_INSTRUCTIONS, CLI_LLM_INSTRUCTIONS, getEffectiveInstructions } from './llm-instructions';
 import { withCliInstrumentation } from './utils/instrumentation';
 import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin';
@@ -34,29 +33,6 @@ if (process.argv[2] === '--get-completions' && !process.argv.includes('--source'
     console.log(`${r.value}\t${r.description}\t${r.group}`)
   );
   process.exit(0);
-}
-
-// #305 L64: under Bun, console.log writes to fd 1 itself, and once anything
-// has read process.stdout (the pager check, the CLI instrumentation) fd 1 is
-// non-blocking, so what a full pipe refuses is dropped: a reader that fell
-// behind got the first 64 KiB and exit 0. process.stdout.write keeps what the
-// pipe refuses and writes it before the process ends. So console.log goes
-// through the stream's own write, taken here before any wrapper: the
-// instrumentation still counts it (it wraps console.log), the pager still
-// leaves it alone, and --source still sends it to stderr. After the early
-// exit above, because a process.exit cuts a stream write short; the
-// completion list is short. A write error is dropped, as a console drops it
-// (Node's too): after a reader closes early (`| head -1`) the stream fails
-// with EPIPE, to the write's callback when it has one, else as an unhandled
-// 'error' that ends the run with exit 1, where console.log stayed quiet.
-if (typeof (globalThis as Record<string, unknown>).Bun !== 'undefined') {
-  const writeStdout = process.stdout.write.bind(process.stdout);
-  const dropError = (): void => { /* the reader is gone */ };
-  console.log = (...args: unknown[]): void => {
-    try {
-      writeStdout(formatWithOptions({ colors: false }, ...args) + '\n', dropError);
-    } catch { /* the reader is gone */ }
-  };
 }
 
 // Initialize the CLI
