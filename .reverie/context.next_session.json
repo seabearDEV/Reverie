@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-03 — #335 merged (d5c6871), #322 closed; #305 is the v1.4.0 milestone's last open issue. #335's four cosmetic findings are #305 F32–F35; its two owner calls (init templates prefer MCP; rvr.seabear.dev) are unanswered. NEXT: the FINISH LINE (project.inFlight). After the tag, deploy the docs site from the seabear.dev repo on the owner's other Mac: npm run deploy:reverie -- v1.4.0. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
+  "value": "2026-12-03 — #336 open for #305's last items (L61, L62, L63 from its review, F36 fuzzer model): review, two fix rounds (the second owner-approved), confirmation of each; CI green, seed-40 long fuzz green. NEXT: the owner merges #336 and ticks L61-L63, then the release security audit, then the owner's one call on Found after freeze (F22's rule-5 question first) → close #305 → tag (project.inFlight). Read the weekly gate-fuzz run each Monday. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796326946433
+    "updated": 1796332162617
   }
 }
