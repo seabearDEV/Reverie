@@ -103,14 +103,14 @@ describe('#305 L61: one key in two Unicode forms is one entry', () => {
     expect(NFC).not.toBe(NFD);
     const [first, second] = [`k.${NFC}`, `k.${NFD}`].sort();
     expect(() => validateImportEntries({ k: { [NFC]: 'one', [NFD]: 'two' } }))
-      .toThrow(`Import contains keys that differ only by Unicode normalization and cannot both be stored: '${first}' and '${second}'.`);
+      .toThrow(`Import contains keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: '${first}' and '${second}'.`);
   });
 
   it('an import file: form twins with case aside are refused; a case pair alone keeps its own message', () => {
     const upperNFD = NFC.toUpperCase().normalize('NFD');
     expect(upperNFD.toLowerCase()).not.toBe(NFC);
     expect(() => validateImportEntries({ [NFC]: 'one', [upperNFD]: 'two', cafe: 'three' }))
-      .toThrow('differ only by Unicode normalization');
+      .toThrow('reads as one');
     expect(() => validateImportEntries({ [NFC]: 'one', [NFC.toUpperCase()]: 'two' }))
       .toThrow('differ only by case');
   });

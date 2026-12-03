@@ -659,13 +659,13 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
     const list = pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
     throw new Error(`Import contains keys that differ only by case and cannot both be stored: ${list}.`);
   }
-  // #305 L61: nor two that differ only by Unicode normalization: a disk that
-  // keeps both forms would store two entries, and a checkout on one that
-  // folds them (APFS, HFS+) keeps one of the two files.
+  // #305 L61, L63: nor two that a disk that folds names (APFS) reads as one
+  // (another Unicode form, `ſ` for `s`, `ﬁ` for `fi`): a disk that keeps
+  // both would store two entries, and a checkout on APFS keeps one file.
   const formPairs = findFormPairs(leafKeys);
   if (formPairs.length > 0) {
     const list = formPairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
-    throw new Error(`Import contains keys that differ only by Unicode normalization and cannot both be stored: ${list}.`);
+    throw new Error(`Import contains keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: ${list}.`);
   }
 }
 

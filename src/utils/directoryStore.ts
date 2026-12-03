@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -280,19 +280,32 @@ function foldTwin(dir: string, key: string, storedKeys: Iterable<string>): strin
   return undefined;
 }
 
+/** The stored keys by foldForDisk, for formTwin: built once per write, not once per key (#336 review F2). */
+function foldIndex(storedKeys: Iterable<string>): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const key of storedKeys) {
+    const folded = foldForDisk(key);
+    const same = index.get(folded);
+    if (same) same.push(key);
+    else index.set(folded, [key]);
+  }
+  return index;
+}
+
 /**
- * #305 L61: the stored key, other than `key`, that is `key` in another
- * Unicode form (case aside) and that a write of `key` would not open — a
- * disk that keeps both forms (Linux ext4) would hold the two as separate
- * entries, and a checkout on one that folds them (APFS, HFS+) keeps one of
- * the two files. Where the filesystem opens the stored key's file for `key`,
- * it is the same entry, as foldTwin says. A twin by case alone is the name
- * check's (#216). Keys fold as replies fold them (foldReplyKey: NFC, lower
- * case), not imported: replies.ts imports this module.
+ * #305 L61, L63: the stored key, other than `key`, that a disk that folds
+ * names (APFS) reads as `key` — another Unicode form, `ſ` for `s`, `ﬁ` for
+ * `fi` (foldForDisk) — and that a write of `key` would not open here. A
+ * disk that keeps both (Linux ext4) would hold the two as separate entries,
+ * and a checkout on APFS keeps one of the two files. Where the filesystem
+ * opens the stored key's file for `key`, foldTwin has answered already (the
+ * same entry for another form, a refusal for anything else). A twin by case
+ * alone is the name check's (#216). `index` is foldIndex of the stored keys,
+ * those whose files cannot be read included.
  */
-function formTwin(dir: string, key: string, storedKeys: Iterable<string>): string | undefined {
-  const fold = (k: string): string => k.normalize('NFC').toLowerCase();
-  const folded = fold(key);
+function formTwin(dir: string, key: string, index: Map<string, string[]>): string | undefined {
+  const candidates = index.get(foldForDisk(key));
+  if (candidates === undefined) return undefined;
   const lower = key.toLowerCase();
   const idOf = (k: string): string | undefined => {
     try {
@@ -303,8 +316,8 @@ function formTwin(dir: string, key: string, storedKeys: Iterable<string>): strin
     }
   };
   let id: string | undefined;
-  for (const other of storedKeys) {
-    if (other === key || other.toLowerCase() === lower || fold(other) !== folded) continue;
+  for (const other of candidates) {
+    if (other === key || other.toLowerCase() === lower) continue;
     id ??= idOf(key);
     if (id === undefined || idOf(other) !== id) return other;
   }
@@ -1264,13 +1277,20 @@ export function createDirectoryStore(
       //     save deletes is not in the way: the write lands in its file, and
       //     step 4 then leaves that file alone.
       const deleting = new Set(toDelete);
+      // #305 L61 (#336 review F1): an entry whose file cannot be read is a
+      // stored key too; its twin in another form would land beside it.
+      let forms: Map<string, string[]> | undefined;
       for (const [key] of toWrite) {
         if (entryCache.has(key)) continue;
         const twin = foldTwin(dir, key, entryCache.keys());
         if (twin !== undefined && !deleting.has(twin)) throw new KeyCollisionError({ kind: 'fold', key, existing: [twin] });
         // #305 L61: nor beside its twin in another Unicode form, which this
         // disk would keep as a second file.
-        const formed = formTwin(dir, key, entryCache.keys());
+        forms ??= foldIndex([
+          ...entryCache.keys(),
+          ...[...unreadableEntries.values()].flatMap(u => (u.file.key !== undefined ? [u.file.key] : [])),
+        ]);
+        const formed = formTwin(dir, key, forms);
         if (formed !== undefined && !deleting.has(formed)) throw new KeyCollisionError({ kind: 'form', key, existing: [formed] });
       }
 
@@ -1691,7 +1711,7 @@ export function createDirectoryStore(
         const twin = foldTwin(dir, key, otherKeys);
         if (twin !== undefined) throw new KeyCollisionError({ kind: 'fold', key, existing: [twin] });
         // #305 L61: nor its twin in another Unicode form, kept as a second file.
-        const formed = formTwin(dir, key, otherKeys);
+        const formed = formTwin(dir, key, foldIndex(otherKeys));
         if (formed !== undefined) throw new KeyCollisionError({ kind: 'form', key, existing: [formed] });
       }
 

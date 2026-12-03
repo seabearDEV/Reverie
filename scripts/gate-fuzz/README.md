@@ -23,12 +23,13 @@ The rules it models:
 - Aliases resolve one hop, by exact name.
   - The default scope layers the project's map over the global one.
   - `-G` and MCP `scope: "global"` read the global map only.
-  - MCP `scope: "project"` reads the project's map only. Outside a project it refuses (#298); the model still treats it as reading the global store, which no rule misjudges, because a refusal runs nothing.
+  - MCP `scope: "project"` reads the project's map only, for the name the call gives. Outside a project it refuses (#298); the model still treats it as reading the global store, which no rule misjudges, because a refusal runs nothing.
 - A run gates every name it looks up: as typed, its alias target, and the global alias target when project aliases were in play. That covers:
   - the key, and each `a:b` segment;
   - a `--chain` or `chain: true` entry, and each member;
   - every `${…}` and `$(…)` the run reaches.
-- A reference resolves in the store of the entry that holds it. A global entry reads the global store only; a project entry reads the project, then the global store. A global chain runs global members.
+- A reference resolves in the store of the entry that holds it. A global entry reads the global store only; a project entry reads the project, then the global store.
+- A chain's members resolve the same way, whatever scope the call names (#305 L35). A global chain runs global members; a project chain's members read the project, then the global store, with both alias maps, under MCP `scope: "project"` too.
 
 ### Rules
 

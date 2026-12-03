@@ -34,6 +34,39 @@ export interface KeyCollision {
   store?: 'project' | 'global' | undefined;
 }
 
+/**
+ * #305 L61, L63: a key as a disk that folds names (APFS) compares it: NFC,
+ * then case mapped up and down, twice, so `ſ` meets `s`, `ﬁ` meets `fi` and
+ * `ẞ` meets `ss`; U+0131 (dotless i) is kept, as APFS keeps it apart from
+ * `i`. Measured on APFS (macOS, 2026-12-03) for every character of the
+ * BMP and plane 1: it joins no two that APFS keeps apart and splits none
+ * that APFS joins. HFS+ was not measured. ASCII folds by case alone.
+ */
+export function foldForDisk(key: string): string {
+  let ascii = true;
+  for (let i = 0; i < key.length && ascii; i++) ascii = key.charCodeAt(i) < 128;
+  if (ascii) return key.toLowerCase();
+  const once = (s: string): string => s.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+  return key.split(DOTLESS_I).map(part => once(once(part))).join(DOTLESS_I);
+}
+
+const DOTLESS_I = String.fromCodePoint(0x131);
+const BACKSLASH = String.fromCharCode(92);
+
+/** `key` as code points where it is not ASCII, so a refusal names a spelling that can be told apart and typed. */
+function spelledOut(key: string): string {
+  return [...key].map(ch => {
+    const cp = ch.codePointAt(0) ?? 0;
+    return cp < 128 ? ch : `${BACKSLASH}u{${cp.toString(16)}}`;
+  }).join('');
+}
+
+/** NFC, NFD, or neither, for a refusal that names the forms of two keys. */
+function formOf(key: string): string {
+  if (key === key.normalize('NFC')) return 'NFC';
+  return key === key.normalize('NFD') ? 'NFD' : 'mixed';
+}
+
 /** How many existing keys a refusal names before it summarizes the rest. */
 const NAMED_KEYS_CAP = 5;
 
@@ -69,12 +102,15 @@ function describeCollision(c: KeyCollision): string {
       + `so the write would replace that entry. Write to ${other}, or pick another key.`;
   }
   if (c.kind === 'form') {
-    // #305 L61: the same key in another Unicode form (NFC, NFD), case aside,
-    // which this disk would keep as a second file.
-    const other = `'${c.existing[0]}'`;
-    return `Refusing to write ${key}: it differs from the existing key ${other} only by Unicode normalization, `
-      + `and on a disk that folds the two (APFS, HFS+) they are one file, so a checkout there would keep only one of them. `
-      + `Write to ${other}, or pick another key.`;
+    // #305 L61, L63: a spelling a disk that folds names (APFS) reads as the
+    // stored key, which this disk would keep as a second file.
+    const other = c.existing[0];
+    const how = c.key.normalize('NFC') === other.normalize('NFC')
+      ? `only by Unicode normalization (${formOf(c.key)}; the stored key is ${formOf(other)})`
+      : 'only in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+    const spelled = spelledOut(other) === other ? '' : ` (spelled ${spelledOut(other)})`;
+    return `Refusing to write ${key}: it differs from the existing key '${other}' ${how}, and on a disk that folds names (APFS) `
+      + `the two are one file, so a checkout there would keep only one of them. Write to the stored key${spelled}, or pick another key.`;
   }
   if (c.kind === 'child') {
     const other = `'${c.existing[0]}'`;
@@ -208,16 +244,15 @@ export function findCollidingPairs(keys: Iterable<string>): [string, string][] {
 }
 
 /**
- * #305 L61: pairs of keys in one list that differ only by Unicode
- * normalization (case aside) — not by case alone, which findCollidingPairs
- * reports. A disk that keeps both forms stores them as two files, and one
- * that folds them (APFS, HFS+) as one. For an import file checked against
- * itself; keys fold as replies fold them (NFC, lower case).
+ * #305 L61, L63: pairs of keys in one list that a disk that folds names
+ * (APFS) reads as one (foldForDisk) — not by case alone, which
+ * findCollidingPairs reports. A disk that keeps both stores them as two
+ * files. For an import file checked against itself.
  */
 export function findFormPairs(keys: Iterable<string>): [string, string][] {
   const byFold = new Map<string, string[]>();
   for (const key of new Set(keys)) {
-    const folded = key.normalize('NFC').toLowerCase();
+    const folded = foldForDisk(key);
     const seen = byFold.get(folded);
     if (seen) seen.push(key);
     else byFold.set(folded, [key]);
