@@ -12,7 +12,7 @@ Reverie keeps that knowledge in a store, `.reverie/`, committed beside your code
 - **Any agent.** A CLI, `rvr`, with JSON output for any agent that has a shell, and an MCP server for apps that don't.
 - **Safe to clone.** Stored commands run only when asked, flagged ones only after a look, and a repository's store can't reach into yours.
 
-A SeaBear Studios product · Documentation: [reverie.seabear.dev](https://reverie.seabear.dev) (source in [`docs/`](docs/index.md))
+Documentation: [reverie.seabear.dev](https://reverie.seabear.dev) (source in [`docs/`](docs/index.md)) · A SeaBear Studios product: [seabear.dev/work/reverie](https://seabear.dev/work/reverie/)
 
 ## A session
 
