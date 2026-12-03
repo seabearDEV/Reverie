@@ -121,12 +121,23 @@ describe('a write under a spelling that opens another entry (#246)', () => {
     }
   });
 
-  it('the same key in another Unicode normalization is that key, not a collision', () => {
-    const nfc = 'café.x';
-    const nfd = 'café.x';
+  it('the same key in another Unicode normalization: that key where the disk folds the forms, refused where it keeps both (#305 L61)', () => {
+    const nfc = `caf${String.fromCodePoint(0xe9)}.x`;
+    const nfd = nfc.normalize('NFD');
+    expect(nfd).not.toBe(nfc);
     expect(rvr(['set', '-G', nfc, 'one']).status).toBe(0);
+    const opens = folds(nfd, nfc);
     const r = json(['set', '-G', nfd, 'two']);
-    expect(r.env.ok).toBe(true);
+    if (opens) {
+      expect(r.env.ok).toBe(true);
+    } else {
+      // A disk that keeps both forms (Linux ext4) would store a second entry,
+      // and a checkout on APFS or HFS+ would keep one of the two files.
+      expect(r.env.error?.code).toBe('INVALID_INPUT');
+      expect(r.env.error?.message).toContain('only by Unicode normalization');
+      expect(value(nfc)).toBe('one');
+      expect(fs.readdirSync(storeDir()).filter(f => f.normalize('NFC') === `${nfc}.json`)).toEqual([`${nfc}.json`]);
+    }
   });
 
   it('an ordinary overwrite of the key as stored still works', () => {
