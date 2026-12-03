@@ -10,8 +10,8 @@
  * released binary. Each failure names the page and line; any failure exits 1.
  *
  * - Links: every relative link resolves to a file, and every #anchor to a
- *   heading of that file (GitHub's slugs). A page in docs/ links only inside
- *   docs/, since the site publishes nothing else.
+ *   heading of that file (GitHub's slugs). A page of the docs site links only
+ *   to pages of the site (scripts/docs/site.mjs lists them) or to URLs.
  * - Names: every `rvr <command> [<subcommand>]` in code names a command the
  *   binary has, and every option after it is one of that command's; every
  *   reverie_* tool exists; every RVR_* variable is one the source reads.
@@ -33,6 +33,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPublished } from './site.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const argv = process.argv.slice(2);
@@ -140,7 +141,9 @@ function srcWarnings() {
 
 const pages = ['README.md', 'docs/index.md',
   ...['concepts', 'guides', 'reference'].flatMap((d) => fs.readdirSync(path.join(ROOT, 'docs', d)).filter((f) => f.endsWith('.md')).sort().map((f) => `docs/${d}/${f}`))];
-const linkOnly = ['docs/schema-guide.md', 'docs/token-savings.md'];
+const linkOnly = ['docs/schema-guide.md', 'docs/token-savings.md', 'docs/ROADMAP.md',
+  ...fs.readdirSync(path.join(ROOT, 'docs/release-notes')).filter((f) => f.endsWith('.md')).map((f) => `docs/release-notes/${f}`)];
+for (const rel of pages.filter((p) => p.startsWith('docs/'))) if (!isPublished(rel.slice(5))) fail(rel, 'not on the docs site: add it to PUBLISHED in scripts/docs/site.mjs');
 for (const p of pages) if (!fs.existsSync(path.join(ROOT, p))) fail(p, 'page missing');
 
 /** Splits a page into prose lines (code spans kept) and fenced blocks. */
@@ -192,8 +195,10 @@ function checkLinks(rel) {
       const [file, hash] = target.split('#');
       const dest = file ? path.normalize(path.join(path.dirname(rel), file)) : rel;
       if (!fs.existsSync(path.join(ROOT, dest))) { fail(`${rel}:${n}`, `link to ${target}: no file ${dest}`); continue; }
-      // The site publishes docs/ alone: a page there links outside it by URL.
-      if (rel.startsWith('docs/') && !dest.startsWith('docs/')) fail(`${rel}:${n}`, `link to ${target} leaves docs/, which the site does not publish: link to it on GitHub`);
+      // A page on the site links to another page on it, or to a URL.
+      if (rel.startsWith('docs/') && !(dest.startsWith('docs/') && isPublished(dest.slice(5)))) {
+        fail(`${rel}:${n}`, `link to ${target}: ${dest} is not on the docs site (scripts/docs/site.mjs); link to it on GitHub`);
+      }
       if (hash && dest.endsWith('.md') && !anchors(dest).has(hash)) fail(`${rel}:${n}`, `link to ${target}: no heading #${hash} in ${dest}`);
     }
   }

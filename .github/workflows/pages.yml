@@ -1,0 +1,57 @@
+# Publishes the docs site, reverie.seabear.dev (#322): the pages that
+# scripts/docs/site.mjs lists, built with Jekyll, at each published release
+# (from the release's tag) and on demand (from the ref you pick).
+#
+# Needs, once, in the repository settings: Pages with source "GitHub Actions"
+# and the custom domain; the github-pages environment allowing tags v* to
+# deploy, or a release run is refused. The domain's DNS has a CNAME record for
+# reverie pointing at seabeardev.github.io.
+name: Docs site
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Inside the workspace: the Jekyll action runs in a container that sees only it.
+      - name: Stage the published pages
+        run: node scripts/docs/site.mjs ./_site_src
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./_site_src
+          destination: ./_site
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -55,6 +55,17 @@ bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command
 
 Expect `0 failed, 0 skipped`. A FAIL means the notes or the binary is wrong: correct one of them before tagging. After CI publishes, the check runs again against the released binary (see the per-release smoke below).
 
+## Docs
+
+The user docs (`README.md`, `docs/index.md`, `docs/concepts`, `docs/guides`, `docs/reference`) describe the release, and the Docs workflow checks them on every pull request. Before tagging, check them against the same build:
+
+```bash
+bun scripts/docs/generate.mjs --check --rvr /tmp/rvr-next/rvr
+bun scripts/docs/check.mjs --rvr /tmp/rvr-next/rvr
+```
+
+Expect `docs/reference is up to date` and `all good`. A page that describes something new or changed in this release is updated in the release's own pull requests; read the release notes against `docs/concepts` and `docs/guides` once here, since the check verifies names and sessions, not every sentence.
+
 ## Version bump
 
 ```bash
@@ -176,6 +187,7 @@ the deprecation/error fires.
 
 The bootstrap changed shape on both surfaces, and on a shell machine the MCP server gets no everyday use — exercise `reverie_context` through an MCP client, not only the CLI. Extend this list with the behaviour of anything merged after it was written. The read lines want a populated repo (this one); the lines that write want the scratch project.
 
+- [ ] The docs site (#322): the Docs site workflow ran on the release and https://reverie.seabear.dev shows its pages. The first run needs the one-time settings at the top of `.github/workflows/pages.yml`; if the release run was refused, fix them and run the workflow on the tag by hand. `bun scripts/docs/check.mjs --rvr "$(command -v rvr)"` against the released binary prints `all good`
 - [ ] The release notes (#321): `bun scripts/release-notes-check/v1.4.0.mjs "$(command -v rvr)"` against the released binary prints `0 failed`. Its six checks that need 1.3.0 skip here; they ran before tagging, with `--old`, against the same commit. `gh release view v1.4.0` shows the notes above the generated list
 
 - [ ] `rvr context -p` (in a populated repo): the handoff banner is the first thing printed; the pinned namespaces (`project.*`, `commands.*`, `conventions.*`) render in full when they fit the budget; every other entry is one line, a gist ending in `… [+84B]`-style when it was cut; the last line is `[tier: standard (N entries: X in full, Y indexed) — open an entry with rvr get <key>, or use --tier full for everything]` (#188). In this repo `project.*` alone is larger than the default budget leaves room for, so with a default config expect it as index lines too, and a `[demoted to index: project.* …]` notice just above the footer
