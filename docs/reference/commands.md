@@ -41,7 +41,7 @@ Every `rvr` command, with its options, as the binary describes itself. `rvr <com
 rvr set [options] <key> [value...]
 ```
 
-Set an entry, or batch set with key=val pairs Short form: `s`.
+Set an entry, or batch set with key=val pairs. Short form: `s`.
 
 | Option | Description |
 |---|---|
@@ -63,7 +63,7 @@ Set an entry, or batch set with key=val pairs Short form: `s`.
 rvr get [options] [key]
 ```
 
-List keys or retrieve entries (-v for values) Short form: `g`.
+List keys or retrieve entries (-v for values). Short form: `g`.
 
 | Option | Description |
 |---|---|
@@ -85,7 +85,7 @@ List keys or retrieve entries (-v for values) Short form: `g`.
 rvr run [options] <keys...>
 ```
 
-Execute stored command(s) (use : to compose, multiple keys &&-chain) Short form: `r`.
+Execute stored command(s) (use : to compose, multiple keys &&-chain). Short form: `r`.
 
 | Option | Description |
 |---|---|
@@ -104,7 +104,7 @@ Execute stored command(s) (use : to compose, multiple keys &&-chain) Short form:
 rvr copy [options] <source> <dest>
 ```
 
-Copy an entry to a new key Short form: `cp`.
+Copy an entry to a new key. Short form: `cp`.
 
 | Option | Description |
 |---|---|
@@ -117,7 +117,7 @@ Copy an entry to a new key Short form: `cp`.
 rvr find [options] <term>
 ```
 
-Find entries by key or value Short form: `f`.
+Find entries by key or value. Short form: `f`.
 
 | Option | Description |
 |---|---|
@@ -136,7 +136,7 @@ Find entries by key or value Short form: `f`.
 rvr edit [options] <key>
 ```
 
-Open an entry in $EDITOR for editing Short form: `e`.
+Open an entry in $EDITOR for editing. Short form: `e`.
 
 | Option | Description |
 |---|---|
@@ -150,7 +150,7 @@ Open an entry in $EDITOR for editing Short form: `e`.
 rvr rename [options] <old> <new>
 ```
 
-Rename an entry key or alias Short form: `rn`.
+Rename an entry key or alias. Short form: `rn`.
 
 | Option | Description |
 |---|---|
@@ -163,7 +163,7 @@ Rename an entry key or alias Short form: `rn`.
 rvr remove [options] <key>
 ```
 
-Remove an entry Short form: `rm`.
+Remove an entry. Short form: `rm`.
 
 | Option | Description |
 |---|---|
@@ -176,7 +176,7 @@ Remove an entry Short form: `rm`.
 rvr reply [options] <key> [text...]
 ```
 
-Reply to an entry: an append-only note in its thread. Only handoff notes (context.next\_session) load at bootstrap
+Reply to an entry: an append-only note in its thread. Only handoff notes (context.next\_session) load at bootstrap.
 
 | Option | Description |
 |---|---|
@@ -190,7 +190,7 @@ Reply to an entry: an append-only note in its thread. Only handoff notes (contex
 rvr resolve [options] <key>
 ```
 
-Settle a merge conflict in a store file: show both sides of an entry, keep one (the other becomes a note in its thread), or merge \_aliases / \_confirm
+Settle a merge conflict in a store file: show both sides of an entry, keep one (the other becomes a note in its thread), or merge \_aliases / \_confirm.
 
 | Option | Description |
 |---|---|
@@ -203,7 +203,7 @@ Settle a merge conflict in a store file: show both sides of an entry, keep one (
 rvr alias [options] [command]
 ```
 
-Manage key aliases
+Manage key aliases.
 
 ### alias set
 
@@ -211,7 +211,7 @@ Manage key aliases
 rvr alias set [options] <name> <path>
 ```
 
-Create an alias for a key
+Create an alias for a key.
 
 | Option | Description |
 |---|---|
@@ -223,7 +223,7 @@ Create an alias for a key
 rvr alias remove [options] <name>
 ```
 
-Remove an alias
+Remove an alias.
 
 | Option | Description |
 |---|---|
@@ -235,7 +235,7 @@ Remove an alias
 rvr alias list [options]
 ```
 
-List all aliases
+List all aliases.
 
 | Option | Description |
 |---|---|
@@ -248,7 +248,7 @@ List all aliases
 rvr alias rename [options] <old> <new>
 ```
 
-Rename an alias
+Rename an alias.
 
 | Option | Description |
 |---|---|
@@ -260,7 +260,7 @@ Rename an alias
 rvr confirm [options] [command]
 ```
 
-Manage run confirmation requirements
+Manage run confirmation requirements.
 
 ### confirm set
 
@@ -268,7 +268,7 @@ Manage run confirmation requirements
 rvr confirm set [options] <key>
 ```
 
-Require confirmation before running this key
+Require confirmation before running this key.
 
 | Option | Description |
 |---|---|
@@ -280,7 +280,7 @@ Require confirmation before running this key
 rvr confirm remove [options] <key>
 ```
 
-Remove confirmation requirement
+Remove confirmation requirement.
 
 | Option | Description |
 |---|---|
@@ -292,7 +292,7 @@ Remove confirmation requirement
 rvr confirm list [options]
 ```
 
-List keys requiring confirmation
+List keys requiring confirmation.
 
 | Option | Description |
 |---|---|
@@ -304,7 +304,7 @@ List keys requiring confirmation
 rvr context [options]
 ```
 
-Show a compact summary of stored project knowledge
+Show a compact summary of stored project knowledge.
 
 | Option | Description |
 |---|---|
@@ -320,7 +320,7 @@ Show a compact summary of stored project knowledge
 rvr info [options]
 ```
 
-Show version, stats, and storage paths
+Show version, stats, and storage paths.
 
 ## manifest
 
@@ -328,7 +328,7 @@ Show version, stats, and storage paths
 rvr manifest [options]
 ```
 
-Output the command/flag tree + MCP↔CLI map (the tools/list analog; use --json)
+Output the command/flag tree + MCP↔CLI map (the tools/list analog; use --json).
 
 ## stale
 
@@ -336,7 +336,7 @@ Output the command/flag tree + MCP↔CLI map (the tools/list analog; use --json)
 rvr stale [options] [days]
 ```
 
-Show entries not updated in N days (default: 30)
+Show entries not updated in N days (default: 30).
 
 | Option | Description |
 |---|---|
@@ -349,7 +349,7 @@ Show entries not updated in N days (default: 30)
 rvr lint [options]
 ```
 
-Check entries against the recommended namespace schema
+Check entries against the recommended namespace schema.
 
 | Option | Description |
 |---|---|
@@ -363,7 +363,7 @@ Check entries against the recommended namespace schema
 rvr topology [options]
 ```
 
-Co-occurrence analysis on the audit log — which entries get read together
+Co-occurrence analysis on the audit log — which entries get read together.
 
 | Option | Description |
 |---|---|
@@ -379,7 +379,7 @@ Co-occurrence analysis on the audit log — which entries get read together
 rvr config [options] [command]
 ```
 
-Manage configuration settings
+Manage configuration settings.
 
 ### config set
 
@@ -387,7 +387,7 @@ Manage configuration settings
 rvr config set [options] <key> <value>
 ```
 
-Set a configuration value
+Set a configuration value.
 
 ### config get
 
@@ -395,7 +395,7 @@ Set a configuration value
 rvr config get [options] [key]
 ```
 
-Get configuration values
+Get configuration values.
 
 ### config unset
 
@@ -403,7 +403,7 @@ Get configuration values
 rvr config unset [options] <key>
 ```
 
-Return a configuration value to its default
+Return a configuration value to its default.
 
 ### config info
 
@@ -411,7 +411,7 @@ Return a configuration value to its default
 rvr config info [options]
 ```
 
-Show version, stats, and storage info
+Show version, stats, and storage info.
 
 ### config examples
 
@@ -419,7 +419,7 @@ Show version, stats, and storage info
 rvr config examples [options]
 ```
 
-Show usage examples
+Show usage examples.
 
 ### config llm-instructions
 
@@ -427,7 +427,7 @@ Show usage examples
 rvr config llm-instructions [options]
 ```
 
-Show the LLM instructions sent to AI agents (MCP handshake or CLI workflow)
+Show the LLM instructions sent to AI agents (MCP handshake or CLI workflow).
 
 | Option | Description |
 |---|---|
@@ -440,7 +440,7 @@ Show the LLM instructions sent to AI agents (MCP handshake or CLI workflow)
 rvr config completions [options] [command]
 ```
 
-Generate shell completion scripts
+Generate shell completion scripts.
 
 ## data
 
@@ -448,7 +448,7 @@ Generate shell completion scripts
 rvr data [options] [command]
 ```
 
-Manage stored data (export, import, reset)
+Manage stored data (export, import, reset).
 
 ### data export
 
@@ -456,7 +456,7 @@ Manage stored data (export, import, reset)
 rvr data export [options] <type>
 ```
 
-Export data or aliases to a file
+Export data or aliases to a file.
 
 | Option | Description |
 |---|---|
@@ -473,7 +473,7 @@ Export data or aliases to a file
 rvr data import [options] <type> <file>
 ```
 
-Import data or aliases from a file
+Import data or aliases from a file.
 
 | Option | Description |
 |---|---|
@@ -489,7 +489,7 @@ Import data or aliases from a file
 rvr data reset [options] <type>
 ```
 
-Reset data or aliases to empty state
+Reset data or aliases to empty state.
 
 | Option | Description |
 |---|---|
@@ -503,7 +503,7 @@ Reset data or aliases to empty state
 rvr init [options]
 ```
 
-Initialize project with .reverie/ directory, codebase scan, and CLAUDE.md
+Initialize project with .reverie/ directory, codebase scan, and CLAUDE.md.
 
 | Option | Description |
 |---|---|
@@ -521,7 +521,7 @@ Initialize project with .reverie/ directory, codebase scan, and CLAUDE.md
 rvr stats [options]
 ```
 
-View usage telemetry and effectiveness trends
+View usage telemetry and effectiveness trends.
 
 | Option | Description |
 |---|---|
@@ -536,7 +536,7 @@ View usage telemetry and effectiveness trends
 rvr audit [options] [key]
 ```
 
-View the audit log of data mutations
+View the audit log of data mutations.
 
 | Option | Description |
 |---|---|
@@ -562,7 +562,7 @@ View the audit log of data mutations
 rvr mcp-server [options]
 ```
 
-Start the MCP (Model Context Protocol) server over stdio
+Start the MCP (Model Context Protocol) server over stdio.
 
 | Option | Description |
 |---|---|

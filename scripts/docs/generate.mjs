@@ -98,6 +98,11 @@ function code(text) {
 function cellCode(text) {
   return code(String(text)).replace(/\|/g, '\\|');
 }
+/** A description as a sentence, for the line under a command's usage. */
+function sentence(text) {
+  const t = String(text).trim();
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
 function anchor(heading) {
   return heading.toLowerCase().replace(/[^a-z0-9 _-]/g, '').trim().replace(/ /g, '-');
 }
@@ -147,7 +152,7 @@ function commandsPage(manifest) {
     out.push(usage([c.name], c.aliases));
     out.push('```');
     out.push('');
-    out.push(md(c.description) + (c.aliases?.length ? ` Short form: ${c.aliases.map(code).join(', ')}.` : ''));
+    out.push(md(sentence(c.description)) + (c.aliases?.length ? ` Short form: ${c.aliases.map(code).join(', ')}.` : ''));
     out.push('');
     const t = optionsTable(c.options ?? []);
     if (t) out.push(t);
@@ -158,7 +163,7 @@ function commandsPage(manifest) {
       out.push(usage([c.name, s.name], s.aliases));
       out.push('```');
       out.push('');
-      out.push(md(s.description) + (s.aliases?.length ? ` Short form: ${s.aliases.map(code).join(', ')}.` : ''));
+      out.push(md(sentence(s.description)) + (s.aliases?.length ? ` Short form: ${s.aliases.map(code).join(', ')}.` : ''));
       out.push('');
       const st = optionsTable(s.options ?? []);
       if (st) out.push(st);
