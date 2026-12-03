@@ -1,12 +1,11 @@
-<!DOCTYPE html>
-<!--
+{% comment %}
   The one layout of the docs site, reverie.seabear.dev, in place of the
   theme's: the theme's loads a script from a CDN and runs one inline, and
   the site's Content-Security-Policy allows neither (seabear.dev's Caddyfile).
   So: no script, no style attribute or element, nothing from another origin.
   `node scripts/docs/site.mjs --verify` fails a build that has any of them.
   The stylesheet is the theme's, built into the site.
--->
+{% endcomment %}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
