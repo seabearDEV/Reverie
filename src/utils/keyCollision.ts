@@ -53,12 +53,21 @@ export function foldForDisk(key: string): string {
 const DOTLESS_I = String.fromCodePoint(0x131);
 const BACKSLASH = String.fromCharCode(92);
 
-/** `key` as code points where it is not ASCII, so a refusal names a spelling that can be told apart and typed. */
-function spelledOut(key: string): string {
-  return [...key].map(ch => {
+/**
+ * `key` as bash and zsh read it, `$'…'` with its UTF-8 bytes past ASCII as
+ * `\xHH`, so a refusal names a spelling that can be told apart from the
+ * key typed and pasted into a command (#336 review F3). Undefined when the
+ * key is ASCII and printable: it is typed as it is.
+ */
+function shellSpelling(key: string): string | undefined {
+  let plain = true;
+  const out = [...key].map(ch => {
     const cp = ch.codePointAt(0) ?? 0;
-    return cp < 128 ? ch : `${BACKSLASH}u{${cp.toString(16)}}`;
+    if (cp >= 0x20 && cp < 0x7f && ch !== "'" && ch !== BACKSLASH) return ch;
+    plain = false;
+    return [...new TextEncoder().encode(ch)].map(b => `${BACKSLASH}x${b.toString(16).padStart(2, '0')}`).join('');
   }).join('');
+  return plain ? undefined : `$'${out}'`;
 }
 
 /** NFC, NFD, or neither, for a refusal that names the forms of two keys. */
@@ -105,10 +114,15 @@ function describeCollision(c: KeyCollision): string {
     // #305 L61, L63: a spelling a disk that folds names (APFS) reads as the
     // stored key, which this disk would keep as a second file.
     const other = c.existing[0];
-    const how = c.key.normalize('NFC') === other.normalize('NFC')
-      ? `only by Unicode normalization (${formOf(c.key)}; the stored key is ${formOf(other)})`
-      : 'only in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
-    const spelled = spelledOut(other) === other ? '' : ` (spelled ${spelledOut(other)})`;
+    const forms = `(${formOf(c.key)}; the stored key is ${formOf(other)})`;
+    const [nfcKey, nfcOther] = [c.key.normalize('NFC'), other.normalize('NFC')];
+    const how = nfcKey === nfcOther
+      ? `only by Unicode normalization ${forms}`
+      : nfcKey.toLowerCase() === nfcOther.toLowerCase()
+        ? `only by case and Unicode normalization ${forms}`
+        : 'only in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+    const typed = shellSpelling(other);
+    const spelled = typed === undefined ? '' : ` (in bash or zsh: ${typed})`;
     return `Refusing to write ${key}: it differs from the existing key '${other}' ${how}, and on a disk that folds names (APFS) `
       + `the two are one file, so a checkout there would keep only one of them. Write to the stored key${spelled}, or pick another key.`;
   }

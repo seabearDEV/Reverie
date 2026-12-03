@@ -1281,7 +1281,9 @@ export function createDirectoryStore(
       // stored key too; its twin in another form would land beside it.
       let forms: Map<string, string[]> | undefined;
       for (const [key] of toWrite) {
-        if (entryCache.has(key)) continue;
+        // A key whose own file is there, readable or not (`resolve` writes
+        // over a conflicted one), lands in that file: no twin of anything.
+        if (entryCache.has(key) || unreadableEntries.has(key)) continue;
         const twin = foldTwin(dir, key, entryCache.keys());
         if (twin !== undefined && !deleting.has(twin)) throw new KeyCollisionError({ kind: 'fold', key, existing: [twin] });
         // #305 L61: nor beside its twin in another Unicode form, which this
