@@ -40,15 +40,19 @@ function rvr(args: string[], cwd = proj) {
 
 const text = (r: McpToolResult) => r.content.map(c => c.text).join('\n');
 
-/** Two sessions' misses of `key`, a minute and two before `now`, in `project` (none: the global store). */
-function missed(now: number, key: string, project?: string): string {
+/** Two sessions' misses of `key`, a minute and two before `at`, in `project` (none: the global store). */
+function missed(at: number, key: string, project?: string): string {
   return ['s1', 's2'].map((session, i) => JSON.stringify({
-    ts: now - (i + 1) * 60_000, session, namespace: key.split('.')[0], key, toolCalls: 0, explorationBytes: 0,
-    resolution: 'moved_on', resolvedAt: now, ...(project !== undefined && { project }),
+    ts: at - (i + 1) * 60_000, session, namespace: key.split('.')[0], key, toolCalls: 0, explorationBytes: 0,
+    resolution: 'moved_on', resolvedAt: at, ...(project !== undefined && { project }),
   })).join('\n') + '\n';
 }
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+// Dates as the lines print them, fixed per test so a run across UTC midnight
+// expects what it seeded (review of #332, R8): the misses at noon UTC the day
+// before, the question on the day its reply file names.
+let missDay: string;
+let replyDay: string;
 
 beforeAll(() => { assertDistHonorsDataDir(); });
 
@@ -63,8 +67,14 @@ beforeEach(() => {
   expect(rvr(['alias', 'set', 'api', 'arch.api']).status).toBe(0);
   expect(rvr(['reply', 'arch.api', '--type', 'question', 'still v2?']).status).toBe(0);
   // One clock for every row: the two project misses tie on time, so the key orders them.
-  const now = Date.now();
-  fs.writeFileSync(path.join(dataDir, 'miss-paths.jsonl'), missed(now, 'arch.gone', proj) + missed(now, 'caddy reload', proj) + missed(now, 'global.thing'));
+  const day = 86_400_000;
+  const noonBefore = Math.floor(Date.now() / day) * day - day / 2;
+  missDay = new Date(noonBefore).toISOString().slice(0, 10);
+  fs.writeFileSync(path.join(dataDir, 'miss-paths.jsonl'),
+    missed(noonBefore, 'arch.gone', proj) + missed(noonBefore, 'caddy reload', proj) + missed(noonBefore, 'global.thing'));
+  const [reply] = fs.readdirSync(path.join(proj, '.reverie', '_replies'));
+  const stamp = reply.slice(reply.lastIndexOf('@') + 1);
+  replyDay = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
 });
 
 afterEach(() => {
@@ -84,9 +94,9 @@ describe('rvr context', () => {
       '  api -> arch.api',
       '',
       'Open questions:',
-      `  arch.api: 1 question, last ${today()} by ada-b5fc`,
-      `  arch.gone: missed in 2 sessions, last ${today()} (local)`,
-      `  "caddy reload": missed in 2 sessions, last ${today()} (local)`,
+      `  arch.api: 1 question, last ${replyDay} by ada-b5fc`,
+      `  arch.gone: missed in 2 sessions, last ${missDay} (local)`,
+      `  "caddy reload": missed in 2 sessions, last ${missDay} (local)`,
       '',
     ]);
     expect(lines[at + 5]).toStartWith('[tier: standard');
@@ -101,7 +111,7 @@ describe('rvr context', () => {
     const g = rvr(['context', '-G', '--plain']);
     expect(g.status, g.stderr).toBe(0);
     expect(g.stdout).not.toContain('No entries stored');
-    expect(g.stdout).toStartWith(`Open questions:\n  global.thing: missed in 2 sessions, last ${today()} (local)\n\n[tier: standard`);
+    expect(g.stdout).toStartWith(`Open questions:\n  global.thing: missed in 2 sessions, last ${missDay} (local)\n\n[tier: standard`);
     expect(rvr(['context', '--tier', 'essential', '--plain']).stdout).not.toContain('Open questions');
   });
 
@@ -117,7 +127,7 @@ describe('MCP reverie_context', () => {
   it('lists them as the CLI does, -G\'s counterpart included, and the call is still a hit', async () => {
     const s = await (session = await openMcpSession({ cwd: proj, env: { ...env(), RVR_PROJECT: path.join(proj, '.reverie') } }));
     const page = text(await s.call('reverie_context'));
-    expect(page).toContain(`\n\nOpen questions:\n  arch.api: 1 question, last ${today()} by ada-b5fc\n  arch.gone: missed in 2 sessions, last ${today()} (local)\n`);
+    expect(page).toContain(`\n\nOpen questions:\n  arch.api: 1 question, last ${replyDay} by ada-b5fc\n  arch.gone: missed in 2 sessions, last ${missDay} (local)\n`);
     expect(page.indexOf('Open questions:')).toBeGreaterThan(page.indexOf('Aliases:'));
     expect(page.indexOf('Open questions:')).toBeLessThan(page.indexOf('[tier: standard'));
     expect(text(await s.call('reverie_context', { scope: 'global' }))).toContain(`Open questions:\n  global.thing: missed in 2 sessions`);

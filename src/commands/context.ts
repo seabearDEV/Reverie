@@ -19,6 +19,7 @@ import {
   missQuestions, replyQuestions, orderQuestions, questionSectionLines, collapsedQuestionLine, questionSectionBytes,
   OPEN_QUESTIONS_MAX, type MissView, type OpenQuestion,
 } from '../utils/openQuestions';
+import fs from 'fs';
 import path from 'path';
 import { debug } from '../utils/debug';
 import {
@@ -252,6 +253,8 @@ export interface ContextPayload {
   questionLines: string[];
   /** True when the budget collapsed the section to one line. */
   questionsCollapsed: boolean;
+  /** How many questions the section lists: at most five, every one at `full`, none when collapsed. */
+  questionsListed: number;
 }
 
 const ENCRYPTED_DISPLAY = '[encrypted]';
@@ -341,15 +344,30 @@ export function openQuestionsFor(
   }
   try {
     const rows = loadMissPaths();
-    const view = rows.length === 0 ? undefined : missViewOf(scope);
-    if (view) {
+    const pageView = rows.length === 0 ? undefined : missViewOf(scope);
+    if (pageView) {
+      // One directory spelled two ways (a symbolic link, RVR_PROJECT) is one
+      // project: compared by real path (review of #332, R7). Asked once per
+      // spelling, and a directory that is gone keeps its spelling.
+      const real = new Map<string, string>();
+      const realOf = (dir: string): string => {
+        let r = real.get(dir);
+        if (r === undefined) {
+          try { r = fs.realpathSync(dir); } catch { r = dir; }
+          real.set(dir, r);
+        }
+        return r;
+      };
+      const view: MissView = pageView.project === undefined ? pageView : { ...pageView, project: realOf(pageView.project) };
+      const inView = view.project === undefined ? rows : rows.map(r => (r !== null && typeof r === 'object' && typeof r.project === 'string'
+        ? { ...r, project: realOf(r.project) } : r));
       const viewScope: Scope = view.project === undefined ? 'global' : 'auto';
       let names: Set<string> | undefined;
       const answered = (key: string): boolean => {
         names ??= answeringNames(viewScope);
         return names.has(foldReplyKey(key));
       };
-      found.push(...missQuestions(rows, view, answered, now));
+      found.push(...missQuestions(inView, view, answered, now));
     }
   } catch (err) {
     debug(`no miss questions: ${String(err)}`);
@@ -366,9 +384,16 @@ function missViewOf(scope: Scope | undefined): MissView | undefined {
   return { project, projectId: getProjectId(project) };
 }
 
-/** Every name a read in `scope` answers, folded: each key, each namespace above one, each alias. */
+/**
+ * Every name a read in `scope` answers, folded: each key, each namespace
+ * above one, each alias, and the handoff key when its handoff store has a
+ * thread, which `get` opens with no post (review of #332, R5).
+ */
 function answeringNames(scope: Scope): Set<string> {
   const names = new Set<string>();
+  if (threadSummariesOf(handoffStoreOf(scope === 'global' ? 'global' : undefined)).has(foldReplyKey(HANDOFF_KEY))) {
+    names.add(foldReplyKey(HANDOFF_KEY));
+  }
   for (const k of Object.keys(getEntriesFlat(scope))) {
     const folded = foldReplyKey(k);
     names.add(folded);
@@ -450,9 +475,11 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
   }
 
-  // Open questions (#226): absent at essential, listed in full at full.
+  // Open questions (#226): absent at essential; five at standard, every one
+  // at full (review of #332, R3), which the collapsed line points to.
   const questions = opts.tier === 'essential' ? [] : [...(opts.questions ?? [])];
-  let questionLines = questionSectionLines(questions);
+  let questionsListed = opts.tier === 'full' ? questions.length : Math.min(questions.length, OPEN_QUESTIONS_MAX);
+  let questionLines = questionSectionLines(questions, questionsListed);
   let questionsCollapsed = false;
 
   let demoted: DemoteSegment[] = [];
@@ -484,6 +511,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       if (projected > opts.budgetBytes && questionSectionBytes(collapsed) < questionSectionBytes(questionLines)) {
         questionLines = collapsed;
         questionsCollapsed = true;
+        questionsListed = 0;
         overhead = baseOverhead + questionSectionBytes(questionLines);
       }
     }
@@ -548,6 +576,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     questions,
     questionLines,
     questionsCollapsed,
+    questionsListed,
   };
 }
 
@@ -651,10 +680,10 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
   }
   if (Object.keys(payload.aliases).length > 0) result.aliases = payload.aliases;
   if (payload.questions.length > 0) {
-    // `shown` is what the text lists: at most five, none when collapsed.
+    // `shown` is what the text lists: at most five, every one at full, none when collapsed.
     result.questions = {
       count: payload.questions.length,
-      shown: (payload.questionsCollapsed ? [] : payload.questions.slice(0, OPEN_QUESTIONS_MAX)).map(q => (q.from === 'reply'
+      shown: payload.questions.slice(0, payload.questionsListed).map(q => (q.from === 'reply'
         ? { key: q.key, from: q.from, count: q.count, last: new Date(q.last).toISOString(), by: q.by }
         : { key: q.key, from: q.from, sessions: q.sessions, last: new Date(q.last).toISOString(), local: true })),
     };
@@ -695,6 +724,8 @@ export interface ContextSizeReport {
   budgetBytes: number;
   fitsBudget: boolean;
   pinned: string[];
+  /** Open questions the page lists (#226), sized with the overhead. Absent when none. */
+  questions?: number | undefined;
 }
 
 export function computeContextSizes(
@@ -765,7 +796,8 @@ export function computeContextSizeReport(
   const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threadLookup(scope));
   const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints)
     + questionSectionBytes(questionSectionLines(questions));
-  return computeContextSizes(entries, tier, overhead);
+  const report = computeContextSizes(entries, tier, overhead);
+  return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
 
 export function formatContextSizeReport(report: ContextSizeReport): string {
@@ -780,7 +812,11 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
   }
   lines.push(report.tier === 'full'
     ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget)`
-    : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit' : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
+    : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit'
+      : report.questions !== undefined
+        // The section collapses first, and may be all that gives way (review of #332, R4).
+        ? 'EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, and demote, shorten gists, or shed if that is not enough'
+        : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
   return lines.join('\n');
 }
 

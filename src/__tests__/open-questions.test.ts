@@ -11,11 +11,13 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  composeContext, contextJsonResult, openQuestionsFor, threadLookup, MCP_HINTS, cliHints, type ComposeOptions,
+  composeContext, contextJsonResult, openQuestionsFor, threadLookup, computeContextSizeReport, formatContextSizeReport,
+  MCP_HINTS, cliHints, type ComposeOptions,
 } from '../commands/context';
 import { clearStoreCaches } from '../store';
 import { clearProjectFileCache } from '../utils/paths';
 import { writeReply, type ThreadSummary } from '../utils/replies';
+import { HANDOFF_KEY } from '../utils/handoff';
 import type { MissPath } from '../utils/telemetry';
 import {
   missQuestions, replyQuestions, orderQuestions, questionSectionLines, collapsedQuestionLine, questionSectionBytes,
@@ -77,6 +79,29 @@ describe('missQuestions', () => {
     expect(missQuestions([row(1, 's1', 'k'), row(2, 's1', 'k')], inProjectView, never, NOW)).toEqual([]);
   });
 
+  it('a row that is not one is left out, alone (review of #332, R1, R2)', () => {
+    const good = [row(1, 's1', 'k'), row(2, 's2', 'k')];
+    const bad = [
+      null, 7, 'text', { ...row(1, 's3', 'x'), ts: 1e300 }, { ...row(1, 's4', 'x'), ts: Number.NaN },
+      { ...row(1, 's5', 'x'), ts: '1' }, { ...row(1, 's6', 'x'), ts: Infinity },
+    ] as unknown as MissPath[];
+    const qs = missQuestions([...bad, ...good], inProjectView, never, NOW);
+    expect(qs).toEqual([{ from: 'miss', key: 'k', sessions: 2, last: NOW - DAY }]);
+    expect(() => questionSectionLines(qs)).not.toThrow();
+  });
+
+  it('a row dated after now waits until it is not, then ages out as any does (review of #332, R1)', () => {
+    const later = [row(-1, 's1', 'k'), row(-2, 's2', 'k')];
+    expect(missQuestions(later, inProjectView, never, NOW)).toEqual([]);
+    expect(missQuestions(later, inProjectView, never, NOW + 3 * DAY)).toHaveLength(1);
+    expect(missQuestions(later, inProjectView, never, NOW + 17 * DAY)).toEqual([]);
+  });
+
+  it('a writeback with no usable resolvedAt is dated at its own time', () => {
+    const rows = [row(3, 's1', 'k'), row(2, 's2', 'k', { resolution: 'writeback', resolvedAt: Number.NaN }), row(1, 's3', 'k'), row(0.5, 's4', 'k')];
+    expect(missQuestions(rows, inProjectView, never, NOW)).toEqual([{ from: 'miss', key: 'k', sessions: 2, last: NOW - 0.5 * DAY }]);
+  });
+
   it('a row with no key or no time does not fail it', () => {
     const broken = [{ ...row(1, 's1', 'k'), key: undefined }, { ...row(1, 's2', 'k'), ts: undefined }] as unknown as MissPath[];
     expect(missQuestions([...broken, row(1, 's3', 'k')], inProjectView, never, NOW)).toEqual([]);
@@ -130,6 +155,8 @@ describe('order and lines', () => {
     expect(missTextLabel('caddy reload')).toBe('"caddy reload"');
     expect(missTextLabel('a\nb')).toBe('"a\\nb"');
     expect(missTextLabel('café.menu')).toBe('café.menu');
+    // A plain key is cut, not quoted (review of #332, R9).
+    expect(missTextLabel(`arch.${'a'.repeat(70)}`)).toBe(`arch.${'a'.repeat(55)}…`);
     const long = 'genai|GenAI|\\bAI\\b|LLM|four services|four-item|the four |Bicameral|and more';
     const label = missTextLabel(long);
     expect(label).toBe(JSON.stringify(`${long.slice(0, 60)}…`));
@@ -166,6 +193,19 @@ describe('composeContext with open questions', () => {
     { from: 'miss', key: 'arch.gone', sessions: 3, last: NOW - DAY },
   ];
   const flat = { 'project.a': 'alpha', 'arch.api': 'the api', 'conventions.c': 'x'.repeat(400) };
+
+  it('five at standard; every one at full, as the collapsed line promises (review of #332, R3)', () => {
+    const seven: OpenQuestion[] = [1, 2, 3, 4, 5, 6, 7].map(i => ({ from: 'miss', key: `k${i}`, sessions: 2, last: NOW - i * DAY }));
+    const standard = composeContext(flat, opts({ questions: seven }));
+    expect(standard.questionLines[0]).toBe('Open questions (5 of 7):');
+    expect(standard.questionLines).toHaveLength(6);
+    expect((contextJsonResult(standard).questions as { shown: unknown[] }).shown).toHaveLength(5);
+    const full = composeContext(flat, opts({ questions: seven, tier: 'full', budgetBytes: 10 }));
+    expect(full.questionLines[0]).toBe('Open questions:');
+    expect(full.questionLines).toHaveLength(8);
+    expect(contextJsonResult(full).questions).toEqual(expect.objectContaining({ count: 7, shown: expect.any(Array) }));
+    expect((contextJsonResult(full).questions as { shown: unknown[] }).shown).toHaveLength(7);
+  });
 
   it('lists the section at standard and full, and not at essential', () => {
     const p = composeContext(flat, opts({ questions: qs }));
@@ -285,6 +325,47 @@ describe('openQuestionsFor: the store in view, and what answers a key', () => {
     expect(openQuestionsFor('global', ['arch.other'], lookup())).toEqual([]);
     writeReply(tmp.storeDir, { key: 'arch.api', type: 'note', text: 'yes', by: 'bob-0a1b', now: Date.now() + 1000 });
     expect(openQuestionsFor('global', ['arch.api'], lookup())).toEqual([]);
+  });
+
+  it('a handoff thread answers a miss of the handoff key: get opens it with no post (review of #332, R5)', () => {
+    seed({ entries: { a: { b: 'c' } } });
+    writeRows([...missed(HANDOFF_KEY)]);
+    expect(keysOf(openQuestionsFor(undefined, [], undefined))).toEqual([HANDOFF_KEY]);
+    writeReply(tmp.storeDir, { key: HANDOFF_KEY, type: 'note', text: 'where things stand', by: 'ada-e814' });
+    clearStoreCaches();
+    expect(openQuestionsFor(undefined, [], undefined)).toEqual([]);
+  });
+
+  it('a project directory spelled through a symbolic link is that project (review of #332, R7)', () => {
+    seed({ entries: { g: { only: 'g' } } });
+    inProject(projectRoot => {
+      const link = path.join(tmp.root, 'link-to-proj');
+      fs.symlinkSync(projectRoot, link);
+      writeRows([...missed('via.link', link)]);
+      expect(keysOf(openQuestionsFor(undefined, [], undefined))).toEqual(['via.link']);
+      // A directory that is gone keeps its spelling, and matches nothing.
+      writeRows([...missed('gone.dir', path.join(tmp.root, 'gone'))]);
+      expect(openQuestionsFor(undefined, [], undefined)).toEqual([]);
+    });
+  });
+
+  it('--size-only counts the section as listed, and says it collapses first (review of #332, R4)', () => {
+    seed({ entries: { project: { p: 'x'.repeat(900) }, arch: { a: 'y'.repeat(400) } } });
+    const before = computeContextSizeReport({ 'project.p': 'x'.repeat(900), 'arch.a': 'y'.repeat(400) }, 'standard', undefined, cliHints());
+    expect(before).not.toHaveProperty('questions');
+    writeRows([1, 2, 3, 4, 5, 6, 7].flatMap(i => missed(`open.q${i}`)));
+    const flat = { 'project.p': 'x'.repeat(900), 'arch.a': 'y'.repeat(400) };
+    const report = computeContextSizeReport(flat, 'standard', undefined, cliHints());
+    expect(report.questions).toBe(7);
+    const lines = questionSectionLines(openQuestionsFor(undefined, Object.keys(flat), undefined));
+    expect(report.overheadBytes - before.overheadBytes).toBe(questionSectionBytes(lines));
+    process.env.RVR_BOOTSTRAP_MAX_BYTES = String(report.totalBytes + report.overheadBytes - 1);
+    try {
+      const tight = computeContextSizeReport(flat, 'standard', undefined, cliHints());
+      expect(formatContextSizeReport(tight)).toContain('EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, and demote, shorten gists, or shed if that is not enough');
+    } finally {
+      delete process.env.RVR_BOOTSTRAP_MAX_BYTES;
+    }
   });
 
   it('no miss log, or one that cannot be read: no question, and no failure', () => {

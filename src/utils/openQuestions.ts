@@ -55,7 +55,11 @@ export function rowInView(row: Pick<MissPath, 'project' | 'projectId'>, view: Mi
  * The questions from the miss log: per key (folded as replies fold one),
  * the rows of the last 14 days in `view`, after the newest writeback of that
  * key; a key missed in two sessions or more is a question unless `answered`
- * says the store has it now. Namespace-wide rows (an empty key) are left out.
+ * says the store has it now. Namespace-wide rows (an empty key) are left out,
+ * and so is a row that is not one: not an object, or a time that is not a
+ * finite number. A row dated after `now` waits until it is not (review of
+ * #332, R1): it would never age out, and a time past the Date range cannot
+ * be printed.
  */
 export function missQuestions(
   rows: readonly MissPath[],
@@ -65,8 +69,10 @@ export function missQuestions(
 ): OpenQuestion[] {
   const since = now - QUESTION_WINDOW_MS;
   const byKey = new Map<string, MissPath[]>();
-  for (const row of rows) {
-    if (typeof row.key !== 'string' || row.key === '' || typeof row.ts !== 'number') continue;
+  for (const raw of rows as readonly unknown[]) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const row = raw as MissPath;
+    if (typeof row.key !== 'string' || row.key === '' || !Number.isFinite(row.ts)) continue;
     if (!rowInView(row, view)) continue;
     const k = foldReplyKey(row.key);
     const list = byKey.get(k);
@@ -78,9 +84,9 @@ export function missQuestions(
     // A writeback answers the misses before it, its own included.
     let writtenBack = -Infinity;
     for (const r of list) {
-      if (r.resolution === 'writeback') writtenBack = Math.max(writtenBack, typeof r.resolvedAt === 'number' ? r.resolvedAt : r.ts);
+      if (r.resolution === 'writeback') writtenBack = Math.max(writtenBack, Number.isFinite(r.resolvedAt) ? r.resolvedAt : r.ts);
     }
-    const open = list.filter(r => r.ts >= since && r.ts > writtenBack && r.resolution !== 'writeback');
+    const open = list.filter(r => r.ts >= since && r.ts <= now && r.ts > writtenBack && r.resolution !== 'writeback');
     const sessions = new Set(open.map(r => r.session));
     if (sessions.size < QUESTION_MIN_SESSIONS) continue;
     const newest = open.reduce((a, b) => (b.ts > a.ts ? b : a));
@@ -125,7 +131,7 @@ const utcDate = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 export function missTextLabel(text: string): string {
   const chars = [...text];
   const cut = chars.length > MISS_TEXT_MAX_CHARS ? `${chars.slice(0, MISS_TEXT_MAX_CHARS).join('')}…` : text;
-  return /^[\p{L}\p{N}_.-]+$/u.test(cut) ? cut : JSON.stringify(cut);
+  return /^[\p{L}\p{N}_.-]+$/u.test(text) ? cut : JSON.stringify(cut);
 }
 
 /** One question's line, indented under the section header. */
@@ -135,10 +141,14 @@ export function formatQuestionLine(q: OpenQuestion): string {
     : `  ${missTextLabel(q.key)}: missed in ${q.sessions} sessions, last ${utcDate(q.last)} (local)`;
 }
 
-/** The section listed: a header, then at most five lines. Empty when there is no question. */
-export function questionSectionLines(questions: readonly OpenQuestion[]): string[] {
+/**
+ * The section listed: a header, then at most `max` lines (five on the front
+ * page; every question at `full`, review of #332, R3). Empty when there is
+ * no question.
+ */
+export function questionSectionLines(questions: readonly OpenQuestion[], max: number = OPEN_QUESTIONS_MAX): string[] {
   if (questions.length === 0) return [];
-  const shown = questions.slice(0, OPEN_QUESTIONS_MAX);
+  const shown = questions.slice(0, max);
   const header = shown.length < questions.length ? `Open questions (${shown.length} of ${questions.length}):` : 'Open questions:';
   return [header, ...shown.map(formatQuestionLine)];
 }
