@@ -48,7 +48,12 @@ import {
 import { fileURLToPath } from "url";
 import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
 import { resetSections } from "./utils/resetSections";
-import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome } from "./utils/replies";
+import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
+import {
+  ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
+  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+} from "./utils/replySection";
+import { exportedReplies, previewReplies, writtenReplyDir } from "./replyData";
 import { threadFor, threadLines } from "./utils/threadView";
 import { HANDOFF_KEY } from "./utils/handoff";
 import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, retiredLine, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
@@ -1569,7 +1574,16 @@ server.tool(
       const maskEntries = (d: Record<string, unknown>) => includeEncrypted ? d : maskEncryptedValues(d);
 
       const payload: Record<string, unknown> = {};
-      if (type === 'entries' || type === 'all') payload.entries = maskEntries(loadData(scope));
+      // #186 slice 10: the reply threads ride with the entries.
+      let replies: Record<string, ReplyFile> | undefined;
+      let repliesNote: string | undefined;
+      if (type === 'entries' || type === 'all') {
+        const entries = loadData(scope);
+        payload.entries = maskEntries(entries);
+        const exported = exportedReplies(entries, scope, !!includeEncrypted);
+        replies = exported.section;
+        if (exported.unreadable.length > 0) repliesNote = unexportedRepliesNote(exported.unreadable);
+      }
       if (type === 'aliases' || type === 'all') payload.aliases = loadAliases(scope);
       if (type === 'confirm' || type === 'all') payload.confirm = loadConfirmKeys(scope);
 
@@ -1578,9 +1592,13 @@ server.tool(
         scope: envelopeScope,
         includesEncrypted: !!includeEncrypted && (type === 'entries' || type === 'all'),
         payload,
+        replies,
         version: pkgVersion,
       });
-      return textResponse(JSON.stringify(wrapped, null, indent));
+      const response = textResponse(JSON.stringify(wrapped, null, indent));
+      // A block of its own, so the first stays the file's JSON.
+      if (repliesNote !== undefined) response.content.push({ type: "text", text: `warning: ${repliesNote}` });
+      return response;
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error exporting: ${String(err)}`);
@@ -1670,9 +1688,19 @@ server.tool(
         : (type === 'confirm' ? obj :
           isAll && obj.confirm && typeof obj.confirm === 'object' && !Array.isArray(obj.confirm)
             ? obj.confirm as Record<string, unknown> : undefined);
+      // #186 slice 10: reply threads ride with the entries. Bare data typed
+      // "entries" is the entries themselves, where `replies` is a namespace.
+      const rawReplies: unknown = type === 'entries' || isAll
+        ? (envelope ? envelopePayload.replies : isAll ? obj.replies : undefined)
+        : undefined;
+      if (rawReplies !== undefined && (rawReplies === null || typeof rawReplies !== 'object' || Array.isArray(rawReplies))) {
+        return errorResponse("Import section 'replies' must be an object.", 'INVALID_INPUT');
+      }
+      const repliesSection = rawReplies as Record<string, unknown> | undefined;
 
       // Preview mode: compute diff and return without modifying data
       if (preview) {
+        let replyPreview: { add: string[]; remove: string[] } | undefined;
         // Validate the raw input the same way the apply path does, so a
         // preview never says "here's what would change" for an import
         // that the apply path would reject. Pre-fix, the preview silently
@@ -1695,6 +1723,8 @@ server.tool(
               otherEntryKeys: () => otherStoreEntryKeys(written),
             });
           }
+          // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
+          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, getEffectiveScope(scope));
         } catch (err) {
           // The data is what is wrong, not the store: INVALID_INPUT, as the
           // CLI reports a file that fails the same checks.
@@ -1777,6 +1807,9 @@ server.tool(
           lines.push(...(diff.length > 0 ? diff : ["  No changes"]));
         }
 
+        // #186 slice 10: only when the import touches a thread.
+        if (replyPreview) lines.push(`Replies (${merge ? "merge" : "replace"}):`, ...replyPreview.remove, ...replyPreview.add);
+
         lines.push("\nThis is a preview. No data was modified.");
         return textResponse(lines.join("\n"));
       }
@@ -1792,6 +1825,7 @@ server.tool(
       // Validate + shape-check everything BEFORE any save. #77: multi-
       // section imports need to be transactional — one validation failure
       // must not leave a half-applied store.
+      let replies: ImportedReply[] = [];
       try {
         if (entriesSection) validateImportEntries(entriesSection);
         if (aliasesSection) {
@@ -1801,6 +1835,7 @@ server.tool(
           validateImportAliases(aliasesSection);
         }
         if (confirmSection) validateImportConfirm(confirmSection);
+        if (repliesSection) replies = parseRepliesSection(repliesSection);
       } catch (err) {
         // As in the preview above: data that fails validation — invalid
         // keys, or two keys that cannot both be stored (#216) — is
@@ -1808,11 +1843,34 @@ server.tool(
         return errorResponse(`Error importing: ${String(err)}`, 'INVALID_INPUT');
       }
 
+      // #305 F26 (owner decision 2026-12-02, #333): a replace backs up first,
+      // as the CLI's does (#74) and reverie_reset (L16). It replaces the
+      // entries, and since #333 takes the threads of the entries it removes;
+      // with no backup a global store had no way back. Resolved first, as
+      // reset's is: a replace that is refused (no project for an unscoped
+      // write) writes no backup. A reply section the apply would refuse is
+      // refused before the backup, as in the CLI (#333 R3); the apply
+      // decides again under the lock.
+      if (!merge) {
+        const target = resolveScopeForWrite(scope);
+        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target);
+        try {
+          createAutoBackup('pre-import', target);
+        } catch (err) {
+          if (err instanceof ProjectResolutionError) throw err;
+          return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
+        }
+      }
+
       // Compute each section's final value (shared #133 contract: omitted
       // sections are never touched, including type:'all' replace), and
       // commit all sections in a single store write.
       const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
       let hiddenRemoved: string[] = [];
+      // #186 slice 10: as the CLI does (commands/data-management.ts importData).
+      const replace = !merge && entriesSection !== undefined;
+      const replyDir = replies.length > 0 || replace ? writtenReplyDir(scope) : undefined;
+      let repliesGoing: string[] = [];
       updateAll(current => {
         const next = computeImportSections(
         {
@@ -1838,8 +1896,16 @@ server.tool(
         },
         );
         hiddenRemoved = next.removed ?? [];
+        repliesGoing = planReplyImport(replyDir, replies, replace, current, next.entries);
         return next;
       }, scope);
+      const replyOutcome = applyReplyImport(replyDir, repliesGoing, replies);
+      const replyNotes = [
+        ...(replyOutcome.removed.done > 0 ? [`\n${removedRepliesLine(replyOutcome.removed.done)}.`] : []),
+        ...replyOutcome.removed.left.map(l => `\nwarning: ${replyLeftNote(l)}`),
+        ...(replyOutcome.added.added + replyOutcome.added.present > 0 ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present)}.`] : []),
+        ...notAddedNotes(replyOutcome.added.left).map(note => `\nwarning: ${note}`),
+      ].join('');
 
       const warningPrefix = envelopeWarnings.length > 0 ? envelopeWarnings.map(w => `⚠ ${w}\n`).join('') : '';
       // #305 L20: the entries hidden under another entry that the replace deleted.
@@ -1851,12 +1917,14 @@ server.tool(
         ? restoredAliasesOverEntries(Object.keys(aliasesSection), getEffectiveScope(scope)).map(p => `\nwarning: ${aliasOverEntryMessage(p)}`).join('')
         : '';
       return textResponse(
-        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.${hiddenNote}${restoredNote}`
+        `${warningPrefix}${TYPE_LABELS[type]} ${merge ? "merged" : "imported"} successfully.${replyNotes}${hiddenNote}${restoredNote}`
       );
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // #216 / #224: the refusal is complete on its own.
       if (err instanceof KeyCollisionError) return errorResponse(err.message, err.code);
+      // #186 slice 10: so is a reply no entry will own.
+      if (err instanceof ReplyImportRefusal) return errorResponse(err.message, err.code);
       return errorResponse(`Error importing: ${String(err)}`);
     }
   }

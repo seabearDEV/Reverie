@@ -9,6 +9,14 @@ export interface EnvelopeMeta {
   exportedAt: string;
   includesEncrypted: boolean;
   sha256: string;
+  /**
+   * #186 slice 10: the hash of the `replies` section, when the file has one.
+   * Kept apart from `sha256`, which covers the sections 1.3.0 knows: 1.3.0
+   * hashes only those, so a reply section inside `sha256` made it refuse a
+   * 1.4.0 export as modified. With its own hash, 1.3.0 imports the entries
+   * and leaves the replies out (owner decision 2026-12-02).
+   */
+  repliesSha256?: string;
 }
 
 const ENVELOPE_KEY = '$reverie';
@@ -20,6 +28,14 @@ const SECTIONS_FOR_TYPE: Record<EnvelopeType, readonly string[]> = {
   confirm: ['confirm'],
   all: ['entries', 'aliases', 'confirm'],
 };
+
+/** The section reply threads ride in, with the entries (#186 slice 10). */
+const REPLIES_SECTION = 'replies';
+
+/** The types whose file may carry a `replies` section: the ones that carry entries. */
+function carriesReplies(type: EnvelopeType): boolean {
+  return type === 'entries' || type === 'all';
+}
 
 /**
  * Canonical JSON stringification for hashing. Keys sorted recursively so
@@ -44,6 +60,8 @@ interface WrapParams {
   scope: 'project' | 'global';
   includesEncrypted: boolean;
   payload: Record<string, unknown>;
+  /** #186 slice 10: the reply files, by filename; only when there are some. Hashed apart from `payload`. */
+  replies?: Record<string, unknown> | undefined;
   version: string;
 }
 
@@ -60,7 +78,9 @@ export function wrapExport(params: WrapParams): Record<string, unknown> {
     includesEncrypted: params.includesEncrypted,
     sha256: computePayloadHash(params.payload),
   };
-  return { [ENVELOPE_KEY]: meta, ...params.payload };
+  if (params.replies === undefined) return { [ENVELOPE_KEY]: meta, ...params.payload };
+  meta.repliesSha256 = computePayloadHash({ [REPLIES_SECTION]: params.replies });
+  return { [ENVELOPE_KEY]: meta, ...params.payload, [REPLIES_SECTION]: params.replies };
 }
 
 export interface UnwrapResult {
@@ -130,6 +150,32 @@ export function tryUnwrapImport(obj: Record<string, unknown>, currentVersion: st
     }
   }
 
+  // #186 slice 10: the replies, hashed on their own (EnvelopeMeta.repliesSha256).
+  let repliesSha256: string | undefined;
+  if (carriesReplies(type) && obj[REPLIES_SECTION] !== undefined) {
+    const section = obj[REPLIES_SECTION];
+    if (section === null || typeof section !== 'object' || Array.isArray(section)) {
+      throw new Error(`Malformed envelope payload: '${REPLIES_SECTION}' must be an object.`);
+    }
+    repliesSha256 = typeof env.repliesSha256 === 'string' ? env.repliesSha256 : '';
+    if (repliesSha256) {
+      const actual = computePayloadHash({ [REPLIES_SECTION]: section });
+      if (actual !== repliesSha256) {
+        throw new Error(
+          `Envelope repliesSha256 mismatch — the replies have been modified since export. ` +
+          `Expected ${repliesSha256}, got ${actual}.`
+        );
+      }
+    }
+    payload[REPLIES_SECTION] = section;
+  } else if (carriesReplies(type) && typeof env.repliesSha256 === 'string' && env.repliesSha256) {
+    // The export had replies and the file has none: they were taken out,
+    // which `sha256` (over the other sections) cannot see (review R1).
+    throw new Error(
+      `Envelope lists repliesSha256 but the file has no '${REPLIES_SECTION}' section — the replies have been removed since export.`
+    );
+  }
+
   const warnings: string[] = [];
   if (compareVersions(version, currentVersion) > 0) {
     warnings.push(
@@ -138,6 +184,7 @@ export function tryUnwrapImport(obj: Record<string, unknown>, currentVersion: st
   }
 
   const envelope: EnvelopeMeta = { version, type, scope, exportedAt, includesEncrypted, sha256 };
+  if (repliesSha256) envelope.repliesSha256 = repliesSha256;
   return { envelope, payload, warnings };
 }
 

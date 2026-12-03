@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 8 (#226 open questions) merged as #332 (f1639be); #226 closed. NEXT: slice 10 (export/import replies, docs, the Forum CHANGELOG; #186 closes last; read the #186 body and the Slices table of docs/design-189-forum-threads.md first), then #321, #322. Owner still to answer: R6 on #332 (case-folded answer check) and whether three one-off test failures go to #305 Found after freeze (project.inFlight). #305 F25 gate-test timeouts: CI decides. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — Slice 10 (#186) is PR #333, ready: review, fix round, an owner-approved second round (#305 F26: an MCP replace import backs up first, with expect-305-f26.mjs for the differential) and a third (design doc wording), each confirmed; the owner merges on green. Every open owner question from #332 and #333 is answered (project.inFlight). NEXT: #321 release notes (the CHANGELOG Added block feeds it), then #322 docs (README still says 20 MCP tools, no reply). One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796263469283
+    "updated": 1796269733275
   }
 }

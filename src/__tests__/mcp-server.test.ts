@@ -138,8 +138,9 @@ vi.mock('../storage', () => {
     removeValue: vi.fn((key: string) => removeNestedMock(mockData, key)),
     getEntriesFlat: vi.fn(() => flattenMock(mockData)),
     validateImportEntries: _realStorage.validateImportEntries,
-    // #280: for listings in the CLI; the MCP tools read one store at a time.
-    entryStoreOf: vi.fn(() => { throw new Error('entryStoreOf is not mocked in this suite'); }),
+    // #280: for listings in the CLI. #186 slice 10: reverie_export asks it
+    // which store each exported key's thread is in; this mock has one store.
+    entryStoreOf: vi.fn(() => () => 'project'),
     validateImportAliases: vi.fn(),
     validateImportConfirm: vi.fn(),
   };
@@ -976,8 +977,9 @@ describe('MCP Server Tools', () => {
   describe('reverie_import', () => {
     it('imports data (replace)', async () => {
       Object.assign(mockData, { old: 'val' });
+      // A replace backs up first (#305 F26), and so resolves its store: this suite mocks no project.
       const result = await toolHandlers['reverie_import']({
-        type: 'entries', data: '{"new":"val"}', merge: false,
+        type: 'entries', data: '{"new":"val"}', merge: false, scope: 'global',
       });
       expect(result.content[0].text).toContain('Entries imported successfully');
       expect(mockData).toEqual({ new: 'val' });
@@ -994,7 +996,7 @@ describe('MCP Server Tools', () => {
     it('imports aliases (replace)', async () => {
       Object.assign(mockAliases, { old: 'path.old' });
       const result = await toolHandlers['reverie_import']({
-        type: 'aliases', data: '{"new":"path.new"}', merge: false,
+        type: 'aliases', data: '{"new":"path.new"}', merge: false, scope: 'global',
       });
       expect(result.content[0].text).toContain('Aliases imported successfully');
       expect(mockAliases).toEqual({ new: 'path.new' });
@@ -1022,7 +1024,7 @@ describe('MCP Server Tools', () => {
       // An alias is not named after an entry (#279): 'al.new', not 'new'.
       const json = JSON.stringify({ entries: { new: 'data' }, aliases: { 'al.new': 'alias.path' } });
       const result = await toolHandlers['reverie_import']({
-        type: 'all', data: json, merge: false,
+        type: 'all', data: json, merge: false, scope: 'global',
       });
       expect(result.content[0].text).toContain('Entries, aliases, and confirm keys imported successfully');
       expect(mockData).toEqual({ new: 'data' });
@@ -1100,7 +1102,7 @@ describe('MCP Server Tools', () => {
       expect(mockAliases).toEqual({});
 
       // Import
-      const result = await toolHandlers['reverie_import']({ type: 'all', data: json, merge: false });
+      const result = await toolHandlers['reverie_import']({ type: 'all', data: json, merge: false, scope: 'global' });
       expect(result.content[0].text).toContain('Entries, aliases, and confirm keys imported successfully');
       expect(mockData).toEqual({ server: { ip: '10.0.0.1' } });
       expect(mockAliases).toEqual({ srv: 'server.ip' });
@@ -1117,7 +1119,7 @@ describe('MCP Server Tools', () => {
 
       Object.keys(mockData).forEach(k => delete mockData[k]);
 
-      const result = await toolHandlers['reverie_import']({ type: 'entries', data: json, merge: false });
+      const result = await toolHandlers['reverie_import']({ type: 'entries', data: json, merge: false, scope: 'global' });
       expect(result.isError).toBeFalsy();
       expect(mockData.api).toBeDefined();
       const restored = (mockData.api as Record<string, string>).key;

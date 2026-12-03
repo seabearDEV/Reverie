@@ -13,7 +13,13 @@ import { maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
-import { repliesPhrase, replyLeftNote } from '../utils/replies';
+import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
+import {
+  ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
+  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+} from '../utils/replySection';
+import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
+import type { CodexData } from '../types';
 import { assertNotTestCheckout } from '../utils/directoryStore';
 import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
 import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
@@ -59,6 +65,22 @@ function resolveScope(options: { global?: boolean | undefined, project?: boolean
   return undefined;
 }
 
+/** The store a write in `scope` goes to, or undefined when it refuses (#99). */
+function writtenStoreOf(scope: Scope | undefined): 'project' | 'global' | undefined {
+  try {
+    return resolveScopeForWrite(scope);
+  } catch {
+    return undefined;
+  }
+}
+
+/** #186 slice 10: the export's `replies` section, saying which reply files it left out. */
+function exportedRepliesSection(entries: CodexData, scope: Scope | undefined, includeEncrypted: boolean): Record<string, ReplyFile> | undefined {
+  const { section, unreadable } = exportedReplies(entries, scope, includeEncrypted);
+  if (unreadable.length > 0) printWarning(unexportedRepliesNote(unreadable));
+  return section;
+}
+
 // Concrete scope for the envelope meta field. 'auto' (undefined) resolves to
 // project when a project store exists, else global — mirroring the lookup
 // fallthrough that actually produced the exported data (getEffectiveScope).
@@ -96,6 +118,7 @@ export function exportData(type: string, options: ExportOptions): { type: string
           aliases: loadAliases(scope),
           confirm: loadConfirmKeys(scope),
         },
+        replies: exportedRepliesSection(entries, scope, includesEncrypted),
         version: pkgVersion,
       });
       fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
@@ -125,6 +148,7 @@ export function exportData(type: string, options: ExportOptions): { type: string
         scope: envelopeScope,
         includesEncrypted,
         payload: { entries: entriesPayload },
+        replies: exportedRepliesSection(entries, scope, includesEncrypted),
         version: pkgVersion,
       });
       fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
@@ -268,6 +292,11 @@ export async function importData(type: string, file: string, options: ImportOpti
     const rawConfirm: unknown = envelope
       ? envelopePayload.confirm
       : (type === 'confirm' ? importedData : validData.confirm);
+    // #186 slice 10: reply threads ride with the entries. A bare `entries`
+    // file is the entries themselves, where `replies` is a namespace.
+    const rawReplies: unknown = envelope
+      ? envelopePayload.replies
+      : (type === 'all' ? validData.replies : undefined);
 
     const isPlainObject = (v: unknown): v is Record<string, unknown> =>
       !!v && typeof v === 'object' && !Array.isArray(v);
@@ -290,6 +319,10 @@ export async function importData(type: string, file: string, options: ImportOpti
       printError(`Import section 'confirm' must be an object (got ${shapeTypeName(rawConfirm)}).`, 'INVALID_INPUT');
       return;
     }
+    if (wantsEntries && rawReplies !== undefined && !isPlainObject(rawReplies)) {
+      printError(`Import section 'replies' must be an object (got ${shapeTypeName(rawReplies)}).`, 'INVALID_INPUT');
+      return;
+    }
 
     const entriesSection: Record<string, unknown> | undefined =
       wantsEntries && isPlainObject(rawEntries) ? rawEntries : undefined;
@@ -297,6 +330,8 @@ export async function importData(type: string, file: string, options: ImportOpti
       wantsAliases && isPlainObject(rawAliases) ? rawAliases : undefined;
     const confirmSection: Record<string, unknown> | undefined =
       wantsConfirm && isPlainObject(rawConfirm) ? rawConfirm : undefined;
+    const repliesSection: Record<string, unknown> | undefined =
+      wantsEntries && isPlainObject(rawReplies) ? rawReplies : undefined;
 
     if (isAll && !entriesSection && !aliasesSection && !confirmSection) {
       printError('Import with type "all" requires {"entries": {...}, "aliases": {...}, "confirm": {...}} (at least one section).', 'INVALID_INPUT');
@@ -305,6 +340,7 @@ export async function importData(type: string, file: string, options: ImportOpti
 
     // Preview mode: show diff without modifying data
     if (options.preview) {
+      let replyPreview: { add: string[]; remove: string[] } | undefined;
       // Validate raw input the same way the apply path does. Pre-fix the
       // preview silently dropped bad keys via flattenObject's prototype-
       // getter trap, so the user saw a clean preview for an import the
@@ -326,13 +362,33 @@ export async function importData(type: string, file: string, options: ImportOpti
             otherEntryKeys: () => otherStoreEntryKeys(written),
           });
         }
+        // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
+        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, getEffectiveScope(scope));
       } catch (err) {
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
         return;
       }
-      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, getEffectiveScope(scope));
+      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, getEffectiveScope(scope), replyPreview);
       return;
+    }
+
+    // #186 slice 10 (review R3): a reply section the apply would refuse is
+    // refused before a replace's backup, so a refusal leaves no backup behind
+    // (or rotates an older one out). Asked of the store the write resolves
+    // to; when there is none, the backup and the write refuse as before. The
+    // apply decides again under the store's lock.
+    if (!options.merge && repliesSection) {
+      const target = writtenStoreOf(scope);
+      if (target !== undefined) {
+        try {
+          if (entriesSection) validateImportEntries(entriesSection);
+          previewReplies(entriesSection, repliesSection, false, target);
+        } catch (err) {
+          printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
+          return;
+        }
+      }
     }
 
     // Auto-backup before destructive import (replace, not merge). If the
@@ -354,6 +410,7 @@ export async function importData(type: string, file: string, options: ImportOpti
     // partially applied. Validators also run before expandFlatKeys because
     // flattenObject's __proto__ getter trap silently normalizes some bad
     // keys and erases the evidence that the input was invalid.
+    let replies: ImportedReply[] = [];
     try {
       if (entriesSection) validateImportEntries(entriesSection);
       if (aliasesSection) {
@@ -364,6 +421,7 @@ export async function importData(type: string, file: string, options: ImportOpti
         validateImportAliases(aliasesSection);
       }
       if (confirmSection) validateImportConfirm(confirmSection);
+      if (repliesSection) replies = parseRepliesSection(repliesSection);
     } catch (err) {
       // The file is what is wrong, not the store or the process.
       printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
@@ -377,6 +435,12 @@ export async function importData(type: string, file: string, options: ImportOpti
     // entries and stale aliases / confirm (or vice versa).
     const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
     let hiddenRemoved: string[] = [];
+    // #186 slice 10: the store the import writes keeps the replies (handoff
+    // notes too: a `set` in this scope writes there). Asked only when the
+    // import can touch a thread, so an import without replies does as before.
+    const replace = !options.merge && entriesSection !== undefined;
+    const replyDir = replies.length > 0 || replace ? writtenReplyDir(scope) : undefined;
+    let repliesGoing: string[] = [];
     updateAll(current => {
       const next = computeImportSections(
       {
@@ -404,10 +468,17 @@ export async function importData(type: string, file: string, options: ImportOpti
       },
       );
       hiddenRemoved = next.removed ?? [];
+      // Refuses a reply no entry will own; decides what a replace takes.
+      repliesGoing = planReplyImport(replyDir, replies, replace, current, next.entries);
       return next;
     }, scope);
+    const replyOutcome = applyReplyImport(replyDir, repliesGoing, replies);
 
     if (entriesSection) printSuccess(`Entries ${options.merge ? 'merged' : 'imported'} successfully`);
+    if (replyOutcome.removed.done > 0) printSuccess(removedRepliesLine(replyOutcome.removed.done));
+    for (const l of replyOutcome.removed.left) printWarning(replyLeftNote(l));
+    if (replyOutcome.added.added + replyOutcome.added.present > 0) printSuccess(addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present));
+    for (const note of notAddedNotes(replyOutcome.added.left)) printWarning(note);
     // #305 L20: the entries hidden under another entry that the replace deleted.
     if (hiddenRemoved.length > 0) {
       printWarning(`The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`);
@@ -421,6 +492,11 @@ export async function importData(type: string, file: string, options: ImportOpti
       }
     }
   } catch (error) {
+    // #186 slice 10: the file is what is wrong (a reply no entry will own).
+    if (error instanceof ReplyImportRefusal) {
+      printError(error.message, error.code);
+      return;
+    }
     handleError('Error importing data:', error);
   }
 }
@@ -518,7 +594,7 @@ function showImportPreview(sections: {
   entries?: Record<string, unknown> | undefined;
   aliases?: Record<string, unknown> | undefined;
   confirm?: Record<string, unknown> | undefined;
-}, merge: boolean, written: 'project' | 'global'): void {
+}, merge: boolean, written: 'project' | 'global', replies?: { add: string[]; remove: string[] }): void {
   const { entries: entriesSection, aliases: aliasesSection, confirm: confirmSection } = sections;
   let hasChanges = false;
 
@@ -580,6 +656,15 @@ function showImportPreview(sections: {
     } else {
       console.log(color.gray('  No changes'));
     }
+  }
+
+  // #186 slice 10: only when the import touches a thread, so a store
+  // without replies previews as before.
+  if (replies) {
+    console.log(color.bold(`Replies (${merge ? 'merge' : 'replace'}):`));
+    replies.remove.forEach(l => console.log(color.red(l)));
+    replies.add.forEach(l => console.log(color.green(l)));
+    hasChanges = true;
   }
 
   if (!hasChanges) {
