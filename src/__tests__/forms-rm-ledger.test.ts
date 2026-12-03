@@ -116,6 +116,62 @@ describe('#305 L61: one key in two Unicode forms is one entry', () => {
   });
 });
 
+describe('#305 L63: a spelling APFS folds onto a stored key is refused on every disk', () => {
+  // U+017F (long s) folds onto s on APFS, and U+FB01 (the fi ligature) onto
+  // fi; a disk that keeps both (Linux ext4) used to store a second entry.
+  const LONG_S = String.fromCodePoint(0x17f);
+  const FI = String.fromCodePoint(0xfb01);
+
+  /** Does the disk open `stored`'s entry file for `asked`? */
+  function opens(asked: string, stored: string): boolean {
+    const a = path.join(tmp.storeDir, `${asked}.json`);
+    const s = path.join(tmp.storeDir, `${stored}.json`);
+    return fs.existsSync(a) && fs.existsSync(s) && fs.statSync(a).ino === fs.statSync(s).ino;
+  }
+
+  it.each([
+    ['long s', 'k.sx', `k.${LONG_S}x`],
+    ['fi ligature', 'k.file', `k.${FI}le`],
+  ])('set under a %s spelling (the single-file write)', (_name, stored, asked) => {
+    seed({ entries: { k: { [stored.slice(2)]: 'one' } } });
+    const folds = opens(asked, stored);
+    const err = collisionOf(() => setValue(asked, 'two', 'global'));
+    expect(err.collision.kind).toBe(folds ? 'fold' : 'form');
+    expect(err.collision.existing).toEqual([stored]);
+    expect(flattenObject(onDisk().entries)).toEqual({ [stored]: 'one' });
+  });
+
+  it('set with a flag (the whole-store write)', () => {
+    seed({ entries: { k: { sx: 'one' } } });
+    const folds = opens(`k.${LONG_S}x`, 'k.sx');
+    const err = collisionOf(() => setValueWithMeta(`k.${LONG_S}x`, 'two', 'global', { confirm: true }));
+    expect(err.collision.kind).toBe(folds ? 'fold' : 'form');
+    const d = onDisk();
+    expect(flattenObject(d.entries)).toEqual({ 'k.sx': 'one' });
+    expect(d.confirm).toEqual({});
+  });
+
+  it('an import file holding both spellings is refused, on every disk', () => {
+    expect(() => validateImportEntries({ k: { sx: 'one', [`${LONG_S}x`]: 'two' } })).toThrow('cannot both be stored');
+  });
+});
+
+describe('#305 L61 (review F1): a twin in the other form whose file cannot be read', () => {
+  const CONFLICT = '<<<<<<< HEAD\n{"value":"a"}\n=======\n{"value":"b"}\n>>>>>>> other\n';
+
+  it('a flagged set of the other form writes nothing beside the conflicted file', () => {
+    expect(NFC).not.toBe(NFD);
+    seed({ entries: { k: { [NFC]: 'one' } } });
+    fs.writeFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), CONFLICT);
+    // Refused where the disk keeps both forms ('form') and where it folds them
+    // (the path opens the conflicted file, which the store will not replace).
+    expect(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).toThrow();
+    expect(cafeFiles()).toEqual([`k.${NFC}.json`]);
+    expect(fs.readFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), 'utf8')).toBe(CONFLICT);
+    expect(onDisk().confirm).toEqual({});
+  });
+});
+
 describe('#305 L62: rm decides about unreadable entries under the key under its lock', () => {
   /** What a merge leaves in an entry file while `rm`'s prompt waits. */
   const CONFLICT = '<<<<<<< HEAD\n{"value":"y"}\n=======\n{"value":"z"}\n>>>>>>> other\n';
