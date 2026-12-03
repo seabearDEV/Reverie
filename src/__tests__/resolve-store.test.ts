@@ -400,3 +400,29 @@ describe('merging a conflicted sidecar', () => {
     expect(fs.readFileSync(file('_aliases.json'), 'utf8')).toBe(aliasConflict.replace('"ma"', '"mb"'));
   });
 });
+
+describe('#305 L61, L63 (#336 confirmation): a conflicted key stored beside its twin still resolves', () => {
+  const LONG_S = String.fromCodePoint(0x17f);
+  const NFC = `caf${String.fromCodePoint(0xe9)}`;
+  const NFD = NFC.normalize('NFD');
+
+  /** Can this disk hold both names as two files? (Linux ext4 can; APFS folds them.) */
+  function keepsBoth(a: string, b: string): boolean {
+    const dir = fs.mkdtempSync(path.join(tmp.root, 'pair-'));
+    fs.writeFileSync(path.join(dir, a), '');
+    return !fs.existsSync(path.join(dir, b));
+  }
+
+  it.each([
+    ['a long s', 'k.sx', `k.${LONG_S}x`],
+    ['another Unicode form', `k.${NFC}`, `k.${NFD}`],
+  ])('beside its twin by %s, written by an older build', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;   // a folding disk cannot hold the pair
+    seed({ entries: { k: { [key.slice(2)]: 'one', [twin.slice(2)]: 'twin' } } });
+    const c = conflicted(key, 'main value', 'feature value');
+    keepEntrySide(c, 'ours', 'rvr');
+    expect(fs.readFileSync(file(`${key}.json`), 'utf8'))
+      .toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
+    expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+  });
+});

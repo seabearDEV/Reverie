@@ -172,6 +172,30 @@ describe('#305 L61 (review F1): a twin in the other form whose file cannot be re
   });
 });
 
+describe('#305 L61, L63 (#336 review F3): the refusal tells the two keys apart', () => {
+  const BACKSLASH = String.fromCharCode(92);
+  const message = (key: string, stored: string) => new KeyCollisionError({ kind: 'form', key, existing: [stored] }).message;
+
+  it('another Unicode form: names both forms, and spells the stored key as bash and zsh read it', () => {
+    const m = message(`k.${NFD}`, `k.${NFC}`);
+    expect(m).toContain('only by Unicode normalization (NFD; the stored key is NFC)');
+    expect(m).toContain(`$'k.caf${BACKSLASH}xc3${BACKSLASH}xa9'`);
+  });
+
+  it('case and form at once: says so, not the long-s wording', () => {
+    const m = message(`K.${NFD}`, `k.${NFC}`);
+    expect(m).toContain('only by case and Unicode normalization (NFD; the stored key is NFC)');
+    expect(m).not.toContain('long s');
+  });
+
+  it('a long s: the letters wording, and the ASCII stored key quoted as it is', () => {
+    const m = message(`k.${String.fromCodePoint(0x17f)}x`, 'k.sx');
+    expect(m).toContain('a long s for s');
+    expect(m).toContain("existing key 'k.sx'");
+    expect(m).not.toContain(`$'`);
+  });
+});
+
 describe('#305 L62: rm decides about unreadable entries under the key under its lock', () => {
   /** What a merge leaves in an entry file while `rm`'s prompt waits. */
   const CONFLICT = '<<<<<<< HEAD\n{"value":"y"}\n=======\n{"value":"z"}\n>>>>>>> other\n';
