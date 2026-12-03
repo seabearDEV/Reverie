@@ -71,15 +71,23 @@ export function verify(site) {
   if (!has.has('index.html')) problems.push('index.html: missing');
   for (const f of all.filter((f) => f.endsWith('.md'))) problems.push(`${f}: Markdown in the built site`);
 
+  /** Whether a URL (absolute or `//host/…`) is on the site itself. */
+  const own = (url) => {
+    try { return new URL(url, `${ORIGIN}/`).origin === ORIGIN; } catch { return false; }
+  };
   /** The file a link inside `from` names, or null when the site has none. */
   const target = (from, link) => {
-    let p = link.startsWith(ORIGIN) ? link.slice(ORIGIN.length) || '/' : link;
+    let p = link;
+    if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(link)) {
+      if (!own(link)) return null;
+      p = new URL(link).pathname;
+    }
     p = decodeURI(p.split(/[?#]/)[0]);
     const rel = p === '' ? from : p.startsWith('/') ? p.slice(1) : path.posix.normalize(path.posix.join(path.posix.dirname(from), p));
     for (const c of [rel, `${rel}.html`, `${rel.replace(/\/?$/, '/')}index.html`.replace(/^\//, '')]) if (has.has(c)) return c;
     return null;
   };
-  const offOrigin = (url) => /^(https?:)?\/\//i.test(url) && !url.startsWith(`${ORIGIN}/`) && url !== ORIGIN;
+  const offOrigin = (url) => /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(url) && !own(url);
 
   for (const f of html) {
     const text = fs.readFileSync(path.join(site, f), 'utf8');
@@ -97,7 +105,7 @@ export function verify(site) {
       else if (/rel="stylesheet"/.test(tag) && !target(f, href)) problems.push(`${f}: no stylesheet at ${href}`);
     }
     for (const [, href] of text.matchAll(/<a\b[^>]*\shref="([^"]*)"/g)) {
-      if (/^(mailto:|https?:\/\/|\/\/)/i.test(href) && !href.startsWith(ORIGIN)) continue;
+      if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href) && !own(href)) continue;
       const t = target(f, href);
       const frag = href.includes('#') ? decodeURIComponent(href.slice(href.indexOf('#') + 1)) : '';
       if (!t) problems.push(`${f}: broken link ${href}`);
