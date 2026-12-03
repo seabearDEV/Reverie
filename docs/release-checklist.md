@@ -41,6 +41,20 @@ The `[Unreleased]` block at the top of `CHANGELOG.md` becomes the new release se
 
 Verify the section has at most one `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`, `### Security` subsection (per Keep a Changelog). If the section accumulated duplicates from multiple PRs, merge them before tagging.
 
+## Release notes
+
+A minor release, and any release that changes what a command does, has notes in `docs/release-notes/v<VERSION>.md`. They lead with **Upgrading** (what to do before or after installing) and **Behavior changes** (what answers differently); the CHANGELOG stays the full record. Known bugs left for the next release, if any, go under a **Known issues** heading.
+
+Every claim in those two sections has a check in `scripts/release-notes-check/v<VERSION>.mjs`, which runs a binary in throwaway directories and prints PASS, FAIL or SKIP for each. Before tagging, while the installed `rvr` is still the previous release, run it against a build of the release commit:
+
+```bash
+bun scripts/sea-build.js rvr-macos-arm64   # as release.yml builds it, signed (rvr-linux-x64 on Linux)
+mkdir -p /tmp/rvr-next && cp dist/rvr-macos-arm64 /tmp/rvr-next/rvr   # named rvr: the wrapper checks need it
+bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command -v rvr)"
+```
+
+Expect `0 failed, 0 skipped`. A FAIL means the notes or the binary is wrong: correct one of them before tagging. After CI publishes, the check runs again against the released binary (see the per-release smoke below).
+
 ## Version bump
 
 ```bash
@@ -64,6 +78,13 @@ git push origin main && \
 ```
 
 CI will pick up the tag and build/publish artifacts.
+
+**Notes on the release.** The workflow publishes GitHub's generated list of merged PRs as the release body. For a release with a notes file, put the notes above that list once the release exists:
+
+```bash
+gh release view "v$VERSION" --json body --jq .body > /tmp/generated-notes.md
+{ cat "docs/release-notes/v$VERSION.md"; echo; cat /tmp/generated-notes.md; } | gh release edit "v$VERSION" --notes-file -
+```
 
 **Release integrity** ([security/release-process.md](security/release-process.md), Leg C). A release tag that already exists locally is a stop signal: check `git tag -l "v$VERSION"` is empty before tagging. After pushing, confirm `git rev-parse "v$VERSION"` equals the intended `main` commit and that the workflow run built that SHA.
 
@@ -154,6 +175,8 @@ the deprecation/error fires.
 #### v1.4.0
 
 The bootstrap changed shape on both surfaces, and on a shell machine the MCP server gets no everyday use — exercise `reverie_context` through an MCP client, not only the CLI. Extend this list with the behaviour of anything merged after it was written. The read lines want a populated repo (this one); the lines that write want the scratch project.
+
+- [ ] The release notes (#321): `bun scripts/release-notes-check/v1.4.0.mjs "$(command -v rvr)"` against the released binary prints `0 failed`. Its six checks that need 1.3.0 skip here; they ran before tagging, with `--old`, against the same commit. `gh release view v1.4.0` shows the notes above the generated list
 
 - [ ] `rvr context -p` (in a populated repo): the handoff banner is the first thing printed; the pinned namespaces (`project.*`, `commands.*`, `conventions.*`) render in full when they fit the budget; every other entry is one line, a gist ending in `… [+84B]`-style when it was cut; the last line is `[tier: standard (N entries: X in full, Y indexed) — open an entry with rvr get <key>, or use --tier full for everything]` (#188). In this repo `project.*` alone is larger than the default budget leaves room for, so with a default config expect it as index lines too, and a `[demoted to index: project.* …]` notice just above the footer
 - [ ] `rvr get <an indexed key>` prints the whole entry; `rvr context -p --tier full` prints everything and has no footer
