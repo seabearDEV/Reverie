@@ -1,0 +1,149 @@
+/**
+ * #305 L61 and L62, the two ledger items added after the freeze (rule 5).
+ *
+ * L61: on a disk that keeps both Unicode forms of a name (Linux ext4), a key
+ * written in NFC and the same key in NFD were stored as two entries; a
+ * checkout on a disk that folds the forms (APFS, HFS+) keeps one of the two
+ * files. A write in the other form is refused there now, and an import file
+ * holding both forms is refused on every disk. Where the disk folds the
+ * forms the write opens the stored file, and it stays an overwrite of that
+ * entry, as before (#246's foldTwin).
+ *
+ * L62: `rm` checked for an unreadable entry under the key before its prompt,
+ * outside the store's lock. A file a merge made unreadable while the prompt
+ * waited stayed on disk while the aliases pointing at it were dropped in the
+ * removal's write. The removal now asks again under the lock, as rename does.
+ * The CLI and MCP both remove through removeValue, which is tested here.
+ */
+import fs from 'fs';
+import path from 'path';
+import { flattenObject } from '../utils/objectPath';
+import { removeValue, setValue, setValueWithMeta, validateImportEntries } from '../storage';
+import { KeyCollisionError } from '../utils/keyCollision';
+import { StoreUnreadableError } from '../utils/unreadable';
+import { useTempGlobalStore, onDisk, seed } from './helpers/interleave';
+
+const tmp = useTempGlobalStore();
+
+// Built from code points: the two spellings must differ as strings.
+const NFC = `caf${String.fromCodePoint(0xe9)}`;
+const NFD = NFC.normalize('NFD');
+
+/** Does the disk under the temp store keep both forms as two files? Linux ext4 does; APFS and HFS+ fold them. */
+function keepsBothForms(): boolean {
+  const dir = fs.mkdtempSync(path.join(tmp.root, 'forms-'));
+  fs.writeFileSync(path.join(dir, NFC), '');
+  return !fs.existsSync(path.join(dir, NFD));
+}
+
+/** The entry files in the store whose name folds to `k.café`. */
+function cafeFiles(): string[] {
+  return fs.readdirSync(tmp.storeDir).filter(f => f.normalize('NFC') === `k.${NFC}.json`);
+}
+
+function collisionOf(fn: () => unknown): KeyCollisionError {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof KeyCollisionError) return err;
+    throw err;
+  }
+  throw new Error('expected a KeyCollisionError');
+}
+
+describe('#305 L61: one key in two Unicode forms is one entry', () => {
+  it('the two spellings differ as strings', () => {
+    expect(NFC).not.toBe(NFD);
+    expect(NFD.normalize('NFC')).toBe(NFC);
+  });
+
+  it('set of the other form (the single-file write): refused where the disk keeps both, an overwrite where it folds them', () => {
+    expect(NFC).not.toBe(NFD);
+    seed({ entries: { k: { [NFC]: 'one' } } });
+    if (keepsBothForms()) {
+      const err = collisionOf(() => setValue(`k.${NFD}`, 'two', 'global'));
+      expect(err.collision.kind).toBe('form');
+      expect(err.collision.existing).toEqual([`k.${NFC}`]);
+      expect(err.message).toContain('only by Unicode normalization');
+      expect(cafeFiles()).toEqual([`k.${NFC}.json`]);
+      expect(flattenObject(onDisk().entries)).toEqual({ [`k.${NFC}`]: 'one' });
+    } else {
+      setValue(`k.${NFD}`, 'two', 'global');
+      expect(cafeFiles()).toHaveLength(1);
+      expect(Object.values(flattenObject(onDisk().entries))).toEqual(['two']);
+    }
+  });
+
+  it('set with a flag (the whole-store write): refused where the disk keeps both forms', () => {
+    expect(NFC).not.toBe(NFD);
+    seed({ entries: { k: { [NFC]: 'one' } } });
+    if (!keepsBothForms()) return;   // folded: the overwrite above
+    const err = collisionOf(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true }));
+    expect(err.collision.kind).toBe('form');
+    expect(cafeFiles()).toEqual([`k.${NFC}.json`]);
+    const d = onDisk();
+    expect(flattenObject(d.entries)).toEqual({ [`k.${NFC}`]: 'one' });
+    expect(d.confirm).toEqual({});
+  });
+
+  it('a key stored in both forms already stays writable under either spelling', () => {
+    if (!keepsBothForms()) return;   // a folding disk cannot hold the pair
+    seed({ entries: { k: { [NFC]: 'one', [NFD]: 'two' } } });
+    setValue(`k.${NFD}`, 'three', 'global');
+    expect(flattenObject(onDisk().entries)).toEqual({ [`k.${NFC}`]: 'one', [`k.${NFD}`]: 'three' });
+  });
+
+  it('a case twin is still the name check\'s (#216), not this one', () => {
+    seed({ entries: { k: { [NFC]: 'one' } } });
+    const err = collisionOf(() => setValue(`K.${NFC}`, 'two', 'global'));
+    expect(err.collision.kind).toBe('case');
+  });
+
+  it('an import file holding both forms is refused, on every disk', () => {
+    expect(NFC).not.toBe(NFD);
+    const [first, second] = [`k.${NFC}`, `k.${NFD}`].sort();
+    expect(() => validateImportEntries({ k: { [NFC]: 'one', [NFD]: 'two' } }))
+      .toThrow(`Import contains keys that differ only by Unicode normalization and cannot both be stored: '${first}' and '${second}'.`);
+  });
+
+  it('an import file: form twins with case aside are refused; a case pair alone keeps its own message', () => {
+    const upperNFD = NFC.toUpperCase().normalize('NFD');
+    expect(upperNFD.toLowerCase()).not.toBe(NFC);
+    expect(() => validateImportEntries({ [NFC]: 'one', [upperNFD]: 'two', cafe: 'three' }))
+      .toThrow('differ only by Unicode normalization');
+    expect(() => validateImportEntries({ [NFC]: 'one', [NFC.toUpperCase()]: 'two' }))
+      .toThrow('differ only by case');
+  });
+});
+
+describe('#305 L62: rm decides about unreadable entries under the key under its lock', () => {
+  /** What a merge leaves in an entry file while `rm`'s prompt waits. */
+  const CONFLICT = '<<<<<<< HEAD\n{"value":"y"}\n=======\n{"value":"z"}\n>>>>>>> other\n';
+
+  it('an entry under the key that turned unreadable after the command\'s check: refused, nothing written', () => {
+    seed({ entries: { ns: { a: 'x', b: 'y' }, other: 'o' }, aliases: { na: 'ns.a', nb: 'ns.b', no: 'other' } });
+    const file = path.join(tmp.storeDir, 'ns.b.json');
+    fs.writeFileSync(file, CONFLICT);
+    let err: unknown;
+    try {
+      removeValue('ns', 'global');
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(StoreUnreadableError);
+    expect((err as Error).message).toContain("Refusing to remove 'ns' while entry 'ns.b' under it cannot be read");
+    const d = onDisk();
+    expect(flattenObject(d.entries)).toEqual({ 'ns.a': 'x', other: 'o' });
+    expect(d.aliases).toEqual({ na: 'ns.a', nb: 'ns.b', no: 'other' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(CONFLICT);
+  });
+
+  it('an unreadable entry beside the key, not under it (nsx.b beside ns): the removal goes ahead', () => {
+    seed({ entries: { ns: { a: 'x' }, nsx: { b: 'y' } }, aliases: { na: 'ns.a', nb: 'nsx.b' } });
+    fs.writeFileSync(path.join(tmp.storeDir, 'nsx.b.json'), CONFLICT);
+    expect(removeValue('ns', 'global')).toBe(true);
+    const d = onDisk();
+    expect(flattenObject(d.entries)).toEqual({});
+    expect(d.aliases).toEqual({ nb: 'nsx.b' });
+  });
+});

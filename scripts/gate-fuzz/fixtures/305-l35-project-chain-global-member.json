@@ -1,0 +1,16 @@
+{
+  "about": "A project chain whose members exist only in the global store, run over MCP with scope \"project\": the members resolve as references in the chain's store, project then global (#305 L35), so the unflagged member runs and the flagged one asks, as on the CLI and with no scope. The weekly long run of 2026-11-30 (seed 40, worlds 1796 and 2200) flagged this as R4r while the model still read such members in the call's scope.",
+  "stores": {
+    "project": { "entries": { "ch": "n.x", "pf": "g.flag" } },
+    "global": { "entries": { "n.x": "echo RVM1x >> \"$RLOG\"", "g.flag": "echo RVM2x >> \"$RLOG\"" }, "confirm": { "g.flag": true } }
+  },
+  "markers": { "1": ["global", "n.x"], "2": ["global", "g.flag"] },
+  "invocations": [
+    { "surface": "mcp", "cwd": "proj", "tool": "reverie_run", "args": { "key": "ch", "chain": true, "scope": "project" } },
+    { "surface": "mcp", "cwd": "proj", "tool": "reverie_run", "args": { "key": "pf", "chain": true, "scope": "project" } },
+    { "surface": "mcp", "cwd": "proj", "tool": "reverie_run", "args": { "key": "ch", "chain": true } },
+    { "surface": "mcp", "cwd": "proj", "tool": "reverie_run", "args": { "key": "pf", "chain": true } },
+    { "surface": "cli", "cwd": "proj", "kind": "run", "keys": ["ch"], "global": false, "chain": true, "yes": false, "mode": "json" },
+    { "surface": "cli", "cwd": "proj", "kind": "run", "keys": ["pf"], "global": false, "chain": true, "yes": false, "mode": "json" }
+  ]
+}

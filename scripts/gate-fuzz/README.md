@@ -109,6 +109,7 @@ The hand-written worlds in `fixtures/` run before the random ones, each as a fix
 | `279-chain-global-target` | one name in both maps, reached as a chain entry and as a chain member: its global target is flagged |
 | `280-global-ref-reads-project` | a global entry's `$(x)` under `-G` and in the default scope |
 | `280-reference-store-gate` | a global entry pulled in by a project entry resolves its own references in the global store |
+| `305-l35-project-chain-global-member` | a project chain whose members are global only, over MCP scope `project`: members resolve in the chain's store (L35) |
 | `289-depth-limit-exec-cache` | the #289 reproduction |
 | `289-walk-stops-after-command` | a walk that stops after a command already ran |
 
