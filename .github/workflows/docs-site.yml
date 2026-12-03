@@ -10,11 +10,10 @@
 # - On pull requests that touch the pages: build and check only.
 #
 # A release build is kept as the artifact reverie-docs-site-<tag> for 90
-# days. Nothing here publishes it: seabear.dev's server holds the site, and
-# only the owner's Mac deploys to it, with `npm run deploy:reverie -- <tag>`
-# in the seabear.dev repository. That script takes only an artifact a
-# workflow_run or workflow_dispatch run of this workflow made, never one
-# from a pull request.
+# days. Nothing here publishes it: the owner deploys it from the
+# seabear.dev repository, with `npm run deploy:reverie -- <tag>`. That
+# script takes only an artifact a workflow_run or workflow_dispatch run of
+# this workflow made, never one from a pull request.
 name: Docs site
 
 on:
