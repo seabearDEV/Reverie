@@ -166,7 +166,6 @@ function parse(rel) {
 
 function slug(heading) {
   return heading.trim().toLowerCase()
-    .replace(/<[^>]+>/g, '')
     .replace(/[^\p{L}\p{N} _-]/gu, '')
     .replace(/ /g, '-');
 }

@@ -94,9 +94,10 @@ function code(text) {
   const s = String(text);
   return s.includes('`') ? `\`\` ${s} \`\`` : `\`${s}\``;
 }
-/** In a table cell, a pipe inside a code span still ends the cell. */
+/** In a table cell, a pipe inside a code span still ends the cell: escape it,
+ *  and a backslash first, so that one already there cannot undo the escape. */
 function cellCode(text) {
-  return code(String(text)).replace(/\|/g, '\\|');
+  return code(String(text)).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
 /** A description as a sentence, for the line under a command's usage. */
 function sentence(text) {
