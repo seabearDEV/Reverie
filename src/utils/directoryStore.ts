@@ -280,6 +280,37 @@ function foldTwin(dir: string, key: string, storedKeys: Iterable<string>): strin
   return undefined;
 }
 
+/**
+ * #305 L61: the stored key, other than `key`, that is `key` in another
+ * Unicode form (case aside) and that a write of `key` would not open — a
+ * disk that keeps both forms (Linux ext4) would hold the two as separate
+ * entries, and a checkout on one that folds them (APFS, HFS+) keeps one of
+ * the two files. Where the filesystem opens the stored key's file for `key`,
+ * it is the same entry, as foldTwin says. A twin by case alone is the name
+ * check's (#216). Keys fold as replies fold them (foldReplyKey: NFC, lower
+ * case), not imported: replies.ts imports this module.
+ */
+function formTwin(dir: string, key: string, storedKeys: Iterable<string>): string | undefined {
+  const fold = (k: string): string => k.normalize('NFC').toLowerCase();
+  const folded = fold(key);
+  const lower = key.toLowerCase();
+  const idOf = (k: string): string | undefined => {
+    try {
+      const st = fs.lstatSync(entryFilePath(dir, k), { bigint: true });
+      return `${st.dev}:${st.ino}`;
+    } catch {
+      return undefined;
+    }
+  };
+  let id: string | undefined;
+  for (const other of storedKeys) {
+    if (other === key || other.toLowerCase() === lower || fold(other) !== folded) continue;
+    id ??= idOf(key);
+    if (id === undefined || idOf(other) !== id) return other;
+  }
+  return undefined;
+}
+
 export function entryFilePath(dir: string, key: string): string {
   if (!isValidEntryKey(key)) {
     throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
@@ -1237,6 +1268,10 @@ export function createDirectoryStore(
         if (entryCache.has(key)) continue;
         const twin = foldTwin(dir, key, entryCache.keys());
         if (twin !== undefined && !deleting.has(twin)) throw new KeyCollisionError({ kind: 'fold', key, existing: [twin] });
+        // #305 L61: nor beside its twin in another Unicode form, which this
+        // disk would keep as a second file.
+        const formed = formTwin(dir, key, entryCache.keys());
+        if (formed !== undefined && !deleting.has(formed)) throw new KeyCollisionError({ kind: 'form', key, existing: [formed] });
       }
 
       applying = true;
@@ -1655,6 +1690,9 @@ export function createDirectoryStore(
       if (!otherKeys.includes(key)) {
         const twin = foldTwin(dir, key, otherKeys);
         if (twin !== undefined) throw new KeyCollisionError({ kind: 'fold', key, existing: [twin] });
+        // #305 L61: nor its twin in another Unicode form, kept as a second file.
+        const formed = formTwin(dir, key, otherKeys);
+        if (formed !== undefined) throw new KeyCollisionError({ kind: 'form', key, existing: [formed] });
       }
 
       // Read the existing entry before anything is touched: to preserve

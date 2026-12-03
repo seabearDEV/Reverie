@@ -1,6 +1,6 @@
 import { color } from './formatting';
 import { getNestedValue, setNestedValue, removeNestedValue, flattenObject, removeFlatKeysUnder } from './utils/objectPath';
-import { KeyCollisionError, assertKeyWritable, findCollidingPairs, storedSpellingOf } from './utils/keyCollision';
+import { KeyCollisionError, assertKeyWritable, findCollidingPairs, findFormPairs, storedSpellingOf } from './utils/keyCollision';
 import { LockTimeoutError } from './utils/fileLock';
 import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
@@ -11,7 +11,7 @@ import { HANDOFF_KEY } from './utils/handoff';
 import { replyStoreDir } from './utils/replyStoreDirs';
 import { isValidEntryKey } from './utils/directoryStore';
 import { resolveScopeForWrite, ProjectResolutionError } from './projectResolution';
-import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, noteWriteRefused, readForWrite } from './utils/unreadable';
+import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, noteWriteRefused, readForWrite, unreadableUnderRefusal } from './utils/unreadable';
 import { isJsonMode, failJson, recordErrorCode } from './utils/output';
 import { assertAliasNamesFree, entryKeysIn, otherStoreEntryKeys } from './utils/aliasNames';
 import { aliasesPointingAt } from './utils/nameResolver';
@@ -517,6 +517,13 @@ export function removeValue(typedKey: string, scope?: Scope, options: RemoveOpti
   const dir = replyDirOf(effectiveScope);
   let replies: string[] = [];
   updateStore(current => {
+    // #305 L62: the command's check for an unreadable entry under the key
+    // ran before its prompt, outside the lock. A file a merge made unreadable
+    // since would stay on disk while the aliases pointing at it went in this
+    // write: refused here, from the scan under the lock, before anything is
+    // written.
+    const unreadableUnder = unreadableUnderRefusal(listUnreadableFiles(effectiveScope), key, 'remove');
+    if (unreadableUnder) throw unreadableUnder;
     const heldBefore = [...Object.keys(flattenObject(current.entries)), ...(current.hidden ?? [])];
     const inTree = removeNestedValue(current.entries, key);
     // #267: named in `removed`, the key goes with every entry stored under
@@ -651,6 +658,14 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
   if (pairs.length > 0) {
     const list = pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
     throw new Error(`Import contains keys that differ only by case and cannot both be stored: ${list}.`);
+  }
+  // #305 L61: nor two that differ only by Unicode normalization: a disk that
+  // keeps both forms would store two entries, and a checkout on one that
+  // folds them (APFS, HFS+) keeps one of the two files.
+  const formPairs = findFormPairs(leafKeys);
+  if (formPairs.length > 0) {
+    const list = formPairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
+    throw new Error(`Import contains keys that differ only by Unicode normalization and cannot both be stored: ${list}.`);
   }
 }
 

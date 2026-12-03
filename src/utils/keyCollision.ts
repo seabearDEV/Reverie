@@ -22,7 +22,7 @@
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
 
-export type KeyCollisionKind = 'case' | 'fold' | 'parent' | 'child' | 'alias' | 'aliasName';
+export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName';
 
 export interface KeyCollision {
   kind: KeyCollisionKind;
@@ -67,6 +67,14 @@ function describeCollision(c: KeyCollision): string {
     const other = `'${c.existing[0]}'`;
     return `Refusing to write ${key}: on this filesystem it opens the file of the existing key ${other}, `
       + `so the write would replace that entry. Write to ${other}, or pick another key.`;
+  }
+  if (c.kind === 'form') {
+    // #305 L61: the same key in another Unicode form (NFC, NFD), case aside,
+    // which this disk would keep as a second file.
+    const other = `'${c.existing[0]}'`;
+    return `Refusing to write ${key}: it differs from the existing key ${other} only by Unicode normalization, `
+      + `and on a disk that folds the two (APFS, HFS+) they are one file, so a checkout there would keep only one of them. `
+      + `Write to ${other}, or pick another key.`;
   }
   if (c.kind === 'child') {
     const other = `'${c.existing[0]}'`;
@@ -193,6 +201,33 @@ export function findCollidingPairs(keys: Iterable<string>): [string, string][] {
         pairs.push([sorted[i], sorted[j]]);
       } else if (!otherLower.startsWith(lower)) {
         break;   // sorted: nothing later can match this prefix
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * #305 L61: pairs of keys in one list that differ only by Unicode
+ * normalization (case aside) — not by case alone, which findCollidingPairs
+ * reports. A disk that keeps both forms stores them as two files, and one
+ * that folds them (APFS, HFS+) as one. For an import file checked against
+ * itself; keys fold as replies fold them (NFC, lower case).
+ */
+export function findFormPairs(keys: Iterable<string>): [string, string][] {
+  const byFold = new Map<string, string[]>();
+  for (const key of new Set(keys)) {
+    const folded = key.normalize('NFC').toLowerCase();
+    const seen = byFold.get(folded);
+    if (seen) seen.push(key);
+    else byFold.set(folded, [key]);
+  }
+  const pairs: [string, string][] = [];
+  for (const group of byFold.values()) {
+    group.sort();
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        if (group[i].toLowerCase() !== group[j].toLowerCase()) pairs.push([group[i], group[j]]);
       }
     }
   }

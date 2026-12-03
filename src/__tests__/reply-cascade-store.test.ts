@@ -3,8 +3,9 @@
 // the lock can be set up exactly (the commands refuse most of it earlier,
 // outside the lock, which a concurrent merge can slip past).
 //
-// - An entry file the scan under the lock cannot read stays on disk: the
-//   write deletes only what it can read. Its thread stays with it.
+// - An entry file the scan under the lock cannot read, under the key being
+//   removed, refuses the removal (#305 L62): nothing is written, and every
+//   thread stays.
 // - `rm` of an invalid file (#305 L17) deletes that file, and its thread goes.
 // - Handoff notes have no post by design (slice 6): a removal of the
 //   namespace they sit in leaves them; a removal of the handoff entry itself
@@ -12,6 +13,7 @@
 import fs from 'fs';
 import path from 'path';
 import { removeValue } from '../storage';
+import { StoreUnreadableError } from '../utils/unreadable';
 import { REPLIES_DIR, writeReply } from '../utils/replies';
 import { useTempGlobalStore, seed } from './helpers/interleave';
 
@@ -34,7 +36,7 @@ function threads(): string[] {
 const CONFLICT = '<<<<<<< ours\n{"value":"a"}\n=======\n{"value":"b"}\n>>>>>>> theirs\n';
 
 describe('a removal keeps the thread of a post it leaves on disk', () => {
-  it('an unreadable entry under the removed namespace keeps its thread; the readable one\'s goes', () => {
+  it('an unreadable entry under the removed namespace refuses the removal under the lock (#305 L62); every thread stays', () => {
     seed({ entries: { ns: { x: 'x', y: 'y' }, other: 'o' } });
     reply('ns.x');
     reply('ns.y');
@@ -42,10 +44,11 @@ describe('a removal keeps the thread of a post it leaves on disk', () => {
     // A merge wrote markers into ns.y after the command checked the subtree.
     fs.writeFileSync(path.join(tmp.storeDir, 'ns.y.json'), CONFLICT);
     let outcome: { done: number } | undefined;
-    expect(removeValue('ns', 'global', { onReplies: o => { outcome = o; } })).toBe(true);
+    expect(() => removeValue('ns', 'global', { onReplies: o => { outcome = o; } })).toThrow(StoreUnreadableError);
     expect(fs.readFileSync(path.join(tmp.storeDir, 'ns.y.json'), 'utf8')).toBe(CONFLICT);
-    expect(threads()).toEqual(['ns.y', 'other']);
-    expect(outcome?.done).toBe(1);
+    expect(fs.existsSync(path.join(tmp.storeDir, 'ns.x.json'))).toBe(true);
+    expect(threads()).toEqual(['ns.x', 'ns.y', 'other']);
+    expect(outcome).toBeUndefined();
   });
 
   it('rm of an invalid file takes its own thread: that file is the one deleted', () => {
