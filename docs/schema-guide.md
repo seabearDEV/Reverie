@@ -49,6 +49,8 @@ A key is either a leaf with a value or a parent of other keys, never both, and a
 
 Keys keep the case you give them and compare case-insensitively. `arch.authFlow` and `arch.authflow` are one file on a case-insensitive filesystem (default macOS, Windows), so a write to the second spelling is refused on every machine, naming the first. To change only the case of a key, rename it through a temporary key. `rvr lint` flags a pair that already exists.
 
+The same goes for spellings that APFS, the default macOS filesystem, reads as one name: `ſ` for `s`, `ﬁ` for `fi`, `ß` for `ss`. A write of one beside the other is refused on every machine, naming the stored key; on Linux, where both would be stored, a checkout on a Mac would keep only one of the two files. An accented letter has two Unicode forms (`é` as one character, or `e` and a combining accent): on a disk that keeps both, a write in the other form is refused; on one that folds them, it writes the stored key. An import file holding two such keys is refused. `rvr lint` does not yet report such a pair already stored.
+
 The same refusals apply to `copy`, `rename`, `rvr data import --merge` and the MCP tools.
 
 An alias is looked up before an entry, so a name can't be both. Adding an alias named after an entry is refused, and so is writing a new entry under an alias's name (`rename`, `copy`, `set`, `edit`), in either store: remove the alias first. (An import of entries is not checked for this yet.)

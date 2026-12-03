@@ -33,7 +33,7 @@ rvr rename deploy.prod deploy.production      # move an entry, its thread and it
 rvr rm deploy.production                      # asks first; -f does not
 ```
 
-A key that differs from a stored one only by case, or by a spelling your disk treats as the same file, is refused. To change only the case of a key, rename it through a temporary key.
+A key that differs from a stored one only by case, or by a spelling a Mac's disk reads as the same name (`ſ` for `s`, `ﬁ` for `fi`), is refused on every machine, naming the stored key. So is an accented letter typed in its other Unicode form, on a disk that keeps both forms; a disk that folds them writes it to the stored key. To change only the case of a key, rename it through a temporary key.
 
 ## Aliases
 

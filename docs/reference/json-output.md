@@ -64,7 +64,7 @@ The set is fixed: a new code is a breaking change.
 |---|---|
 | `PROJECT_UNRESOLVED` | The command needs a project store and there is none: an explicit project scope (`-P`, MCP `scope: "project"`) outside a project, or a write that would otherwise land in the global data directory. Nothing was written. Run it inside a project, or use `-G`. |
 | `NOT_FOUND` | No entry, alias, flag or setting by that name. A key that only the global store holds answers `NOT_FOUND` to `rm` without `-G`, and the message says so. |
-| `INVALID_INPUT` | The input was refused: a malformed key, a key that collides with a stored one (by case, by a spelling the disk treats as the same file, or as an entry beside a namespace), an alias named after an entry, an unknown tier. The message names what is in the way. |
+| `INVALID_INPUT` | The input was refused: a malformed key, a key that collides with a stored one (by case, by a spelling a Mac's disk reads as the same name, or as an entry beside a namespace), an alias named after an entry, an unknown tier. The message names what is in the way. |
 | `REQUIRES_CONFIRMATION` | `run` of a flagged entry without `--yes`. `error.preview` holds the command. |
 | `ENCRYPTED_NO_PASSWORD` | The value is encrypted and no password was given: pass `--decrypt` (and `--password-file` where nothing can prompt). |
 | `DECRYPT_FAILED` | The password was wrong, or the ciphertext is damaged. |
