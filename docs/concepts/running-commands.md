@@ -60,6 +60,8 @@ Where nothing can answer the prompt, `run` refuses with `REQUIRES_CONFIRMATION` 
 
 The flag is on a name, not on a file. It gates the name however the run reaches it: typed, through an alias, or inside a `${…}` or `$(…)` of another entry. It stays on the name when the entry is renamed or removed, until `rvr confirm remove`.
 
+The check is made once, before the command runs, over the store as it is at that moment. A `$(…)` command that writes entries partway through a run, or another session that writes one while `rvr run` waits at its prompt, can change what a later reference in that run reads, and that change is not checked.
+
 ## What a cloned store can do
 
 A project store comes with the repository, and anyone who can push to the repository can write it. Reverie is built so that cloning a repository and reading its store is safe:
