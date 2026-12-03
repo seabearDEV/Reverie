@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — The Forum is merged: slice 10 went in as #333 (fbd71da) and #186 is closed. The v1.4.0 milestone has #305 (ledger), #321 and #322 open; every owner question from #332 and #333 is answered (project.inFlight). NEXT: #321 release notes (lead with Upgrading and Behavior changes; the CHANGELOG [Unreleased] Added block feeds it), then #322 docs (README still says 20 MCP tools, no reply). One PR per session, in a worktree. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-03 — #321 closed: PR #334 merged as 97efe27 (release notes docs/release-notes/v1.4.0.md + scripts/release-notes-check/v1.4.0.mjs, run before the tag with --old). v1.4.0 milestone: #305 (ledger) and #322 open. NEXT: #322 docs (README says 20 MCP tools, no reply). The owner's ~/.reverie holds #297 strays: run the notes' export before brew upgrade. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796270276424
+    "updated": 1796320028852
   }
 }
