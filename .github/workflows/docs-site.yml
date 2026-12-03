@@ -1,0 +1,86 @@
+# Builds the docs site, reverie.seabear.dev (#322): the pages that
+# scripts/docs/site.mjs lists, built with Jekyll, then checked by
+# `site.mjs --verify` (no script, no inline style, nothing from another
+# origin, every link resolves).
+#
+# - After the Release workflow succeeds on a stable tag (v1.4.0, not
+#   v1.4.0-beta.1), from that tag's commit. A release published with the
+#   default token triggers no workflow, so `on: release` would never run.
+# - On demand, for a tag: gh workflow run docs-site.yml -f tag=v1.4.0
+# - On pull requests that touch the pages: build and check only.
+#
+# A release build is kept as the artifact reverie-docs-site-<tag> for 90
+# days. Nothing here publishes it: seabear.dev's server holds the site, and
+# only the owner's Mac deploys to it, with `npm run deploy:reverie -- <tag>`
+# in the seabear.dev repository. That script takes only an artifact a
+# workflow_run or workflow_dispatch run of this workflow made, never one
+# from a pull request.
+name: Docs site
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to build, such as v1.4.0
+        required: true
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'scripts/docs/site.mjs'
+      - '.github/workflows/docs-site.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v') &&
+       !contains(github.event.workflow_run.head_branch, '-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The tag a release build is for; a pull request's build is named for it.
+      TAG: ${{ github.event.workflow_run.head_branch || inputs.tag || '' }}
+      PR: ${{ github.event.pull_request.number || '' }}
+    steps:
+      - name: Check the tag
+        if: github.event_name != 'pull_request'
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          echo "SITE_NAME=reverie-docs-site-$TAG" >> "$GITHUB_ENV"
+
+      - name: Name the pull request's build
+        if: github.event_name == 'pull_request'
+        run: echo "SITE_NAME=reverie-docs-site-pr-$PR" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The released commit after a release, the tag on demand; otherwise
+          # the pull request's own ref.
+          ref: ${{ github.event.workflow_run.head_sha || inputs.tag || '' }}
+
+      # Inside the workspace: the Jekyll action runs in a container that sees only it.
+      - name: Stage the published pages
+        run: node scripts/docs/site.mjs ./_site_src
+
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./_site_src
+          destination: ./_site
+
+      - name: Check the built site
+        run: node scripts/docs/site.mjs --verify ./_site
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.SITE_NAME }}
+          path: ./_site
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
+          if-no-files-found: error
