@@ -12,6 +12,15 @@ import { handoffStoreOf, isHandoffKey } from '../reply';
 import { threadFor } from '../utils/threadView';
 import { foldReplyKey, formatReplyTag, isFoldDue, type FrontPageThread, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
+import { loadMissPaths } from '../utils/telemetry';
+import { projectStoreInUse } from '../utils/paths';
+import { getProjectId } from '../utils/projectId';
+import {
+  missQuestions, replyQuestions, orderQuestions, questionSectionLines, collapsedQuestionLine, questionSectionBytes,
+  OPEN_QUESTIONS_MAX, type MissView, type OpenQuestion,
+} from '../utils/openQuestions';
+import fs from 'fs';
+import path from 'path';
 import { debug } from '../utils/debug';
 import {
   shedToFitBudget,
@@ -203,6 +212,8 @@ export interface ComposeOptions {
   handoffNotes?: readonly HandoffNote[] | undefined;
   /** How the banner says to open the handoff thread (handoffGetHint). Defaults to the surface's plain `get`. */
   handoffGetHint?: string | undefined;
+  /** Open questions, in front-page order (openQuestionsFor, #226). Listed after the aliases; none at `essential`. */
+  questions?: readonly OpenQuestion[] | undefined;
 }
 
 export interface ContextPayload {
@@ -235,6 +246,15 @@ export interface ContextPayload {
   unreadableLines: string[];
   /** Reply threads of the rendered entries, by key (#189 slice 5), each marked due when a fold is (#227). Empty when none. */
   replies: Record<string, FrontPageThread>;
+  /** Every open question at this tier (#226), in order; none at `essential`. */
+  questions: OpenQuestion[];
+  /** The section as printed after the aliases: a header and at most five
+   *  lines, or one line when the budget collapsed it. Empty when none. */
+  questionLines: string[];
+  /** True when the budget collapsed the section to one line. */
+  questionsCollapsed: boolean;
+  /** How many questions the section lists: at most five, every one at `full`, none when collapsed. */
+  questionsListed: number;
 }
 
 const ENCRYPTED_DISPLAY = '[encrypted]';
@@ -292,6 +312,95 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
     debug(`no handoff notes: ${String(err)}`);
     return [];
   }
+}
+
+/**
+ * The open questions of a front page in `scope` (#226), in front-page order:
+ * the committed questions of the keys it lists (`keys`), from their threads
+ * as `threads` (threadLookup) finds them; and this machine's misses in the
+ * store the page reads — its project, or the global store alone (`-G`, or no
+ * project) — that the store does not answer now: no entry at the key, none
+ * under it, and no alias by that name, in the view a default read of that
+ * store takes. Never fails the bootstrap: a part that cannot run adds nothing.
+ */
+export function openQuestionsFor(
+  scope: Scope | undefined,
+  keys: Iterable<string>,
+  threads: ((key: string) => ThreadSummary | undefined) | undefined,
+  now: number = Date.now(),
+): OpenQuestion[] {
+  const found: OpenQuestion[] = [];
+  if (threads) {
+    try {
+      const listed: [string, ThreadSummary][] = [];
+      for (const k of keys) {
+        const t = threads(k);
+        if (t && t.openQuestions > 0) listed.push([k, t]);
+      }
+      found.push(...replyQuestions(listed, now));
+    } catch (err) {
+      debug(`no committed questions: ${String(err)}`);
+    }
+  }
+  try {
+    const rows = loadMissPaths();
+    const pageView = rows.length === 0 ? undefined : missViewOf(scope);
+    if (pageView) {
+      // One directory spelled two ways (a symbolic link, RVR_PROJECT) is one
+      // project: compared by real path (review of #332, R7). Asked once per
+      // spelling, and a directory that is gone keeps its spelling.
+      const real = new Map<string, string>();
+      const realOf = (dir: string): string => {
+        let r = real.get(dir);
+        if (r === undefined) {
+          try { r = fs.realpathSync(dir); } catch { r = dir; }
+          real.set(dir, r);
+        }
+        return r;
+      };
+      const view: MissView = pageView.project === undefined ? pageView : { ...pageView, project: realOf(pageView.project) };
+      const inView = view.project === undefined ? rows : rows.map(r => (r !== null && typeof r === 'object' && typeof r.project === 'string'
+        ? { ...r, project: realOf(r.project) } : r));
+      const viewScope: Scope = view.project === undefined ? 'global' : 'auto';
+      let names: Set<string> | undefined;
+      const answered = (key: string): boolean => {
+        names ??= answeringNames(viewScope);
+        return names.has(foldReplyKey(key));
+      };
+      found.push(...missQuestions(inView, view, answered, now));
+    }
+  } catch (err) {
+    debug(`no miss questions: ${String(err)}`);
+  }
+  return orderQuestions(found);
+}
+
+/** The store a front page in `scope` reads, as a miss row names it; undefined when it cannot be told. */
+function missViewOf(scope: Scope | undefined): MissView | undefined {
+  if (scope === 'global' || !hasProjectStore()) return { project: undefined };
+  const file = projectStoreInUse();
+  if (file === null) return undefined;
+  const project = path.dirname(file);
+  return { project, projectId: getProjectId(project) };
+}
+
+/**
+ * Every name a read in `scope` answers, folded: each key, each namespace
+ * above one, each alias, and the handoff key when its handoff store has a
+ * thread, which `get` opens with no post (review of #332, R5).
+ */
+function answeringNames(scope: Scope): Set<string> {
+  const names = new Set<string>();
+  if (threadSummariesOf(handoffStoreOf(scope === 'global' ? 'global' : undefined)).has(foldReplyKey(HANDOFF_KEY))) {
+    names.add(foldReplyKey(HANDOFF_KEY));
+  }
+  for (const k of Object.keys(getEntriesFlat(scope))) {
+    const folded = foldReplyKey(k);
+    names.add(folded);
+    for (let dot = folded.indexOf('.'); dot !== -1; dot = folded.indexOf('.', dot + 1)) names.add(folded.slice(0, dot));
+  }
+  for (const a of Object.keys(loadAliases(scope))) names.add(foldReplyKey(a));
+  return names;
 }
 
 /**
@@ -366,6 +475,13 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
   }
 
+  // Open questions (#226): absent at essential; five at standard, every one
+  // at full (review of #332, R3), which the collapsed line points to.
+  const questions = opts.tier === 'essential' ? [] : [...(opts.questions ?? [])];
+  let questionsListed = opts.tier === 'full' ? questions.length : Math.min(questions.length, OPEN_QUESTIONS_MAX);
+  let questionLines = questionSectionLines(questions, questionsListed);
+  let questionsCollapsed = false;
+
   let demoted: DemoteSegment[] = [];
   let shed: ShedSegment[] = [];
   let pathologicalOverflow = false;
@@ -382,8 +498,23 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       if (k in full) display[k] = full[k];
       else if (k in index) display[k] = formatIndexText(index[k]);
     }
-    const overhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
+    const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
+    let overhead = baseOverhead + questionSectionBytes(questionLines);
+
+    // The questions collapse to one line before anything else gives way
+    // (#226): before a namespace is demoted. Only when the line is shorter.
+    if (questionLines.length > 0) {
+      let projected = overhead;
+      for (const [k, v] of Object.entries(display)) projected += entryRenderBytes(k, v, ageTag(k));
+      const collapsed = [collapsedQuestionLine(questions.length, opts.hints.full)];
+      if (projected > opts.budgetBytes && questionSectionBytes(collapsed) < questionSectionBytes(questionLines)) {
+        questionLines = collapsed;
+        questionsCollapsed = true;
+        questionsListed = 0;
+        overhead = baseOverhead + questionSectionBytes(questionLines);
+      }
+    }
 
     const demotion = demoteToFitBudget(
       display, Object.keys(full), (k) => formatIndexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes);
@@ -438,10 +569,14 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     pathologicalOverflow,
     gistChars,
     gistShrunk,
-    degraded: demoted.length > 0 || gistShrunk || shed.length > 0 || pathologicalOverflow,
+    degraded: demoted.length > 0 || gistShrunk || shed.length > 0 || pathologicalOverflow || questionsCollapsed,
     unreadable,
     unreadableLines,
     replies,
+    questions,
+    questionLines,
+    questionsCollapsed,
+    questionsListed,
   };
 }
 
@@ -544,6 +679,15 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
     }]));
   }
   if (Object.keys(payload.aliases).length > 0) result.aliases = payload.aliases;
+  if (payload.questions.length > 0) {
+    // `shown` is what the text lists: at most five, every one at full, none when collapsed.
+    result.questions = {
+      count: payload.questions.length,
+      shown: payload.questions.slice(0, payload.questionsListed).map(q => (q.from === 'reply'
+        ? { key: q.key, from: q.from, count: q.count, last: new Date(q.last).toISOString(), by: q.by }
+        : { key: q.key, from: q.from, sessions: q.sessions, last: new Date(q.last).toISOString(), local: true })),
+    };
+  }
   result.tier = payload.tier;
   if (payload.tier !== 'full') result.pinned = payload.pinnedNamespaces;
   if (payload.degraded) {
@@ -580,6 +724,8 @@ export interface ContextSizeReport {
   budgetBytes: number;
   fitsBudget: boolean;
   pinned: string[];
+  /** Open questions the page lists (#226), sized with the overhead. Absent when none. */
+  questions?: number | undefined;
 }
 
 export function computeContextSizes(
@@ -644,8 +790,14 @@ export function computeContextSizeReport(
   const pinned = resolvePinnedNamespaces(entries);
   const { full, rest } = partitionByTier(entries, tier, pinned.prefixes);
   const entryCount = Object.keys(full).length + Object.keys(rest).length;
-  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints);
-  return computeContextSizes(entries, tier, overhead);
+  // The open questions as listed (#226): the bootstrap collapses them before
+  // anything else when it does not fit, so a page that EXCEEDs here may only
+  // lose its question list.
+  const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threadLookup(scope));
+  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints)
+    + questionSectionBytes(questionSectionLines(questions));
+  const report = computeContextSizes(entries, tier, overhead);
+  return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
 
 export function formatContextSizeReport(report: ContextSizeReport): string {
@@ -660,7 +812,11 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
   }
   lines.push(report.tier === 'full'
     ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget)`
-    : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit' : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
+    : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit'
+      : report.questions !== undefined
+        // The section collapses first when that makes it shorter (review of #332, R4).
+        ? 'EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, demote, shorten gists, or shed'
+        : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
   return lines.join('\n');
 }
 
@@ -739,6 +895,7 @@ export function showContext(options: ContextOptions = {}): void {
   const aliases = loadAliases(scope);
   const meta = scope === 'global' ? loadMeta('global') : loadMetaMerged();
   const hints = cliHints();
+  const threads = threadLookup(scope);
   const payload = composeContext(flat, {
     tier,
     meta,
@@ -748,12 +905,14 @@ export function showContext(options: ContextOptions = {}): void {
     hints,
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
-    threads: threadLookup(scope),
+    threads,
     handoffNotes: handoffNotes(scope),
     handoffGetHint: handoffGetHint(hints, scope),
+    questions: tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(flat), threads),
   });
 
-  if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {
+  if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
+    && payload.questionLines.length === 0) {
     if (!options.plain) {
       console.log(color.gray(`No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
     }
@@ -810,7 +969,7 @@ export function showContext(options: ContextOptions = {}): void {
         console.log(colored);
       }
     }
-    if (payload.order.length > 0 || Object.keys(aliases).length > 0) {
+    if (payload.order.length > 0 || Object.keys(aliases).length > 0 || payload.questionLines.length > 0) {
       console.log('');
     }
   }
@@ -843,6 +1002,15 @@ export function showContext(options: ContextOptions = {}): void {
         console.log(`  ${color.green(a)} ${color.gray('->')} ${color.yellow(t)}`);
       }
     }
+  }
+
+  // Open questions (#226): after the aliases, before the notices. What came
+  // before ends in a blank line unless it was entries or aliases.
+  if (payload.questionLines.length > 0) {
+    if (payload.order.length > 0 || Object.keys(aliases).length > 0) console.log('');
+    const [header, ...rest] = payload.questionLines;
+    console.log(options.plain ? header : color.bold(header));
+    for (const line of rest) console.log(line);
   }
 
   // Notices — demoted, trimmed, pathological — after the entries so the

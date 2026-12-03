@@ -1924,6 +1924,7 @@ import {
   threadLookup,
   handoffNotes,
   handoffGetHint,
+  openQuestionsFor,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -1973,6 +1974,7 @@ server.tool(
       // Shared composer (#188): partition by tier, gist the unpinned
       // entries, demote then shed to fit the budget. The CLI renders the
       // same payload; only the header line and hint wording differ.
+      const threads = threadLookup(effectiveScope);
       const payload = composeContext(flat, {
         tier: effectiveTier,
         meta,
@@ -1983,12 +1985,14 @@ server.tool(
         extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
-        threads: threadLookup(effectiveScope),
+        threads,
         handoffNotes: handoffNotes(effectiveScope),
         handoffGetHint: handoffGetHint(MCP_HINTS, effectiveScope),
+        questions: effectiveTier === 'essential' ? [] : openQuestionsFor(effectiveScope, Object.keys(flat), threads),
       });
 
-      if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0) {
+      if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
+        && payload.questionLines.length === 0) {
         return textResponse(`${headerLine}\n\nNo entries stored. Use reverie_set to add project knowledge.`);
       }
 
@@ -2006,7 +2010,7 @@ server.tool(
       // preview — the handoff must be in it. Shape notices go at the end.
       if (payload.handoff) {
         lines.push(...payload.handoff.lines);
-        if (payload.order.length > 0 || Object.keys(aliases).length > 0) {
+        if (payload.order.length > 0 || Object.keys(aliases).length > 0 || payload.questionLines.length > 0) {
           lines.push('');
         }
       }
@@ -2029,6 +2033,12 @@ server.tool(
         for (const [a, t] of Object.entries(aliases)) {
           lines.push(`  ${a} -> ${t}`);
         }
+      }
+
+      // Open questions (#226): after the aliases, before the notices.
+      if (payload.questionLines.length > 0) {
+        if (payload.order.length > 0 || Object.keys(aliases).length > 0) lines.push('');
+        lines.push(...payload.questionLines);
       }
 
       // Notices — demoted, trimmed, pathological, config — after the entries
