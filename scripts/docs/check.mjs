@@ -10,7 +10,8 @@
  * released binary. Each failure names the page and line; any failure exits 1.
  *
  * - Links: every relative link resolves to a file, and every #anchor to a
- *   heading of that file (GitHub's slugs).
+ *   heading of that file (GitHub's slugs). A page in docs/ links only inside
+ *   docs/, since the site publishes nothing else.
  * - Names: every `rvr <command> [<subcommand>]` in code names a command the
  *   binary has, and every option after it is one of that command's; every
  *   reverie_* tool exists; every RVR_* variable is one the source reads.
@@ -20,10 +21,13 @@
  *   with the defaults the binary reports.
  * - Sessions: a ```console block after a `<!-- docs-check: run -->` line runs
  *   in a fresh project (my-app, a git repository with a package.json, writer
- *   ada@example.com): each `$ ` line must exit 0, or the status of an
+ *   ada@example.com; `run in a store` adds an empty store to it): each command
+ *   line (`$ rvr`, `$ git`, `$ cd`, `$ ls`, `$ cat` or `$ mkdir`: `rvr run`
+ *   prints other `$ ` lines itself) must exit 0, or the status of an
  *   `[exit N]` line ending its output, and print the lines under it.
- *   Dates, times and the sandbox path (shown as ~) are compared loosely, and a
- *   line holding only `…` stands for any number of lines.
+ *   Dates, times and the sandbox path (shown as ~) are compared loosely, a
+ *   line holding only `…` stands for any number of lines, and a line that
+ *   starts with `# ` is a comment.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -150,7 +154,8 @@ function parse(rel) {
       if (f && f[2][0] === fence.mark[0] && f[2].length >= fence.mark.length && !f[3]) { blocks.push(fence); fence = null; }
       else fence.lines.push({ text: line, n: i + 1 });
     } else if (f) {
-      fence = { mark: f[2], lang: f[3], lines: [], n: i + 1, marker: (lines[i - 1] ?? '').trim() === '<!-- docs-check: run -->' || (lines[i - 2] ?? '').trim() === '<!-- docs-check: run -->' };
+      const mark = [lines[i - 1], lines[i - 2]].map((l) => /^<!-- docs-check: run( in a store)? -->$/.exec((l ?? '').trim())).find(Boolean);
+      fence = { mark: f[2], lang: f[3], lines: [], n: i + 1, marker: Boolean(mark), inStore: Boolean(mark?.[1]) };
     } else prose.push({ text: line, n: i + 1 });
   });
   return { prose, blocks };
@@ -187,6 +192,8 @@ function checkLinks(rel) {
       const [file, hash] = target.split('#');
       const dest = file ? path.normalize(path.join(path.dirname(rel), file)) : rel;
       if (!fs.existsSync(path.join(ROOT, dest))) { fail(`${rel}:${n}`, `link to ${target}: no file ${dest}`); continue; }
+      // The site publishes docs/ alone: a page there links outside it by URL.
+      if (rel.startsWith('docs/') && !dest.startsWith('docs/')) fail(`${rel}:${n}`, `link to ${target} leaves docs/, which the site does not publish: link to it on GitHub`);
       if (hash && dest.endsWith('.md') && !anchors(dest).has(hash)) fail(`${rel}:${n}`, `link to ${target}: no heading #${hash} in ${dest}`);
     }
   }
@@ -224,7 +231,7 @@ const STOP = new Set(['|', '||', '&&', ';', '>', '<', '2>', '2>&1', '&', ')', '#
 function checkCommandLine(where, line) {
   for (const m of line.matchAll(/(?:^|[\s($`"'])rvr\s+([^`]*)/g)) {
     const ts = [];
-    for (const t of tokens(m[1])) { if (STOP.has(t) || t.startsWith('#') || /^\d?>/.test(t)) break; ts.push(t.replace(/[)`]+$/, '')); }
+    for (const t of tokens(m[1])) { if (STOP.has(t) || t.startsWith('#') || /^\d?>/.test(t)) break; ts.push(t.replace(/[)`"']+$/, '')); }
     let i = 0;
     while (i < ts.length && GLOBAL_OPTS.has(ts[i])) i++;
     const name = ts[i];
@@ -260,7 +267,7 @@ function checkNames(rel) {
   for (const b of blocks) {
     if (!['', 'bash', 'sh', 'shell', 'console', 'zsh'].includes(b.lang)) continue;
     for (const l of b.lines) {
-      if (b.lang === 'console' && !l.text.startsWith('$ ')) continue;
+      if (b.lang === 'console' && !PROMPT.test(l.text)) continue;
       if (/^\s*#/.test(l.text)) continue;
       codeLines.push({ text: l.text.replace(/^\$ /, '').replace(/\s#\s.*$/, ''), n: l.n });
     }
@@ -310,6 +317,9 @@ function matches(expected, actual) {
   };
   return go(0, 0);
 }
+/** A command line of a session. `rvr run` prints `$ <command>` itself, so a line is
+ *  a command only when its first word is one a session uses. */
+const PROMPT = /^\$ (?:rvr|git|cd|ls|cat|mkdir)(?:\s|$)/;
 function runSession(rel, block) {
   const root = fs.mkdtempSync(path.join(TMP, 'session-'));
   const proj = path.join(root, 'my-app');
@@ -319,9 +329,12 @@ function runSession(rel, block) {
   const sh = (cmd) => spawnSync('sh', ['-c', `${cmd} 2>&1`], { cwd: proj, env, encoding: 'utf8', input: '', timeout: 60000 });
   sh('git init -q && git config user.email ada@example.com && git config user.name Ada');
   fs.writeFileSync(path.join(proj, 'package.json'), '{\n  "name": "my-app",\n  "scripts": { "build": "tsc", "test": "vitest run" }\n}\n');
+  sh('rvr config get > /dev/null'); // past the first-run welcome
+  if (block.inStore) sh('rvr init --no-scan --no-claude --no-agents > /dev/null');
   const steps = [];
   for (const l of block.lines) {
-    if (l.text.startsWith('$ ')) steps.push({ cmd: l.text.slice(2), n: l.n, out: [] });
+    if (l.text.startsWith('# ')) continue;
+    if (PROMPT.test(l.text)) steps.push({ cmd: l.text.slice(2), n: l.n, out: [] });
     else if (steps.length) steps[steps.length - 1].out.push(l.text);
   }
   for (const s of steps) {
