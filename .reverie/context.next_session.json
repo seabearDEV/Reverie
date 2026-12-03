@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 10 (#186) is PR #333, ready: review, fix round, an owner-approved second round (#305 F26: an MCP replace import backs up first, with expect-305-f26.mjs for the differential) and a third (design doc wording), each confirmed; the owner merges on green. Every open owner question from #332 and #333 is answered (project.inFlight). NEXT: #321 release notes (the CHANGELOG Added block feeds it), then #322 docs (README still says 20 MCP tools, no reply). One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — The Forum is merged: slice 10 went in as #333 (fbd71da) and #186 is closed. The v1.4.0 milestone has #305 (ledger), #321 and #322 open; every owner question from #332 and #333 is answered (project.inFlight). NEXT: #321 release notes (lead with Upgrading and Behavior changes; the CHANGELOG [Unreleased] Added block feeds it), then #322 docs (README still says 20 MCP tools, no reply). One PR per session, in a worktree. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796269733275
+    "updated": 1796270276424
   }
 }
