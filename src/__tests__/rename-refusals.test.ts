@@ -143,7 +143,12 @@ describe('rename refusals that write nothing (#247, #245)', () => {
         expect(env.error?.message).toContain('already exists');
         expect(json('get', '-G', `${nfcNs}.go`).result).toEqual({ [`${nfcNs}.go`]: 'kept' });
       } else {
-        expect(env.ok).toBe(true);
+        // #305 L61: a disk that keeps both forms would hold the namespace
+        // twice, and a checkout on APFS or HFS+ would keep one of the files.
+        expect(env.error?.code).toBe('INVALID_INPUT');
+        expect(env.error?.message).toContain('only by Unicode normalization');
+        expect(json('get', '-G', `${nfcNs}.go`).result).toEqual({ [`${nfcNs}.go`]: 'kept' });
+        expect(json('get', '-G', 'src.go').result).toEqual({ 'src.go': 'moved' });
       }
     });
 

@@ -21,7 +21,10 @@
 //     members, and every `${…}`/`$(…)` the run reaches.
 //   - A reference resolves in the store of the entry that holds it: a global
 //     entry's references read the global store only; a project entry's read
-//     the project, then the global store. A global chain runs global members.
+//     the project, then the global store. A chain's members resolve the same
+//     way, whatever scope the call names (#305 L35): a global chain runs
+//     global members; a project chain's read the project, then the global
+//     store, under MCP scope "project" too.
 //
 // Two answers come out of it. `reach()` is the closure of everything a run
 // can look up, ignoring the depth limit, order and the exec cache: when a run
@@ -375,8 +378,12 @@ export function topLevel(w, inv) {
   if (inv.chain) {
     const members = found.value.trim().split(/\s+/).filter(Boolean);
     if (members.length === 0) return fail('empty chain');
-    const memberView = found.store === 'global' ? 'global' : view;
-    const memberProjectAliases = found.store === 'global' ? false : projectAliases;
+    // #305 L35 (owner, 2026-11-28): what the call names follows its scope;
+    // what an entry holds follows the entry's store, so a chain's members
+    // resolve as references in it — a project chain reads the project, then
+    // the global store, under scope "project" too.
+    const memberView = refView(found.store);
+    const memberProjectAliases = found.store !== 'global';
     for (const ck of members) {
       const rk = resolve(w, ck, memberView);
       const member = lookup(w, rk, memberView);

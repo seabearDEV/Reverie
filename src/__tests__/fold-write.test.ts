@@ -55,9 +55,12 @@ describe('a write under a spelling that opens another entry (#246)', () => {
       expect(r.env.error?.message).toContain(`opens the file of the existing key '${stored}'`);
       expect(value(stored)).toBe('ORIGINAL');
     } else {
-      expect(r.env.ok).toBe(true);
+      // #305 L63: a disk that keeps both spellings refuses the one APFS folds
+      // onto the stored key, so a checkout there cannot lose one of the two.
+      expect(r.env.error?.code).toBe('INVALID_INPUT');
+      expect(r.env.error?.message).toContain(`existing key '${stored}'`);
       expect(value(stored)).toBe('ORIGINAL');
-      expect(value(asked)).toBe('OTHER');
+      expect(value(asked)).toBeUndefined();
     }
   });
 
@@ -65,27 +68,20 @@ describe('a write under a spelling that opens another entry (#246)', () => {
     rvr(['set', '-G', 'commands.deploy', 'ORIGINAL']);
     rvr(['set', '-G', 'ops.x', 'COPIED']);
     const r = json(['copy', '-G', 'ops.x', 'commandſ.deploy', '-f']);
-    if (folds('commandſ.deploy', 'commands.deploy')) {
-      expect(r.env.error?.code).toBe('INVALID_INPUT');
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-    } else {
-      expect(r.env.ok).toBe(true);
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-    }
+    // Refused on every disk: where it keeps both spellings too (#305 L63).
+    expect(r.env.error?.code).toBe('INVALID_INPUT');
+    expect(value('commands.deploy')).toBe('ORIGINAL');
+    expect(fs.readdirSync(storeDir())).not.toContain('commandſ.deploy.json');
   });
 
   it('rename onto such a spelling', () => {
     rvr(['set', '-G', 'commands.deploy', 'ORIGINAL']);
     rvr(['set', '-G', 'ops.y', 'MOVED']);
     const r = json(['rename', '-G', 'ops.y', 'commandſ.deploy']);
-    if (folds('commandſ.deploy', 'commands.deploy')) {
-      expect(r.env.error?.code).toBe('INVALID_INPUT');
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-      expect(value('ops.y')).toBe('MOVED');
-    } else {
-      expect(r.env.ok).toBe(true);
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-    }
+    // Refused on every disk: where it keeps both spellings too (#305 L63).
+    expect(r.env.error?.code).toBe('INVALID_INPUT');
+    expect(value('commands.deploy')).toBe('ORIGINAL');
+    expect(value('ops.y')).toBe('MOVED');
   });
 
   // A namespace copy and a merge import write their new keys through the
@@ -95,15 +91,11 @@ describe('a write under a spelling that opens another entry (#246)', () => {
     rvr(['set', '-G', 'ops.deploy', 'COPIED']);
     rvr(['set', '-G', 'ops.status', 'ALSO']);
     const r = json(['copy', '-G', 'ops', 'commandſ', '-f']);
-    if (folds('commandſ.deploy', 'commands.deploy')) {
-      expect(r.env.error?.code).toBe('INVALID_INPUT');
-      expect(r.env.error?.message).toContain("existing key 'commands.deploy'");
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-      expect(value('commandſ.status')).toBeUndefined();
-    } else {
-      expect(r.env.ok).toBe(true);
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-    }
+    // Refused on every disk: where it keeps both spellings too (#305 L63).
+    expect(r.env.error?.code).toBe('INVALID_INPUT');
+    expect(r.env.error?.message).toContain("existing key 'commands.deploy'");
+    expect(value('commands.deploy')).toBe('ORIGINAL');
+    expect(value('commandſ.status')).toBeUndefined();
   });
 
   it('a merge import with such a key', () => {
@@ -111,22 +103,29 @@ describe('a write under a spelling that opens another entry (#246)', () => {
     const file = path.join(dataDir, 'in.json');
     fs.writeFileSync(file, JSON.stringify({ 'commandſ.deploy': 'IMPORTED', 'other.key': 'x' }));
     const r = json(['data', 'import', 'entries', file, '--merge', '-f', '-G']);
-    if (folds('commandſ.deploy', 'commands.deploy')) {
-      expect(r.env.error?.code).toBe('INVALID_INPUT');
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-      expect(value('other.key')).toBeUndefined();
-    } else {
-      expect(r.env.ok).toBe(true);
-      expect(value('commands.deploy')).toBe('ORIGINAL');
-    }
+    // Refused on every disk: where it keeps both spellings too (#305 L63).
+    expect(r.env.error?.code).toBe('INVALID_INPUT');
+    expect(value('commands.deploy')).toBe('ORIGINAL');
+    expect(value('other.key')).toBeUndefined();
   });
 
-  it('the same key in another Unicode normalization is that key, not a collision', () => {
-    const nfc = 'café.x';
-    const nfd = 'café.x';
+  it('the same key in another Unicode normalization: that key where the disk folds the forms, refused where it keeps both (#305 L61)', () => {
+    const nfc = `caf${String.fromCodePoint(0xe9)}.x`;
+    const nfd = nfc.normalize('NFD');
+    expect(nfd).not.toBe(nfc);
     expect(rvr(['set', '-G', nfc, 'one']).status).toBe(0);
+    const opens = folds(nfd, nfc);
     const r = json(['set', '-G', nfd, 'two']);
-    expect(r.env.ok).toBe(true);
+    if (opens) {
+      expect(r.env.ok).toBe(true);
+    } else {
+      // A disk that keeps both forms (Linux ext4) would store a second entry,
+      // and a checkout on APFS or HFS+ would keep one of the two files.
+      expect(r.env.error?.code).toBe('INVALID_INPUT');
+      expect(r.env.error?.message).toContain('only by Unicode normalization');
+      expect(value(nfc)).toBe('one');
+      expect(fs.readdirSync(storeDir()).filter(f => f.normalize('NFC') === `${nfc}.json`)).toEqual([`${nfc}.json`]);
+    }
   });
 
   it('an ordinary overwrite of the key as stored still works', () => {

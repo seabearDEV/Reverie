@@ -493,11 +493,21 @@ export function assertSubtreeReadable(target: () => string, key: string, verb: '
   const source = sources.get(sourceId);
   if (!source) return;
   source.refresh?.();
+  const refusal = unreadableUnderRefusal(source.list(), key, verb);
+  if (refusal) throw refusal;
+}
+
+/**
+ * assertSubtreeReadable's refusal, from a list of unreadable files: one
+ * of them an entry under `key`. Undefined when none is. #305 L62: `rm`
+ * asks it again of the scan under the store's lock, as rename does (#215).
+ */
+export function unreadableUnderRefusal(files: UnreadableFile[], key: string, verb: 'remove' | 'rename'): StoreUnreadableError | undefined {
   const prefix = `${key}.`;
-  const broken = source.list().filter(f => f.kind === 'entry' && f.key?.startsWith(prefix));
-  if (broken.length > 0) {
-    throw new StoreUnreadableError(broken, 'write', `Refusing to ${verb} '${key}' while ${subject(broken[0])} under it cannot be read`);
-  }
+  const broken = files.filter(f => f.kind === 'entry' && f.key?.startsWith(prefix));
+  return broken.length > 0
+    ? new StoreUnreadableError(broken, 'write', `Refusing to ${verb} '${key}' while ${subject(broken[0])} under it cannot be read`)
+    : undefined;
 }
 
 /**
