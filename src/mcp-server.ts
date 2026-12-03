@@ -1843,6 +1843,25 @@ server.tool(
         return errorResponse(`Error importing: ${String(err)}`, 'INVALID_INPUT');
       }
 
+      // #305 F26 (owner decision 2026-12-02, #333): a replace backs up first,
+      // as the CLI's does (#74) and reverie_reset (L16). It replaces the
+      // entries, and since #333 takes the threads of the entries it removes;
+      // with no backup a global store had no way back. Resolved first, as
+      // reset's is: a replace that is refused (no project for an unscoped
+      // write) writes no backup. A reply section the apply would refuse is
+      // refused before the backup, as in the CLI (#333 R3); the apply
+      // decides again under the lock.
+      if (!merge) {
+        const target = resolveScopeForWrite(scope);
+        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target);
+        try {
+          createAutoBackup('pre-import', target);
+        } catch (err) {
+          if (err instanceof ProjectResolutionError) throw err;
+          return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
+        }
+      }
+
       // Compute each section's final value (shared #133 contract: omitted
       // sections are never touched, including type:'all' replace), and
       // commit all sections in a single store write.

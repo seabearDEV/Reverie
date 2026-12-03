@@ -749,6 +749,7 @@ describe('MCP Server - Advanced Tests', () => {
       const result = await toolHandlers['reverie_import']({
         type: 'all',
         merge: false,
+        scope: 'global',   // a replace backs up first (#305 F26), and so resolves its store
         data: JSON.stringify({ entries: { project: { name: 'imported' } } }),
       });
       expect(result.isError).not.toBe(true);

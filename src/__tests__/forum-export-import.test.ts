@@ -300,6 +300,17 @@ describe('reverie_export / reverie_import', () => {
     expect(text(refused)).toMatch(/will hold no entry: "arch.api"/);
     expect(listed(repliesOf(dst))).toEqual(listed(repliesOf(src)));
     expect(text(await d.call('reverie_get', { key: 'arch.api' }))).toContain('still true');
+
+    // The merges made no backup, and the refused replace none either (#333 R3, as the CLI).
+    const backups = path.join(dst, '.reverie.backups');
+    expect(listed(backups)).toEqual([]);
+    // #305 F26: a replace backs up first, so the threads it takes can be restored.
+    const replaced = await d.call('reverie_import', { data: { kept: 'x' }, type: 'entries', merge: false });
+    expect(replaced.isError, text(replaced)).toBeFalsy();
+    expect(text(replaced)).toContain('2 replies went with the entries the replace removed');
+    expect(listed(backups)).toHaveLength(1);
+    expect(listed(backups)[0]).toMatch(/^pre-import-/);
+    expect(listed(path.join(backups, listed(backups)[0], '.reverie', '_replies'))).toEqual(listed(repliesOf(src)));
   });
 
   it('scope "global" writes the replies to the global store; bare data typed entries holds a replies namespace', async () => {

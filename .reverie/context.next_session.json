@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-02 — Slice 10 (#186: export/import carry reply threads, Forum CHANGELOG/docs/smoke lines) is PR #333: review, fix round (80b9bb3) and confirmation pass done; marked ready once CI is green. Owner to answer on #333/#305: whether F26 (MCP replace import has no backup) or F28 (CLI backs up before validating) is rule 5; the two left-as-is nits in #333's body; and still R6 on #332 and the three one-off test failures (project.inFlight). NEXT: #321 release notes, then #322 docs. One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
+  "value": "2026-12-02 — Slice 10 (#186: export/import carry reply threads, Forum CHANGELOG/docs/smoke lines) is PR #333: review, fix round (80b9bb3), confirmation pass, and an owner-approved second round (F26: an MCP replace import backs up first) with its own confirmation; marked ready once CI is green. Owner to answer: the two left-as-is nits in #333's body; R6 on #332 and the three one-off test failures (project.inFlight). NEXT: #321 release notes, then #322 docs (README still says 20 MCP tools, no reply). One PR per session. Until 1.4.0 is installed, hand off with `rvr set`.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796267211614
+    "updated": 1796267607153
   }
 }
