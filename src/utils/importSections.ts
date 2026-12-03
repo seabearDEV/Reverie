@@ -131,8 +131,11 @@ export function assertImportedAliasesFree(
   assertAliasNamesFree(restored, [...kept, ...other]);
 }
 
-/** A copy of `node` without groups that hold no entry at any depth. */
-function pruneEmptyBranches(node: Record<string, unknown>): Record<string, unknown> {
+/**
+ * A copy of `node` without groups that hold no entry at any depth. Exported
+ * for the reply preview (replyData.ts), which must merge as this module does.
+ */
+export function pruneEmptyBranches(node: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {

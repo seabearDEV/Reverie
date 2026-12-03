@@ -19,6 +19,7 @@
  *   will hold no entry once the import is done, the handoff key aside (owner
  *   decision 2026-12-02).
  */
+import path from 'path';
 import { isEncrypted } from './crypto';
 import { HANDOFF_KEY } from './handoff';
 import { flattenObject } from './objectPath';
@@ -298,7 +299,15 @@ export function removedRepliesLine(removed: number): string {
   return `${repliesPhrase(removed)} went with the entries the replace removed`;
 }
 
-/** What an import says of a reply it could not write. */
-export function replyNotAddedNote(left: { path: string; reason: string }): string {
-  return `${displayPath(left.path)} was not written: ${left.reason}. Importing the file again adds the replies the store lacks.`;
+/**
+ * What an import says of the replies it could not write: one line each, or
+ * one line for all when they share a reason (`_replies` a symbolic link,
+ * say), which would otherwise repeat it once per reply (review nit).
+ */
+export function notAddedNotes(left: readonly { path: string; reason: string }[]): string[] {
+  const again = 'Importing the file again adds the replies the store lacks.';
+  if (left.length > 1 && left.every(l => l.reason === left[0].reason)) {
+    return [`${left.length} replies were not written to ${displayPath(path.dirname(left[0].path))}: ${left[0].reason}. ${again}`];
+  }
+  return left.map(l => `${displayPath(l.path)} was not written: ${l.reason}. ${again}`);
 }

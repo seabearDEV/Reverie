@@ -135,6 +135,15 @@ describe('data export', () => {
     expect(texts).toEqual(['handoff note', 'on the global post', 'still true', 'why?']);
   });
 
+  it('-G carries the global store\'s handoff notes, never the project\'s', () => {
+    ok(['set', '-G', 'g.k', 'global']);
+    ok(['reply', '-G', 'g.k', 'global thread']);
+    ok(['reply', '-G', 'context.next_session', 'global handoff']);
+    ok(['data', 'export', 'entries', '-G', '-o', out('imp-g.json')]);
+    const texts = Object.values(exported(out('imp-g.json')).replies as Record<string, { reply: string }>).map(r => r.reply).sort();
+    expect(texts).toEqual(['global handoff', 'global thread']);
+  });
+
   it('masks a reply that holds ciphertext unless --include-encrypted', () => {
     ok(['reply', 'arch.db', CIPHER]);
     ok(['data', 'export', 'entries', '-o', out('imp-e.json')]);
@@ -203,6 +212,8 @@ describe('data import', () => {
     }
     expect(ok(['get', 'keep.me', '-p'], dst)).toBe('here\n');
     expect(listed(repliesOf(dst))).toEqual([]);
+    // Refused before the replace's backup (review R3): none was made, none rotated out.
+    expect(listed(path.join(dst, '.reverie.backups'))).toEqual([]);
   });
 
   it('a merge takes a reply whose post the store already holds', () => {
@@ -226,6 +237,28 @@ describe('data import', () => {
     expect(r.error?.code).toBe('INVALID_INPUT');
     expect(r.error?.message).toMatch(/not a reply file.*"a.json"/);
     expect(listed(repliesOf(dst))).toEqual([]);
+  });
+
+  it('preview and apply agree on a merge whose empty group lies over a leaf with replies (review R2)', () => {
+    ok(['set', 'x', 'xv'], dst);
+    const name = Object.keys(exported(out('imp-e.json')).replies).find(n => n.startsWith('arch.api@'))!;
+    const reply = exported(out('imp-e.json')).replies[name];
+    fs.writeFileSync(out('imp-empty.json'), JSON.stringify({ entries: { x: {}, y: 'yv' }, replies: { [`x${name.slice(name.indexOf('@'))}`]: reply } }));
+    expect(ok(['data', 'import', 'all', out('imp-empty.json'), '--merge', '--preview'], dst)).toContain('[add]    x: 1 reply');
+    expect(ok(['data', 'import', 'all', out('imp-empty.json'), '--merge', '-f'], dst)).toContain('Replies imported: 1 reply added');
+    expect(ok(['get', 'x', '-p'], dst)).toBe('xv\n');
+  });
+
+  it('an entry stored under another entry owns its replies in a merge, preview and apply alike', () => {
+    ok(['set', 'ns.k', 'top'], dst);
+    // A hand edit or a merge leaves ns.k.sub beside ns.k (#267): the tree cannot show it.
+    fs.writeFileSync(path.join(dst, '.reverie', 'ns.k.sub.json'), JSON.stringify({ value: 'hidden', meta: { created: 1, updated: 1 } }));
+    const name = Object.keys(exported(out('imp-e.json')).replies).find(n => n.startsWith('arch.api@'))!;
+    const file = { entries: {}, replies: { [`ns.k.sub${name.slice(name.indexOf('@'))}`]: exported(out('imp-e.json')).replies[name] } };
+    fs.writeFileSync(out('imp-hidden.json'), JSON.stringify(file));
+    expect(ok(['data', 'import', 'all', out('imp-hidden.json'), '--merge', '--preview'], dst)).toContain('[add]    ns.k.sub: 1 reply');
+    expect(ok(['data', 'import', 'all', out('imp-hidden.json'), '--merge', '-f'], dst)).toContain('1 reply added');
+    expect(threadKeys(repliesOf(dst))).toEqual(['ns.k.sub']);
   });
 
   it('a bare entries file holds a namespace named replies, not threads', () => {
@@ -267,5 +300,19 @@ describe('reverie_export / reverie_import', () => {
     expect(text(refused)).toMatch(/will hold no entry: "arch.api"/);
     expect(listed(repliesOf(dst))).toEqual(listed(repliesOf(src)));
     expect(text(await d.call('reverie_get', { key: 'arch.api' }))).toContain('still true');
+  });
+
+  it('scope "global" writes the replies to the global store; bare data typed entries holds a replies namespace', async () => {
+    ok(['data', 'export', 'entries', '-o', out('imp-e.json')]);
+    const file = exported(out('imp-e.json'));
+    const d = await server(dst);
+    const r = await d.call('reverie_import', { data: file, type: 'entries', scope: 'global' });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(listed(globalReplies())).toEqual(listed(repliesOf(src)));
+    expect(listed(repliesOf(dst))).toEqual([]);
+    const bare = await d.call('reverie_import', { data: { replies: { x: 'y' } }, type: 'entries' });
+    expect(bare.isError, text(bare)).toBeFalsy();
+    expect(text(await d.call('reverie_get', { key: 'replies.x' }))).toContain('y');
+    expect(listed(repliesOf(dst))).toEqual([]);
   });
 });

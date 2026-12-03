@@ -168,6 +168,12 @@ export function tryUnwrapImport(obj: Record<string, unknown>, currentVersion: st
       }
     }
     payload[REPLIES_SECTION] = section;
+  } else if (carriesReplies(type) && typeof env.repliesSha256 === 'string' && env.repliesSha256) {
+    // The export had replies and the file has none: they were taken out,
+    // which `sha256` (over the other sections) cannot see (review R1).
+    throw new Error(
+      `Envelope lists repliesSha256 but the file has no '${REPLIES_SECTION}' section — the replies have been removed since export.`
+    );
   }
 
   const warnings: string[] = [];

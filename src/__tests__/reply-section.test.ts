@@ -24,6 +24,7 @@ import {
   planReplyImport,
   previewReplyLines,
   repliesGoingWithReplace,
+  notAddedNotes,
   repliesToAdd,
 } from '../utils/replySection';
 
@@ -92,6 +93,14 @@ describe('the envelope: replies hashed apart', () => {
     const w = JSON.parse(JSON.stringify(wrapExport({ type: 'all', scope: 'project', includesEncrypted: false, payload, replies, version: '1.4.0' }))) as Record<string, Record<string, ReplyFile>>;
     w.replies[Object.keys(replies)[0]].reply = 'changed';
     expect(() => tryUnwrapImport(w, '1.4.0')).toThrow(/repliesSha256 mismatch/);
+  });
+
+  it('refuses a file whose replies were taken out while their hash stayed (review R1)', () => {
+    const w = JSON.parse(JSON.stringify(wrapExport({ type: 'entries', scope: 'project', includesEncrypted: false, payload, replies, version: '1.4.0' }))) as Record<string, unknown>;
+    delete w.replies;
+    expect(() => tryUnwrapImport(w, '1.4.0')).toThrow(/no 'replies' section — the replies have been removed/);
+    // The other sections' hash is untouched: 1.3.0 never sees a difference.
+    expect((w.$reverie as Record<string, unknown>).sha256).toBe(computePayloadHash(payload));
   });
 
   it('refuses a replies section that is not an object, and ignores one on a type that carries no entries', () => {
@@ -179,6 +188,8 @@ describe('planReplyImport', () => {
     const [gone, hiddenGone] = plant(store, ['old.k'], ['old.k.sub']);
     expect(() => planReplyImport(store, [r('old.k')], true, current, { arch: { api: 'a' } })).toThrow(/"old.k"/);
     expect(planReplyImport(store, [r('arch.api')], true, current, { arch: { api: 'a' } })).toEqual([gone, hiddenGone].sort());
+    // A replace removes the entries stored under another entry: they own nothing after it.
+    expect(() => planReplyImport(store, [r('old.k.sub')], true, current, { arch: { api: 'a' }, old: { k: 'o' } })).toThrow(/"old.k.sub"/);
     const unreadable = [{ kind: 'entry' as const, key: 'old.k', path: '/x', reason: 'parse' as const }];
     expect(planReplyImport(store, [r('old.k')], true, { ...current, unreadable }, { arch: { api: 'a' } })).toEqual([hiddenGone]);
   });
@@ -238,6 +249,16 @@ describe('writing what an import brings', () => {
     const out = applyReplyImport(store, [gone], [{ name: n, key: 'arch.api', file: fileFor() }]);
     expect(out.removed.done).toBe(1);
     expect(listed(store)).toEqual([n]);
+  });
+});
+
+describe('notAddedNotes', () => {
+  it('says once what every reply shares, and names each one otherwise', () => {
+    const dir = path.join(store, REPLIES_DIR);
+    const shared = [{ path: path.join(dir, 'a'), reason: 'not a directory' }, { path: path.join(dir, 'b'), reason: 'not a directory' }];
+    expect(notAddedNotes(shared)).toHaveLength(1);
+    expect(notAddedNotes(shared)[0]).toMatch(/^2 replies were not written to .*_replies: not a directory\./);
+    expect(notAddedNotes([shared[0], { ...shared[1], reason: 'EACCES' }])).toHaveLength(2);
   });
 });
 

@@ -16,7 +16,7 @@ import { resetSections, type ResetSection } from '../utils/resetSections';
 import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, replyNotAddedNote, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
 } from '../utils/replySection';
 import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
 import type { CodexData } from '../types';
@@ -63,6 +63,15 @@ function resolveScope(options: { global?: boolean | undefined, project?: boolean
     return 'project';
   }
   return undefined;
+}
+
+/** The store a write in `scope` goes to, or undefined when it refuses (#99). */
+function writtenStoreOf(scope: Scope | undefined): 'project' | 'global' | undefined {
+  try {
+    return resolveScopeForWrite(scope);
+  } catch {
+    return undefined;
+  }
 }
 
 /** #186 slice 10: the export's `replies` section, saying which reply files it left out. */
@@ -364,6 +373,24 @@ export async function importData(type: string, file: string, options: ImportOpti
       return;
     }
 
+    // #186 slice 10 (review R3): a reply section the apply would refuse is
+    // refused before a replace's backup, so a refusal leaves no backup behind
+    // (or rotates an older one out). Asked of the store the write resolves
+    // to; when there is none, the backup and the write refuse as before. The
+    // apply decides again under the store's lock.
+    if (!options.merge && repliesSection) {
+      const target = writtenStoreOf(scope);
+      if (target !== undefined) {
+        try {
+          if (entriesSection) validateImportEntries(entriesSection);
+          previewReplies(entriesSection, repliesSection, false, target);
+        } catch (err) {
+          printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
+          return;
+        }
+      }
+    }
+
     // Auto-backup before destructive import (replace, not merge). If the
     // backup throws, abort — a destructive import with no rollback point
     // is exactly the failure mode #74 was filed to prevent.
@@ -450,8 +477,8 @@ export async function importData(type: string, file: string, options: ImportOpti
     if (entriesSection) printSuccess(`Entries ${options.merge ? 'merged' : 'imported'} successfully`);
     if (replyOutcome.removed.done > 0) printSuccess(removedRepliesLine(replyOutcome.removed.done));
     for (const l of replyOutcome.removed.left) printWarning(replyLeftNote(l));
-    if (replies.length > 0) printSuccess(addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present));
-    for (const l of replyOutcome.added.left) printWarning(replyNotAddedNote(l));
+    if (replyOutcome.added.added + replyOutcome.added.present > 0) printSuccess(addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present));
+    for (const note of notAddedNotes(replyOutcome.added.left)) printWarning(note);
     // #305 L20: the entries hidden under another entry that the replace deleted.
     if (hiddenRemoved.length > 0) {
       printWarning(`The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`);

@@ -51,7 +51,7 @@ import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, replyNotAddedNote, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
 } from "./utils/replySection";
 import { exportedReplies, previewReplies, writtenReplyDir } from "./replyData";
 import { threadFor, threadLines } from "./utils/threadView";
@@ -1884,8 +1884,8 @@ server.tool(
       const replyNotes = [
         ...(replyOutcome.removed.done > 0 ? [`\n${removedRepliesLine(replyOutcome.removed.done)}.`] : []),
         ...replyOutcome.removed.left.map(l => `\nwarning: ${replyLeftNote(l)}`),
-        ...(replies.length > 0 ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present)}.`] : []),
-        ...replyOutcome.added.left.map(l => `\nwarning: ${replyNotAddedNote(l)}`),
+        ...(replyOutcome.added.added + replyOutcome.added.present > 0 ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present)}.`] : []),
+        ...notAddedNotes(replyOutcome.added.left).map(note => `\nwarning: ${note}`),
       ].join('');
 
       const warningPrefix = envelopeWarnings.length > 0 ? envelopeWarnings.map(w => `⚠ ${w}\n`).join('') : '';

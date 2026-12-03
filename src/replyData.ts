@@ -10,6 +10,7 @@ import { resolveScopeForWrite } from './projectResolution';
 import { debug } from './utils/debug';
 import { deepMerge } from './utils/deepMerge';
 import { entriesUnderEntries, storedKeysOf } from './utils/keyCollision';
+import { pruneEmptyBranches } from './utils/importSections';
 import { expandFlatKeys, flattenObject } from './utils/objectPath';
 import { replyStoreDir } from './utils/replyStoreDirs';
 import {
@@ -75,8 +76,10 @@ export function previewReplies(
   // #267: the entries stored under another entry, which the tree cannot show.
   const hidden = [...entriesUnderEntries(storedKeysOf(written)).keys()];
   const incoming = entriesSection ? expandFlatKeys(entriesSection) as CodexData : undefined;
+  // A merge drops empty groups first, as computeImportSections does: `{"x": {}}`
+  // over a leaf `x` leaves `x` there (review R2).
   const next = incoming === undefined ? undefined
-    : replace ? incoming : deepMerge(structuredClone(entries), incoming) as CodexData;
+    : replace ? incoming : deepMerge(structuredClone(entries), pruneEmptyBranches(incoming)) as CodexData;
   const going = planReplyImport(dir, replies, replace, { entries, hidden, unreadable: listUnreadableFiles(written) }, next);
   const lines = previewReplyLines(repliesToAdd(dir, replies), going);
   return lines.add.length > 0 || lines.remove.length > 0 ? lines : undefined;
