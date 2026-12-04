@@ -11,6 +11,51 @@
 
 import { createRequire } from 'node:module';
 import { mockNameView, resolutionOver } from './helpers/resolverMocks';
+import * as realMcpSdk from '@modelcontextprotocol/sdk/server/mcp.js';
+import * as realStdioSdk from '@modelcontextprotocol/sdk/server/stdio.js';
+import * as realChildProcess from 'child_process';
+import * as realFs from 'fs';
+import * as realStorage from '../storage';
+import * as realAlias from '../alias';
+import * as realConfirm from '../confirm';
+import * as realAutoBackup from '../utils/autoBackup';
+import * as realPaths from '../utils/paths';
+import * as realStore from '../store';
+import * as realEntryIdentity from '../utils/entryIdentity';
+import * as realFormatting from '../formatting';
+import * as realConfig from '../config';
+import * as realTelemetry from '../utils/telemetry';
+import * as realAudit from '../utils/audit';
+import * as realDeepMerge from '../utils/deepMerge';
+import { registerReplyStoreDirs } from '../utils/replyStoreDirs';
+
+// #305 F96: the modules this file mocks, as they are before it does (vi.mock
+// runs in source order, after these copies), to put back after it. A `bun
+// test` run without --isolate takes the next file in this process, which
+// would otherwise read these mocks: mcp-integration's own fs, and
+// concurrent-writers-mcp's real store.
+const realModules: Record<string, Record<string, unknown>> = {
+  '@modelcontextprotocol/sdk/server/mcp.js': { ...realMcpSdk },
+  '@modelcontextprotocol/sdk/server/stdio.js': { ...realStdioSdk },
+  child_process: { ...realChildProcess },
+  fs: { ...realFs },
+  '../storage': { ...realStorage },
+  '../alias': { ...realAlias },
+  '../confirm': { ...realConfirm },
+  '../utils/autoBackup': { ...realAutoBackup },
+  '../utils/paths': { ...realPaths },
+  '../store': { ...realStore },
+  '../utils/entryIdentity': { ...realEntryIdentity },
+  '../formatting': { ...realFormatting },
+  '../config': { ...realConfig },
+  '../utils/telemetry': { ...realTelemetry },
+  '../utils/audit': { ...realAudit },
+  '../utils/deepMerge': { ...realDeepMerge },
+};
+// The copies loaded the real store, which registered its directories for
+// reply threads. This suite's store is mocked and has none, as when nothing
+// loads the real one; the teardown puts the real store's back.
+registerReplyStoreDirs(() => undefined as unknown as string);
 
 type ToolHandler = (params: any) => Promise<any>;
 // Was vi.hoisted (#112) — bun:test has no equivalent, but doesn't need
@@ -431,6 +476,8 @@ beforeAll(async () => {
 afterAll(() => {
   const require = createRequire(import.meta.url);
   delete require.cache[require.resolve('../mcp-server')];
+  for (const [id, exports] of Object.entries(realModules)) vi.mock(id, () => exports);
+  registerReplyStoreDirs(realStore.storeDirOf);
 });
 
 describe('MCP Server - Advanced Tests', () => {
