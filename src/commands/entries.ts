@@ -11,6 +11,7 @@ import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessT
 import { CodexValue } from '../types';
 import { displayTree } from '../formatting';
 import { color } from '../formatting';
+import { indentValue } from '../utils/wordWrap';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
 import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, assertAliasMapsReadable, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
@@ -362,7 +363,8 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     if (options.source) {
       process.stderr.write(color.gray('$ ') + color.white(value) + '\n');
     } else {
-      console.log(color.gray('$ ') + color.white(value));
+      // #305 F54: the command's further lines indented (indentValue).
+      console.log(color.gray('$ ') + color.white(indentValue(value)));
     }
 
     if (options.dry) {
@@ -988,7 +990,7 @@ function displayFlatEntries(flat: Record<string, string>, aliasMap: Record<strin
     return;
   }
 
-  displayEntries(entries as Record<string, string>, aliasMap);
+  displayEntries(entries as Record<string, string>, aliasMap, !!options.source);
 }
 
 function jsonFlatEntries(data: Record<string, string> | Record<string, CodexValue>, source: boolean | undefined, from: EntryStore, strict = false): Record<string, string> {
@@ -1314,7 +1316,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     if (options.plain) {
       console.log(decryptedDisplay);
     } else {
-      displayEntries({ [key]: decryptedDisplay }, aliasMap);
+      displayEntries({ [key]: decryptedDisplay }, aliasMap, !!options.source);
     }
     showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text', lookupScope);
     return;
@@ -1355,7 +1357,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     return;
   }
 
-  displayEntries({ [key]: displayValue }, aliasMap);
+  displayEntries({ [key]: displayValue }, aliasMap, !!options.source);
 
   // Staleness warning for CLI users
   const meta = options.global ? loadMeta('global') : loadMetaMerged();

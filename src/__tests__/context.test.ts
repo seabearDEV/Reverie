@@ -128,3 +128,35 @@ describe('keys named like prototype members on the front page (#305 F20)', () =>
     expect(getStalenessTag('valueOf', { 'project.name': Date.now() })).toBe(' [untracked]');
   });
 });
+
+// #305 F54: a text page (MCP, the CLI without -p) prints a value's further
+// lines indented two spaces, and a carriage return as a line break; it is
+// sized as printed. -p and --json print values as stored, and are sized so.
+describe('a text page sizes a value\'s further lines as printed (#305 F54)', () => {
+  const page = { 'project.a': `one\n${'two '.repeat(50)}\r${'three '.repeat(50)}`, 'project.b': 'b' };
+  const opts = (budgetBytes: number, textPage: boolean): ComposeOptions => ({
+    tier: 'standard', meta: {}, aliases: {}, budgetBytes, gistChars: 160, hints: MCP_HINTS, textPage,
+  });
+  const demoted = (budget: number, textPage: boolean) => composeContext(page, opts(budget, textPage)).demoted.length > 0;
+  /** The smallest budget the page fits without a demotion. */
+  const fits = (textPage: boolean): number => {
+    let lo = 1, hi = 100_000;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (demoted(mid, textPage)) lo = mid + 1; else hi = mid;
+    }
+    return hi;
+  };
+
+  it('two further lines cost the text page four bytes more; the exact page is sized as before', () => {
+    const exact = fits(false);
+    expect(fits(true)).toBe(exact + 4);
+    expect(demoted(exact, true)).toBe(true);
+    expect(demoted(exact, false)).toBe(false);
+  });
+
+  it('the payload keeps the value as stored (JSON result.entries)', () => {
+    const p = composeContext(page, opts(100_000, true));
+    expect(p.full['project.a']).toBe(page['project.a']);
+  });
+});

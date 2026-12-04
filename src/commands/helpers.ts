@@ -5,7 +5,7 @@ import { color } from '../formatting';
 import { buildKeyToAliasMap } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
-import { interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
+import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
@@ -56,7 +56,8 @@ export function displayKeys(keys: string[], keyToAliasMap?: Record<string, strin
   }
 }
 
-export function displayEntries(entries: Record<string, string>, keyToAliasMap?: Record<string, string>): void {
+/** `exact` (--source): a value's lines break at its newlines only, as stored (#305 F54). */
+export function displayEntries(entries: Record<string, string>, keyToAliasMap?: Record<string, string>, exact = false): void {
   const aliasMap = keyToAliasMap ?? buildKeyToAliasMap();
   // Lower-cased: the run gate matches a flag by name, case aside. It also
   // matches one whose name opens the same entry file (confirm.ts); the tag
@@ -67,7 +68,8 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
     const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;   // #305 F21, as in displayKeys
     const confirmTag = confirmKeys.has(key.toLowerCase()) ? ` ${color.red('[confirm]')}` : '';
     const displayed = isEncrypted(value) ? '[encrypted]' : interpretEscapes(value);
-    const lines = displayed.split('\n');
+    // #305 F54: a carriage return breaks a line too, as in a thread.
+    const lines = displayed.split(exact ? '\n' : VALUE_LINE_BREAK);
 
     const prefix = alias
       ? `${colorizedPath} ${color.blue('(' + alias + ')')}${confirmTag}:`

@@ -7,6 +7,7 @@ import { UnreadableFile, bootstrapListed, bootstrapUnreadableLines, displayPath,
 import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
+import { indentValue } from '../utils/wordWrap';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
 import { handoffStoreOf, isHandoffKey } from '../reply';
 import { shownReplyText, threadFor } from '../utils/threadView';
@@ -219,6 +220,12 @@ export interface ComposeOptions {
   budgetBytes: number;
   gistChars: number;
   hints: SurfaceHints;
+  /**
+   * #305 F54: the page is text (MCP, the CLI without -p): a value's further
+   * lines print indented and a carriage return breaks a line (indentValue),
+   * and the budget sizes them so. -p and --json print values as stored.
+   */
+  textPage?: boolean | undefined;
   /** Surface-specific fixed bytes outside the shared estimate (MCP header line). */
   extraOverheadBytes?: number | undefined;
   /** Store files that exist but do not parse (#215). Rendered first, counted against the budget. */
@@ -459,7 +466,7 @@ export function handoffPostKey(flat: Record<string, string>): string {
 
 /** The handoff banner of a front page: the post (under `postKey`) and the notes, the others gisted as index lines are. */
 function handoffBannerOf(flat: Record<string, string>, meta: Record<string, number>, notes: readonly HandoffNote[] | undefined,
-  gistChars: number, getHint: string, postKey: string): HandoffBanner | undefined {
+  gistChars: number, getHint: string, postKey: string, textPage: boolean): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
     gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
@@ -467,6 +474,7 @@ function handoffBannerOf(flat: Record<string, string>, meta: Record<string, numb
     show: shownReplyText,
     getHint,
     postKey,
+    breakAtCr: textPage,
   });
 }
 
@@ -479,7 +487,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // banner does not show stays an ordinary entry line, so nothing is hidden.
   const postKey = handoffPostKey(flat);
   const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars,
-    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY), postKey);
+    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY), postKey, opts.textPage === true);
   const entries: Record<string, string> = { ...flat };
   const handoffValue = handoff?.value;
   if (handoff?.showsPost) delete entries[postKey];
@@ -536,10 +544,12 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // priority order.
   if (opts.tier !== 'full') {
     const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
+    // Sized as printed (#305 F54): a text page indents a value's further lines.
+    const shown = (text: string): string => (opts.textPage === true ? indentValue(text) : text);
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
-      if (Object.hasOwn(full, k)) display[k] = full[k];
-      else if (Object.hasOwn(index, k)) display[k] = formatIndexText(index[k]);
+      if (Object.hasOwn(full, k)) display[k] = shown(full[k]);
+      else if (Object.hasOwn(index, k)) display[k] = shown(formatIndexText(index[k]));
     }
     const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
@@ -560,7 +570,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
 
     const demotion = demoteToFitBudget(
-      display, Object.keys(full), (k) => formatIndexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes, postKey);
+      display, Object.keys(full), (k) => shown(formatIndexText(indexOf(fullRaw[k]))), ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of demotion.demotedKeys) {
       index[k] = indexOf(fullRaw[k]);
       delete full[k];
@@ -570,7 +580,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     // Narrowed entries are written back into `index`: the lines and the JSON
     // index render from it, not from the sizing map.
     const shrink = shrinkIndexToFitBudget(
-      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars);
+      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars, shown);
     Object.assign(index, shrink.narrowed);
     gistChars = shrink.gistChars;
     if (gistChars !== opts.gistChars) {
@@ -787,8 +797,9 @@ export function computeContextSizes(
   const byNs = new Map<string, { entries: number; bytes: number; shape: 'full' | 'index' }>();
   let totalBytes = 0;
   const add = (k: string, text: string, shape: 'full' | 'index'): void => {
-    // Byte cost as rendered in a bootstrap response: "key: text\n".
-    const bytes = Buffer.byteLength(`${k}: ${text}\n`, 'utf8');
+    // Byte cost as rendered in a bootstrap response: "key: text\n", the
+    // text page's (#305 F54: a value's further lines indented).
+    const bytes = Buffer.byteLength(`${k}: ${indentValue(text)}\n`, 'utf8');
     const ns = namespaceOf(k);
     const agg = byNs.get(ns) ?? { entries: 0, bytes: 0, shape };
     agg.entries += 1;
@@ -833,7 +844,7 @@ export function computeContextSizeReport(
 ): ContextSizeReport {
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
   const postKey = handoffPostKey(flat);
-  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope), postKey);
+  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope), postKey, true);
   const aliases = loadAliases(scope);
   const entries = handoff?.showsPost ? { ...flat } : flat;
   if (handoff?.showsPost) delete entries[postKey];
@@ -991,6 +1002,7 @@ export function showContext(options: ContextOptions = {}): void {
     budgetBytes: resolveBootstrapBudget(),
     gistChars: resolveGistChars(),
     hints,
+    textPage: !options.plain && !isJsonMode(),
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
     threads,
@@ -1074,7 +1086,7 @@ export function showContext(options: ContextOptions = {}): void {
     if (options.plain) {
       console.log(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
     } else {
-      console.log(`${color.cyan(line.key)}: ${line.text}${line.ageTag ? color.yellow(line.ageTag) : ''}${line.replyTag ? color.gray(line.replyTag) : ''}`);
+      console.log(`${color.cyan(line.key)}: ${indentValue(line.text)}${line.ageTag ? color.yellow(line.ageTag) : ''}${line.replyTag ? color.gray(line.replyTag) : ''}`);
     }
   }
 

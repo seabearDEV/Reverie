@@ -117,6 +117,11 @@ export interface HandoffBannerOptions {
    * this module cannot import foldReplyKey). Defaults to HANDOFF_KEY.
    */
   postKey?: string | undefined;
+  /**
+   * #305 F54: a post's carriage return breaks a line, as a note's does: a
+   * text page (indentValue). -p prints the post's lines as stored.
+   */
+  breakAtCr?: boolean | undefined;
 }
 
 interface Candidate {
@@ -185,10 +190,11 @@ export function buildHandoffBanner(
   // Indent each line of the value so the banner visually groups. Multi-line
   // handoffs are common — agents write paragraphs, not one-liners. A note's
   // carriage return breaks a line, as in a thread (threadView.ts): on a
-  // terminal it would put what follows at the start of the line.
+  // terminal it would put what follows at the start of the line. So does a
+  // post's on a text page (#305 F54).
   const leadText = lead === undefined ? undefined : (opts.show ?? (t => t))(lead.text);
   const leadLines = lead === undefined || leadText === undefined ? []
-    : [header, ...(lead.from === 'note' ? leadText.split(/\r\n|\r|\n/) : leadText.split('\n')).map(l => `  ${l}`)];
+    : [header, ...(lead.from === 'note' || opts.breakAtCr === true ? leadText.split(/\r\n|\r|\n/) : leadText.split('\n')).map(l => `  ${l}`)];
 
   const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
   const others: HandoffEarlier[] = [...(post ? [post] : []), ...notes]

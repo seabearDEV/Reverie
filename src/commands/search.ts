@@ -87,8 +87,9 @@ function displaySearchResults(
         setNestedValue(matchesObj, key, options.keys ? '' : dataMatches[key]);
       });
       // The values are interpolated already, each in its own store (#280):
-      // shown as they are, not resolved a second time.
-      displayTree(matchesObj, buildKeyToAliasMap(aliases), '', '', false, searchTerm, true);
+      // shown as they are, not resolved a second time. A carriage return
+      // breaks a line (#305 F54): this is not --source's exact output.
+      displayTree(matchesObj, buildKeyToAliasMap(aliases), '', '', false, searchTerm, true, false, undefined, 'project', true);
     } else {
       Object.entries(dataMatches).forEach(([key, value]) => {
         if (options.keys) console.log(highlightMatch(key, searchTerm));

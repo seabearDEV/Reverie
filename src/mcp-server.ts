@@ -70,6 +70,7 @@ import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationP
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
+import { indentValue } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
 import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
@@ -761,7 +762,7 @@ server.tool(
               const flat = flattenObject(sData, '', depth);
               const showValues = values ?? false;
               if (showValues) {
-                const lines = Object.entries(flat).map(([k, v]) => `  ${k}: ${isEncrypted(v) ? '[encrypted]' : v}`);
+                const lines = Object.entries(flat).map(([k, v]) => `  ${k}: ${isEncrypted(v) ? '[encrypted]' : indentValue(v, '  ')}`);
                 sections.push(lines.join("\n"));
               } else {
                 sections.push(Object.keys(flat).map(k => `  ${k}`).join("\n"));
@@ -786,7 +787,7 @@ server.tool(
           } else {
             const flat = flattenObject(data, '', depth);
             if (showValues) {
-              const lines = Object.entries(flat).map(([k, v]) => `${k}: ${isEncrypted(v) ? '[encrypted]' : v}`);
+              const lines = Object.entries(flat).map(([k, v]) => `${k}: ${isEncrypted(v) ? '[encrypted]' : indentValue(v)}`);
               sections.push(lines.join("\n"));
             } else {
               sections.push(Object.keys(flat).join("\n"));
@@ -870,7 +871,8 @@ server.tool(
         const replyLines = threadLines(thread.replies);
         // #227: a thread due for a fold says so under it, with what to call.
         if (threadFoldDue(resolvedKey, thread.replies, lookupScope)) replyLines.push(foldDueNote(resolvedKey, threadStore, 'mcp'));
-        const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
+        // #305 F54: a value's further lines indented, so none reads as a reply or a warning.
+        const response = textResponse(`${resolvedKey}: ${typeof display === 'string' ? indentValue(display) : display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
         return response;
       }
@@ -886,7 +888,7 @@ server.tool(
         const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, found.store);
         const lines = Object.entries(interpFlat).map(([k, v]) => {
           const strVal = typeof v === 'string' ? v : JSON.stringify(v);
-          return `${k}: ${isEncrypted(strVal) ? '[encrypted]' : strVal}`;
+          return `${k}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal)}`;
         });
         // #202: name what came back as written; past ten, count the rest.
         for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
@@ -1221,7 +1223,7 @@ server.tool(
           if (keyMatch || valueMatch) {
             // keysOnly is a projection too (#127): the caller asked to match
             // on keys, so don't make them pay for the values in the response.
-            results.push(keysOnly ? k : `${k}: ${encrypted ? '[encrypted]' : v}`);
+            results.push(keysOnly ? k : `${k}: ${encrypted ? '[encrypted]' : indentValue(String(v))}`);
           }
         }
       }
@@ -1374,7 +1376,10 @@ function runGated(
   // alias map cannot be read. The caller decides it (unreadableGlobalAliasesFor).
   if (opts.aliasesUnread !== undefined) needsConfirm = true;
 
-  if (opts.dry) return textResponse(`$ ${command}`);
+  // #305 F54: what the text shows. `command` itself is what the token
+  // approves and stays as stored.
+  const shown = indentValue(command);
+  if (opts.dry) return textResponse(`$ ${shown}`);
 
   if (needsConfirm && !opts.force) {
     const fingerprint = runFingerprint(command, runs, trace);
@@ -1384,7 +1389,7 @@ function runGated(
       + (unusedWhy === '' ? '' : `${unusedWhy.charAt(0).toUpperCase()}${unusedWhy.slice(1)}.\n`)
       + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`);
     const prompt = () =>
-      `⚠ This command requires confirmation before execution:\n$ ${command}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
+      `⚠ This command requires confirmation before execution:\n$ ${shown}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
     if (opts.confirm_token) {
       const approved = consumeConfirmToken(opts.confirm_token, key);
       if (!approved) {
@@ -1418,12 +1423,12 @@ function runGated(
       shell: process.env.SHELL ?? "/bin/sh",
       timeout: 30000,
     });
-    return textResponse(`$ ${command}\n${stdout}`);
+    return textResponse(`$ ${shown}\n${stdout}`);
   } catch (err: unknown) {
     if (err && typeof err === "object" && "status" in err) {
       const execErr = err as { status: number; stderr?: string };
       return errorResponse(
-        `$ ${command}\nCommand failed (exit ${execErr.status}): ${execErr.stderr ?? ""}`
+        `$ ${shown}\nCommand failed (exit ${execErr.status}): ${execErr.stderr ?? ""}`
       );
     }
     return errorResponse(`Error running command: ${String(err)}`);
@@ -1796,26 +1801,28 @@ server.tool(
         // #305 F69: own keys only, as the CLI's computeDiff: `key in` is
         // true for `toString` in any plain object.
         const has = Object.hasOwn;
+        // #305 F54: a value's further lines start past the rows' own indent.
+        const shown = (v: string): string => indentValue(String(v), '  ');
         const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean): string[] => {
           const result: string[] = [];
           if (doMerge) {
             const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
             for (const key of [...allKeys].sort()) {
               if (has(incoming, key) && !has(current, key)) {
-                result.push(`  [add]    ${key}: ${incoming[key]}`);
+                result.push(`  [add]    ${key}: ${shown(incoming[key])}`);
               } else if (has(incoming, key) && has(current, key) && current[key] !== incoming[key]) {
-                result.push(`  [modify] ${key}: ${current[key]} → ${incoming[key]}`);
+                result.push(`  [modify] ${key}: ${shown(current[key])} → ${shown(incoming[key])}`);
               }
             }
           } else {
             for (const key of Object.keys(current).sort()) {
               if (!has(incoming, key) || current[key] !== incoming[key]) {
-                result.push(`  [remove] ${key}: ${current[key]}`);
+                result.push(`  [remove] ${key}: ${shown(current[key])}`);
               }
             }
             for (const key of Object.keys(incoming).sort()) {
               if (!has(current, key) || current[key] !== incoming[key]) {
-                result.push(`  [add]    ${key}: ${incoming[key]}`);
+                result.push(`  [add]    ${key}: ${shown(incoming[key])}`);
               }
             }
           }
@@ -2118,6 +2125,7 @@ server.tool(
         budgetBytes: resolveBootstrapBudget(),
         gistChars: resolveGistChars(),
         hints: MCP_HINTS,
+        textPage: true,
         extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
@@ -2163,7 +2171,7 @@ server.tool(
       }
 
       for (const line of contextLines(payload, meta)) {
-        lines.push(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
+        lines.push(`${line.key}: ${indentValue(line.text)}${line.ageTag}${line.replyTag}`);
       }
 
       if (Object.keys(aliases).length > 0) {

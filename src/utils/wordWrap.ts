@@ -8,6 +8,24 @@ export function interpretEscapes(str: string): string {
   });
 }
 
+/** Where a stored value's lines break on a text surface: a carriage return alone too, as in a thread (threadView.ts). */
+export const VALUE_LINE_BREAK = /\r\n|\r|\n/;
+
+/**
+ * #305 F54: a stored value as a text surface prints it after a label of its
+ * own (`key: `, `$ `, `[add] key: `) on a line starting at `indent`: each
+ * further line of the value indented two spaces past that (an empty one
+ * stays empty), so no text in a value starts a line the way the surface's
+ * own lines do — a reply, a `warning:`, a confirm_token, a diff row. A
+ * carriage return breaks a line as a newline does: at a terminal it would
+ * return to the start of the line and print over it. Output that gives the
+ * value exactly (--json, -p, --source) does not use this.
+ */
+export function indentValue(value: string, indent = ''): string {
+  const [first, ...rest] = value.split(VALUE_LINE_BREAK);
+  return [first, ...rest.map(line => (line === '' ? '' : `${indent}  ${line}`))].join('\n');
+}
+
 // Matching the ESC control character is the whole point here (ANSI SGR codes).
 // eslint-disable-next-line no-control-regex
 const ANSI_REGEX = /\x1b\[[0-9;]*m/g;

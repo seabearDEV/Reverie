@@ -1,5 +1,6 @@
 import { loadData, getValue, setValue, handleError, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from '../storage';
 import { color } from '../formatting';
+import { indentValue } from '../utils/wordWrap';
 import fs from 'fs';
 import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../alias';
 import { loadConfirmKeys } from '../confirm';
@@ -650,10 +651,12 @@ function computeDiff(current: Record<string, string>, incoming: Record<string, s
 
 /** A change's preview line. */
 function changeLine(c: ImportChange): string {
+  // #305 F54: a value's further lines start past the rows' own indent.
+  const shown = (v: string | undefined): string => indentValue(String(v), '  ');
   if (c.hiddenUnder !== undefined) return color.red(`  [remove] ${c.key} (hidden under '${c.hiddenUnder}')`);
-  if (c.op === 'add') return color.green(`  [add]    ${c.key}: ${c.to}`);
-  if (c.op === 'modify') return color.yellow(`  [modify] ${c.key}: ${c.from} → ${c.to}`);
-  return color.red(`  [remove] ${c.key}: ${c.from}`);
+  if (c.op === 'add') return color.green(`  [add]    ${c.key}: ${shown(c.to)}`);
+  if (c.op === 'modify') return color.yellow(`  [modify] ${c.key}: ${shown(c.from)} → ${shown(c.to)}`);
+  return color.red(`  [remove] ${c.key}: ${shown(c.from)}`);
 }
 
 function showImportPreview(sections: {

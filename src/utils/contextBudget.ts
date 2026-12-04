@@ -337,6 +337,8 @@ export function shrinkIndexToFitBudget(
   fixedOverheadBytes: number,
   budgetBytes: number,
   startChars: number,
+  /** The index text as the page prints it (#305 F54: a text page indents a value's further lines). */
+  render: (text: string) => string = text => text,
 ): ShrinkDecision {
   const next: Record<string, string> = { ...display };
   let projected = fixedOverheadBytes;
@@ -352,7 +354,7 @@ export function shrinkIndexToFitBudget(
     let changed = false;
     for (const k of keys) {
       const entry = entryAt(k, rung);
-      const text = formatIndexText(entry);
+      const text = render(formatIndexText(entry));
       // Never lengthen a line: a short value rendered whole is cheaper than
       // its own "… [+12B]" marker, and stays whole.
       const saved = Buffer.byteLength(next[k], 'utf8') - Buffer.byteLength(text, 'utf8');
