@@ -133,6 +133,33 @@ describe('gitUserEmail', () => {
     expect(gitUserEmail(store)).toBe('repo@example.com');
   });
 
+  // #305 F50: a store reached through a symbolic link to a directory in the
+  // repository (RVR_PROJECT naming the link). The work-tree check walked the
+  // path as written only, found no `.git`, and a reply there was signed
+  // "unknown".
+  it("reads the repository's user.email through a symbolic link into it", () => {
+    // git with no GIT_* from the caller, no system config, the temp user
+    // config and a private home; passed, or Bun gives git the environment the
+    // process started with.
+    const env: Record<string, string | undefined> = { ...process.env, HOME: path.dirname(tmp) };
+    for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+    Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalConfig });
+    const git = (args: string[]) => expect(spawnSync('git', args, { env: env as NodeJS.ProcessEnv, stdio: 'ignore' }).status).toBe(0);
+    git(['init', '-q', tmp]);
+    git(['-C', tmp, 'config', 'user.email', 'repo@example.com']);
+    const sub = path.join(tmp, 'sub');
+    fs.mkdirSync(path.join(sub, '.reverie'), { recursive: true });
+    const link = path.join(path.dirname(tmp), 'link');
+    fs.symlinkSync(sub, link);
+    const saved = { ...process.env };
+    for (const k of Object.keys(process.env)) if (k.startsWith('GIT_') && !(vars as readonly string[]).includes(k)) delete process.env[k];
+    try {
+      expect(gitUserEmail(path.join(link, '.reverie'))).toBe('repo@example.com');
+    } finally {
+      for (const k of Object.keys(saved)) if (k.startsWith('GIT_')) process.env[k] = saved[k];
+    }
+  });
+
   it("falls back to the user's own git config inside a repository", () => {
     gitInit(tmp);
     fs.writeFileSync(globalConfig, '[user]\n\temail = global@example.com\n');
