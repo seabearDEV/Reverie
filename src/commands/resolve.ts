@@ -15,7 +15,9 @@ import { getBinaryName } from '../utils/binaryName';
 import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
-import { StoreFileChangedError, StoreUnreadableError, displayPath, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile } from '../utils/unreadable';
+import {
+  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, markUnreadableShown, outsideWorkTreeWayOut, shellWord, type UnreadableFile,
+} from '../utils/unreadable';
 
 export interface ResolveOptions {
   keep?: string | undefined;
@@ -58,7 +60,12 @@ function sideJson(c: EntryConflict, side: Side): Record<string, unknown> {
 }
 
 function gitAdd(c: Conflict): string {
-  return `\`git add ${displayPath(c.path)}\``;
+  return `\`${gitCommand('add', [c.path])}\``;
+}
+
+/** `git add` of the file and the replies directory beside it: the note is a new file there. */
+function gitAddWithNote(c: Conflict): string {
+  return `\`${gitCommand('add', [c.path, path.join(path.dirname(c.path), REPLIES_DIR)])}\``;
 }
 
 function scopeFlag(c: Conflict): string {
@@ -134,7 +141,7 @@ function showEntry(c: EntryConflict): unknown {
   lines.push('Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).');
   lines.push(c.from === 'markers'
     ? `\`${bin} resolve\` keeps neither side here: ${vcsWayOut(c)}.`
-    : `\`${bin} resolve${scopeFlag(c)} ${c.key} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
+    : `\`${bin} resolve${scopeFlag(c)} ${shellWord(c.key)} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
   console.log(lines.join('\n'));
   return result;
 }
@@ -164,8 +171,8 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
     if (written !== undefined) {
       const other: Side = side === 'ours' ? 'theirs' : 'ours';
       warn(`${sideName(c, side)} of '${c.key}' was written before the error below${written.note !== undefined
-        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it` : ''}. `
-        + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c)}.`);
+        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${bin} get${scopeFlag(c)} ${shellWord(c.key)}\` shows it` : ''}. `
+        + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? gitAddWithNote(c) : gitAdd(c)}.`);
     }
     throw replyWriteError(err, c);
   }
@@ -174,10 +181,10 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
   const result: Record<string, unknown> = { key: outcome.key, store: outcome.store, kept: side };
   if (outcome.note) result.note = { file: outcome.note.file, by: outcome.note.by, created: new Date(outcome.note.created).toISOString() };
   const said = outcome.note
-    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it.`
+    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${bin} get${scopeFlag(c)} ${shellWord(c.key)}\` shows it.`
     : 'Both sides held the same value, so no note was needed.';
   // The note is a new file under `_replies/`: committed with the post, or it stays on this clone.
-  const add = outcome.note ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c);
+  const add = outcome.note ? gitAddWithNote(c) : gitAdd(c);
   printSuccess(`Kept ${sideName(c, side)} of '${c.key}' in the ${c.store} store. ${said} Mark the file resolved: ${add}.`);
   if (isJsonMode()) setResult(result);
   return result;
@@ -208,7 +215,7 @@ function showDeleted(c: Extract<Conflict, { kind: 'deleted' }>, side: Side | und
   const changed: Side = c.deletedBy === 'ours' ? 'theirs' : 'ours';
   const message = `${displayPath(c.path)} has a modify/delete conflict: ${c.deletedBy} deleted '${c.key}' and ${changed} changed it. `
     + `There are no two values to choose between, so \`${bin} resolve\` writes nothing here. Which to keep is the user's call: `
-    + `keep the entry with ${gitAdd(c)}, or drop it with \`${bin} rm${scopeFlag(c)} ${c.key}\`, then \`git rm ${displayPath(c.path)}\`.`;
+    + `keep the entry with ${gitAdd(c)}, or drop it with \`${bin} rm${scopeFlag(c)} ${shellWord(c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
   if (side !== undefined) {
     printError(message, 'INVALID_INPUT');
     return undefined;

@@ -12,7 +12,7 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
+import { describeUnreadable, displayPath, gitCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, shellWord } from '../utils/unreadable';
 import { entriesUnderEntries, findCollidingPairs, findFormPairs, storedKeysOf } from '../utils/keyCollision';
 import fs from 'fs';
 import path from 'path';
@@ -277,10 +277,11 @@ function describeDeletion(d: UnmergedDeletion): string {
 function deletionFix(global: boolean, d?: UnmergedDeletion): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  const file = d ? displayPath(d.path) : '<file>';
+  // #305 F23, F51: one word per path, and `git -C` from outside the work tree; placeholders as they are.
+  const git = (verb: string): string => (d ? gitCommand(verb, [d.path]) : `git ${verb} <file>`);
   const base = d ? path.basename(d.path, '.json') : '<key>';
-  const drop = base.startsWith('_') ? `\`git rm ${file}\`` : `\`${bin} rm${g} ${base}\`, then \`git rm ${file}\``;
-  return `Which to keep is the user's call: keep the file with \`git add ${file}\`, or drop it with ${drop}.`;
+  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${bin} rm${g} ${d ? shellWord(base) : base}\`, then \`${git('rm')}\``;
+  return `Which to keep is the user's call: keep the file with \`${git('add')}\`, or drop it with ${drop}.`;
 }
 
 function orphanHeadline(n: number): string {

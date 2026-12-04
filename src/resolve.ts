@@ -33,7 +33,10 @@ import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
-import { StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
+import {
+  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, resolutionHint, shellWord,
+  type UnreadableFile,
+} from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal, threadTwins } from './reply';
 
@@ -228,8 +231,8 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
     // Each command runs in the store directory, its path relative to it:
     // `<commit>:<path>` is read from the repository's root, and a store
     // reached through a link is in git only from inside it (#338 E1, E3).
-    const git = `git -C ${displayRel(path.dirname(p))}`;
-    const name = `./${path.basename(p)}`;
+    const git = `git -C ${shellWord(displayRel(path.dirname(p)))}`;
+    const name = shellWord(`./${path.basename(p)}`);
     return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
       + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
       + `Which side to keep is the user's call: take each from git's history, never from the markers. `
@@ -247,8 +250,8 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
   const reason = why === 'index'
     ? 'git\'s stages for it are not two valid store files'
     : 'it is in a git work tree, and git did not list the store\'s unmerged files';
-  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
-    + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [p])}\` `
+    + `(or \`--theirs\`), then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
 }
 
 /** A file `resolve` found unreadable for another reason than a conflict: its own fix. */
@@ -314,7 +317,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
   const exists = fs.existsSync(typedPath) || hasLeaf(tree, name);
   if (stages !== undefined) {
     throw new ResolveRefusal(`'${name}' has no conflict markers left: git still lists ${displayRel(path.join(dir, onDisk))} as unmerged. `
-      + `If it holds what you want, mark it resolved: \`git add ${displayRel(path.join(dir, onDisk))}\`.`, 'INVALID_INPUT');
+      + `If it holds what you want, mark it resolved: \`${gitCommand('add', [path.join(dir, onDisk)])}\`.`, 'INVALID_INPUT');
   }
   throw new ResolveRefusal(exists ? `'${name}' has no merge conflict to resolve.` : `Entry '${name}' not found, and no conflicted file has that name.`,
     exists ? 'INVALID_INPUT' : 'NOT_FOUND');
@@ -508,7 +511,7 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
   if (differ) {
     if (!keyTakesReplies(conflict.key)) {
       throw new ResolveRefusal(`'${conflict.key}' is too long to take replies (over ${REPLY_KEY_MAX_BYTES} bytes), so the side not kept could not be saved as a note. `
-        + `Nothing was written. Keep a side through git: \`git checkout --${side} -- ${displayRel(conflict.path)}\`.`, 'INVALID_INPUT');
+        + `Nothing was written. Keep a side through git: \`${gitCommand(`checkout --${side} --`, [conflict.path])}\`.`, 'INVALID_INPUT');
     }
     const committer = resolveCommitter({ dir, configured: loadConfig().committer });
     const note = writeReply(dir, {

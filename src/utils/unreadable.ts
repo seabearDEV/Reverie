@@ -14,7 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
-import { inWorkTree } from './gitIndex';
+import { inWorkTree, workTreeTop } from './gitIndex';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -74,6 +74,46 @@ export function displayPath(p: string): string {
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
 }
 
+/**
+ * A key or a path as one word of a command the user pastes (#305 F23): as
+ * it is when every character is plain, else in POSIX single quotes, so a
+ * key such as `a b;echo x` is one argument and runs nothing.
+ */
+export function shellWord(s: string): string {
+  return /^[\p{L}\p{M}\p{N}@%+=:,./_-]+$/u.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * `git <verb> <files>` for the user to paste (#305 F23, F51), each path one
+ * word. From a working directory outside the work tree the files are in
+ * (a project named by RVR_PROJECT or reached through a link, a global
+ * store in a repository of its own), git would refuse their paths:
+ * `git -C <dir> <verb> ./<name>` instead, the form #338 uses, its paths
+ * relative to the first file's directory. `verb` may carry options
+ * (`checkout --ours --`).
+ */
+export function gitCommand(verb: string, files: string[]): string {
+  const dir = path.dirname(files[0]);
+  if (cwdOutsideWorkTree(dir)) {
+    return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => shellWord(`./${path.relative(dir, f)}`)).join(' ')}`;
+  }
+  return `git ${verb} ${files.map(f => shellWord(displayPath(f))).join(' ')}`;
+}
+
+/** Whether the working directory's real path is outside the work tree `dir` is in; false when `dir` is in none. */
+function cwdOutsideWorkTree(dir: string): boolean {
+  const top = workTreeTop(dir);
+  if (top === undefined) return false;
+  let cwd: string;
+  try {
+    cwd = fs.realpathSync(process.cwd());
+  } catch {
+    return false;
+  }
+  const rel = path.relative(top, cwd);
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
 function subject(f: UnreadableFile): string {
   if (f.kind === 'entry') return `entry '${f.key ?? path.basename(f.path, '.json')}'`;
   if (f.kind === 'reply') return f.key !== undefined ? `a reply to '${f.key}'` : 'the replies directory';
@@ -129,14 +169,15 @@ function conflictHint(f: UnreadableFile): string {
   const global = inGlobalStore(f);
   const g = global ? ' -G' : '';
   const outside = f.kind !== 'reply' && !inWorkTree(path.dirname(f.path));
+  const add = `\`${gitCommand('add', [f.path])}\``;
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
     if (outside) {
-      return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, but keeps neither here (it is not in a git work tree): `
+      return `Which side to keep is the user's call: \`${bin} resolve${g} ${shellWord(key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
         + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
     }
-    return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
-      + `keeps one and saves the other as a note in its thread; then \`git add ${p}\`.`;
+    return `Which side to keep is the user's call: \`${bin} resolve${g} ${shellWord(key)}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
+      + `keeps one and saves the other as a note in its thread; then ${add}.`;
   }
   if (f.kind === 'aliases') {
     if (outside) {
@@ -144,10 +185,10 @@ function conflictHint(f: UnreadableFile): string {
         + `${outsideWorkTreeWayOut('aliases', undefined, global, p)}.`;
     }
     return `\`${bin} resolve${g} _aliases\` merges both sides (where they disagree, which side wins is the user's call: \`--keep ours\` or \`theirs\`); `
-      + `then \`git add ${p}\`.`;
+      + `then ${add}.`;
   }
-  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag${outside ? '' : `; then \`git add ${p}\``}.`;
-  return gitConflictHint(p);
+  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag${outside ? '' : `; then ${add}`}.`;
+  return gitConflictHint(f.path);
 }
 
 /**
@@ -159,7 +200,7 @@ function conflictHint(f: UnreadableFile): string {
 export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm', key: string | undefined, global: boolean): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${bin} set${g} ${key ?? '<key>'} <value>\``;
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${bin} set${g} ${key !== undefined ? shellWord(key) : '<key>'} <value>\``;
   if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
   return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
 }
@@ -170,12 +211,12 @@ export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm', key: string 
  * control that tracks the store, else by hand.
  */
 export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases', key: string | undefined, global: boolean, p: string): string {
-  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${p}\` (or \`--theirs\`), `
+  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${shellWord(p)}\` (or \`--theirs\`), `
     + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
 }
 
-function gitConflictHint(p: string): string {
-  return `Which side to keep is the user's call: \`git checkout --ours -- ${p}\` (or \`--theirs\`), then \`git add ${p}\`.`;
+function gitConflictHint(file: string): string {
+  return `Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [file])}\` (or \`--theirs\`), then \`${gitCommand('add', [file])}\`.`;
 }
 
 /** The fix for conflicts named in one list: `resolve`, by key or sidecar name. */

@@ -589,6 +589,67 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
   });
 });
 
+// #305 F23, F51: the commands a hint prints are pasted as they are. A key
+// or a path holding a character a shell reads is one quoted word, and from a
+// working directory outside the store's work tree git is pointed at the
+// store (`git -C`), as a path from there is outside the repository git finds.
+describe('the commands the hints print run as printed', () => {
+  /** Run `cmd` in a shell from `cwd`, the CLI's own name standing for the built CLI. */
+  function sh(cmd: string, cwd: string, extra: Record<string, string> = {}) {
+    const r = spawnSync('sh', ['-c', cmd.replace(new RegExp(`^${BIN.replace('.', '\\.')} `), `bun '${CLI}' `)], { cwd, env: { ...env(), ...extra } });
+    return { status: r.status, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  }
+  const commands = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]).filter(c => c.startsWith('git ') || c.startsWith(`${BIN} `));
+
+  it('a key holding shell syntax is one word: nothing else runs (#305 F23)', () => {
+    const key = 'a b;echo x.c';
+    merge(() => put(key, 'base', T0), () => put(key, 'feat', T0 + HOUR), () => put(key, 'main', T0 + 2 * HOUR));
+    const shown = rvr(['resolve', key]);
+    expect(shown.stdout.split('\n').at(-2)).toBe(`\`${BIN} resolve 'a b;echo x.c' --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; `
+      + "then `git add '.reverie/a b;echo x.c.json'`.");
+    const hint = json(['get', key]).error!.message;
+    expect(commands(hint)).toEqual([`${BIN} resolve 'a b;echo x.c'`, "git add '.reverie/a b;echo x.c.json'"]);
+    // The resolve the hint names, with --keep, then the git add its success line names.
+    const kept = sh(`${commands(hint)[0]} --keep ours`, proj);
+    expect(kept.status).toBe(0);
+    expect(kept.stdout).toContain(`\`${BIN} get 'a b;echo x.c'\` shows it`);
+    const add = commands(kept.stdout).find(c => c.startsWith('git add'))!;
+    expect(add).toBe("git add '.reverie/a b;echo x.c.json' .reverie/_replies");
+    const added = sh(add, proj);
+    expect({ status: added.status, stdout: added.stdout }).toEqual({ status: 0, stdout: '' });
+    expect(git(['ls-files', '-u'])).toBe('');
+  });
+
+  it('from outside the work tree, by RVR_PROJECT or through a link: git -C the store (#305 F51)', () => {
+    const sub = path.join(proj, 'sub');
+    fs.mkdirSync(sub);
+    expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents'], sub).status).toBe(0);
+    const subFile = path.join(sub, '.reverie', 'k.json');
+    const entry = (value: string, updated: number) => serializeEntryWrapper({ value, meta: { created: T0, updated } });
+    merge(() => fs.writeFileSync(subFile, entry('base', T0)), () => fs.writeFileSync(subFile, entry('feat', T0 + HOUR)),
+      () => fs.writeFileSync(subFile, entry('main', T0 + 2 * HOUR)));
+    const link = path.join(root, 'lnk');
+    fs.symlinkSync(sub, link);
+    for (const [project, store] of [[sub, 'proj/sub/.reverie'], [link, 'lnk/.reverie']]) {
+      const extra = { RVR_PROJECT: project };
+      // The read refusal's hint, from outside the repository.
+      const hint = json(['get', 'k'], root, extra).error!.message;
+      expect(commands(hint)).toEqual([`${BIN} resolve k`, `git -C ${store} add ./k.json`]);
+      // resolve --keep and the git add its success line names.
+      const kept = rvr(['resolve', 'k', '--keep', 'theirs'], root, extra);
+      expect(kept.status).toBe(0);
+      const add = commands(kept.stdout).find(c => c.startsWith('git '))!;
+      expect(add).toBe(`git -C ${store} add ./k.json ./_replies`);
+      expect(sh(add, root).status).toBe(0);
+      expect(git(['ls-files', '-u'])).toBe('');
+      // The same conflict again, for the next way in.
+      git(['checkout', '-m', '--', 'sub/.reverie/k.json']);
+      git(['rm', '-rq', '--cached', 'sub/.reverie/_replies']);
+      fs.rmSync(path.join(sub, '.reverie', '_replies'), { recursive: true });
+    }
+  });
+});
+
 describe('the global store', () => {
   // #305 F53: outside a git work tree the sides come from the markers, which
   // either side's text can imitate: shown, labelled so, and never kept.
@@ -641,8 +702,9 @@ describe('the global store', () => {
     merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
+    // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
     expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
-      + `Mark the file resolved: \`git add ${path.join(g, 'gk.json')} ${path.join(g, '_replies')}\`.\n`);
+      + `Mark the file resolved: \`git -C ${g} add ./gk.json ./_replies\`.\n`);
     expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b', meta: { created: T0, updated: T0 + HOUR } }));
   });
 });
@@ -758,7 +820,8 @@ describe('a modify/delete conflict', () => {
     expect(lint.status).toBe(1);
     expect(lint.result?.modifyDeleteConflicts).toEqual([{
       file: path.join(g, 'gk.json'), deletedBy: 'theirs',
-      fix: `Which to keep is the user's call: keep the file with \`git add ${path.join(g, 'gk.json')}\`, or drop it with \`${BIN} rm -G gk\`, then \`git rm ${path.join(g, 'gk.json')}\`.`,
+      // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
+      fix: `Which to keep is the user's call: keep the file with \`git -C ${g} add ./gk.json\`, or drop it with \`${BIN} rm -G gk\`, then \`git -C ${g} rm ./gk.json\`.`,
     }]);
   });
 });

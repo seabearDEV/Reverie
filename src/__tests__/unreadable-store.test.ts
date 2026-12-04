@@ -485,7 +485,8 @@ describe('messages', () => {
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.parse(process.cwd()).root);
       try {
         expect(displayPath(inCwd)).toBe(inCwd);
-        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git add ${inCwd}`);
+        // From the root the store's work tree is not the cwd's: `git -C` (#305 F51).
+        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git -C ${path.dirname(inCwd)} add ./k.json`);
       } finally {
         cwd.mockRestore();
       }
@@ -550,18 +551,20 @@ describe('messages', () => {
 
   it('the conflict fix is `resolve`, valid as written, and leaves the choice of side to the user', () => {
     const bin = getBinaryName();
-    // A store in a git work tree (a `.git` above it): `git add` marks the file resolved.
+    // A store in a git work tree (a `.git` above it), the cwd in it: `git add` marks the file resolved.
     const repo = fs.realpathSync(dir);
     fs.mkdirSync(path.join(repo, '.git'));
     const at = (name: string) => path.join(repo, '.reverie', name);
+    vi.spyOn(process, 'cwd').mockReturnValue(repo);
     const hint = resolutionHint({ ...entry, path: at('context.next_session.json') });
     expect(hint).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
-      + `keeps one and saves the other as a note in its thread; then \`git add ${at('context.next_session.json')}\`.`);
+      + 'keeps one and saves the other as a note in its thread; then `git add .reverie/context.next_session.json`.');
     // #215 step 3: each sidecar names its own merge.
     expect(resolutionHint({ ...aliases, path: at('_aliases.json'), reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
-      + `the user's call: \`--keep ours\` or \`theirs\`); then \`git add ${at('_aliases.json')}\`.`);
+      + "the user's call: `--keep ours` or `theirs`); then `git add .reverie/_aliases.json`.");
     expect(resolutionHint({ ...confirm, path: at('_confirm.json'), reason: 'conflict' }))
-      .toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add ${at('_confirm.json')}\`.`);
+      .toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add .reverie/_confirm.json\`.`);
+    vi.restoreAllMocks();
     // A reply file never conflicts unless edited by hand: git's whole-file way.
     expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' }))
       .toContain('`git checkout --ours -- /repo/.reverie/_replies/r.json` (or `--theirs`)');
