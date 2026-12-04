@@ -19,6 +19,16 @@ import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin'
 import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning, failJson } from './utils/output';
 import { enterSourceOutput } from './utils/sourceOutput';
 
+// #305 F45: a reader that closes early (`rvr --json get <big> | head -c 1`)
+// fails a stream write to stdout with EPIPE, which Bun 1.4 raised as an
+// unhandled error: a stack trace on stderr and exit 1. Nothing more can
+// reach a reader that has gone, so the run ends quietly, with the exit code
+// the command had. Any other error on stdout is still thrown.
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0);
+  throw err;
+});
+
 // Early-exit handler for shell tab-completion (must run before Commander parses args).
 // Only as the first argument, where the completion scripts put it, and never with
 // --source (#287): honoured anywhere, `rvr run --get-completions …` printed the

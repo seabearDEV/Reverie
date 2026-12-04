@@ -36,7 +36,8 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     for (let i = 0; i < 300; i++) many[`k${String(i).padStart(3, '0')}`] = `m${i} ${'y'.repeat(1000)}`;
     // Imported, not set: Linux caps one argument at 128 KiB.
     const seed = path.join(testDir, 'imp-l64.json');
-    fs.writeFileSync(seed, JSON.stringify({ big: { value: BIG }, many }));
+    // `loud`: a command that prints past any pipe buffer and fails (F45).
+    fs.writeFileSync(seed, JSON.stringify({ big: { value: BIG }, many, loud: 'yes x | head -c 300000; exit 3' }));
     sh(`bun dist/index.js data import entries "${seed}" --global --force`);
   }, 30_000); // two spawns, under the full suite's load
   afterAll(() => { fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -81,9 +82,8 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
   }, 30_000);
 
   // console.log output to a reader that has gone: Bun's console writer drops
-  // the EPIPE, so the run still ends quietly with exit 0, as on 1.3.0. Only
-  // console output: a --json envelope past the pipe buffer is a stream write,
-  // which on Bun 1.4.x fails with an unhandled EPIPE (#305 F45).
+  // the EPIPE, so the run still ends quietly with exit 0, as on 1.3.0. A
+  // --json envelope is a stream write: see F45 below.
   it.each([
     ['get big.value -p', 'head -c 10'],
     ['context --tier full', 'head -1'],
@@ -95,5 +95,22 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     sh(`(bun dist/index.js ${args} 2>"${err}"; echo $? > "${status}") | ${reader} > /dev/null`);
     expect(fs.readFileSync(err, 'utf8')).toBe('');
     expect(fs.readFileSync(status, 'utf8').trim()).toBe('0');
+  }, 30_000);
+
+  // #305 F45: a --json envelope past the pipe buffer is a stream write, and
+  // on Bun 1.4.x a reader that had gone made it fail with an unhandled EPIPE:
+  // a stack trace on stderr and exit 1. The run now ends quietly, with the
+  // exit code it had (the failed command's 3 for `run loud`).
+  it.each([
+    ['--json get big.value', 'head -c 1', '0'],
+    ['--json context --tier full', 'head -c 10', '0'],
+    ['--json get many', '(sleep 0.5; head -c 1)', '0'],
+    ['--json run loud', 'head -c 1', '3'],
+  ])('a reader that closes early (%s | %s): exit %s and nothing on stderr', (args, reader, code) => {
+    const status = path.join(testDir, 'status.txt');
+    const err = path.join(testDir, 'err.txt');
+    sh(`(bun dist/index.js ${args} 2>"${err}"; echo $? > "${status}") | ${reader} > /dev/null`);
+    expect(fs.readFileSync(err, 'utf8')).toBe('');
+    expect(fs.readFileSync(status, 'utf8').trim()).toBe(code);
   }, 30_000);
 });
