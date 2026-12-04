@@ -185,7 +185,7 @@ function lintedEntries(scope: Scope | undefined): Record<string, string> {
 function aliasOverEntryFix(p: AliasOverEntry): string {
   const bin = getBinaryName();
   const g = p.aliasStore === 'global' ? ' -G' : '';
-  return `\`${bin} alias remove ${p.alias}${g}\`, or \`${bin} alias rename ${p.alias} <new name>${g}\`.`;
+  return `\`${bin} alias remove ${shellWord(p.alias)}${g}\`, or \`${bin} alias rename ${shellWord(p.alias)} <new name>${g}\`.`;
 }
 
 function aliasOverEntryHeadline(n: number): string {
@@ -202,10 +202,12 @@ interface EntryNamespacePair {
   under: string[];
 }
 
-/** What to do about such a pair; `entry` named when there is one. */
-function entryNamespaceFix(entry = '<entry>'): string {
-  return `Listings and reads of the namespace show only the entry, and \`rvr rename\` refuses it. `
-    + `\`rvr copy\` what you want to keep to a free key; \`rvr rm ${entry}\` then removes both.`;
+/** What to do about such a pair; `entry` named when there is one. In the global store, -G (#305 F93). */
+function entryNamespaceFix(global: boolean, entry?: string): string {
+  const bin = getBinaryName();
+  const g = global ? ' -G' : '';
+  return `Listings and reads of the namespace show only the entry, and \`${bin} rename\` refuses it. `
+    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${bin} rm${g} ${entry !== undefined ? shellWord(entry) : '<entry>'}\` then removes both.`;
 }
 
 function entryNamespaceHeadline(n: number): string {
@@ -243,11 +245,12 @@ interface OrphanedThread {
 }
 
 /** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
-function orphanFix(global: boolean, key = '<key>'): string {
+function orphanFix(global: boolean, key?: string): string {
   const bin = getBinaryName();
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
-  return `\`${bin} rm${g} ${key}\` removes them; \`${bin} set${g} ${key} <value>\` gives them an entry again.`;
+  const k = key !== undefined ? shellWord(key) : '<key>';
+  return `\`${bin} rm${g} ${k}\` removes them; \`${bin} set${g} ${k} <value>\` gives them an entry again.`;
 }
 
 /**
@@ -512,7 +515,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
-        addWarning(`'${pair.entry}' is stored both as an entry and as a namespace (${describeEntryNamespacePair(pair)}). ${entryNamespaceFix(pair.entry)}`, 'ENTRY_NAMESPACE_PAIR');
+        addWarning(`'${pair.entry}' is stored both as an entry and as a namespace (${describeEntryNamespacePair(pair)}). ${entryNamespaceFix(replies.inGlobal, pair.entry)}`, 'ENTRY_NAMESPACE_PAIR');
       }
     }
     setResult(payload);
@@ -521,7 +524,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (allCasePairs.length > 0) {
       failJson('INVALID_INPUT', `${caseCollisionHeadline(allCasePairs.length)}: ${allCasePairs.map(describePair).join('; ')}. ${caseFix}`);
     } else if (entryPairs.length > 0) {
-      failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
+      failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(replies.inGlobal, entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
     } else if (overEntries.length > 0) {
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     } else if (orphans.length > 0) {
@@ -561,7 +564,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (entryPairs.length > 0) {
     console.log(color.red(color.bold(`\n${entryNamespaceHeadline(entryPairs.length)}:\n`)));
     for (const pair of entryPairs) console.log(`  ${color.red(describeEntryNamespacePair(pair))}`);
-    console.log(`    ${color.gray(entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined))}`);
+    console.log(`    ${color.gray(entryNamespaceFix(replies.inGlobal, entryPairs.length === 1 ? entryPairs[0].entry : undefined))}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;

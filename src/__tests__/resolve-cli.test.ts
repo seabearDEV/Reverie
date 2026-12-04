@@ -648,6 +648,51 @@ describe('the commands the hints print run as printed', () => {
       fs.rmSync(path.join(sub, '.reverie', '_replies'), { recursive: true });
     }
   });
+
+  // #305 F93: lint's fixes and an invalid file's removal name the CLI by its
+  // own name and the key as one word, so each runs as printed and nothing
+  // else does; in the global store, with -G.
+  it('lint\'s fixes and an invalid entry\'s removal: the key one word, the CLI by its name, -G in the global store (#305 F93)', () => {
+    const key = 'a b;echo x.c';
+    const paste = (fix: string, verb: string, cwd = proj) => {
+      const cmd = commands(fix).find(c => c.startsWith(`${BIN} ${verb}`));
+      expect(cmd, fix).toBeDefined();
+      const r = sh(cmd!, cwd);
+      expect(r.status, `${cmd}: ${r.stderr}`).toBe(0);
+      // `echo x.c` never ran on its own.
+      expect(r.stdout.split('\n')).not.toContain('x.c');
+      return cmd!;
+    };
+    const lintFix = (args: string[] = []) => json(['lint', ...args]).error!.message;
+    put('o', 'other', T0);
+    // An alias named as an entry is: its removal.
+    put(key, 'v', T0);
+    putRaw('_aliases.json', JSON.stringify({ [key]: 'o' }));
+    expect(paste(lintFix(), 'alias remove')).toBe(`${BIN} alias remove 'a b;echo x.c'`);
+    expect(JSON.parse(read('_aliases.json'))).toEqual({});
+    // An entry with an entry stored under it: rm removes both.
+    put(`${key}.sub`, 'sub', T0);
+    expect(paste(lintFix(), 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
+    // A thread whose entry is gone: rm removes it.
+    put(key, 'v', T0);
+    expect(rvr(['reply', key, 'a reply']).status).toBe(0);
+    fs.rmSync(path.join(store(), `${key}.json`));
+    const orphan = json(['lint']).result as { orphanedReplies: { fix: string }[] };
+    expect(paste(orphan.orphanedReplies[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(replies()).toEqual([]);
+    // An entry file that is not valid: rm removes it.
+    putRaw(`${key}.json`, '{"value": ');
+    const invalid = json(['lint']).result as { unreadable: { fix: string }[] };
+    expect(paste(invalid.unreadable[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`))).toBe(false);
+    // The global store's pair, linted from the project: -G.
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    for (const k of ['ns.k', 'ns.k.sub']) fs.writeFileSync(path.join(g, `${k}.json`), serializeEntryWrapper({ value: k, meta: { created: T0, updated: T0 } }));
+    expect(paste(lintFix(['-G']), 'rm')).toBe(`${BIN} rm -G ns.k`);
+    expect(fs.readdirSync(g).filter(f => f.startsWith('ns.'))).toEqual([]);
+  });
 });
 
 describe('the global store', () => {
@@ -718,6 +763,9 @@ describe('the global store', () => {
     git(['init', '-q', '-b', 'main'], false, g);
     const putG = (value: string, updated: number) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
     merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
+    // #305 F93: the fix the bootstrap states once for its list says -G for the global store's file.
+    expect(rvr(['context', '-G']).stdout.split('\n').filter(l => l.includes('resolve <key>'))).toEqual([`   Which side to keep is the user's call: \`${BIN} resolve <key>\` `
+      + '(or `_aliases`, `_confirm`, with -G in the global store) shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.']);
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
     // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).

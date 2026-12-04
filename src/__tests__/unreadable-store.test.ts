@@ -545,11 +545,20 @@ describe('messages', () => {
       const fixes = lines.slice(-2).map(l => l.trim());
       expect(fixes[0]).toBe(`With conflict markers: which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.');
-      expect(fixes[1]).toBe(`Not a valid store file: restore each from version control or a backup, or remove it: ${removeEach}.`);
+      expect(fixes[1]).toBe(`Not a valid store file: restore it from version control or a backup, or remove it: ${removeEach}.`);
     }
     // One kind only: one line, unlabelled.
     expect(unreadableWarningBlock([truncated, { ...truncated, key: 'a.b', path: '/repo/.reverie/a.b.json' }]).slice(-1)[0].trim())
       .toBe(`Restore each from version control or a backup, or remove it: ${removeEach}.`);
+    // #305 F93: one file of a kind is "it", in the bootstrap block as in a labelled line.
+    expect(bootstrapUnreadableLines([truncated]).slice(-1)[0].trim()).toBe(`Restore it from version control or a backup, or remove it: ${removeEach}.`);
+    const notFile: UnreadableFile = { ...entry, key: 'a.dir', path: '/repo/.reverie/a.dir.json', reason: 'read' };
+    expect(bootstrapUnreadableLines([notFile]).slice(-1)[0].trim()).toBe('Replace it with a regular file, or delete it by hand '
+      + '(the store does not follow a symbolic link, read a directory, or remove a file it cannot read).');
+    expect(unreadableWarningBlock([truncated, notFile]).slice(-2).map(l => l.trim())).toEqual([
+      `Not a valid store file: restore it from version control or a backup, or remove it: ${removeEach}.`,
+      'Not a regular file: replace it with a regular file, or delete it by hand (the store does not follow a symbolic link, read a directory, or remove a file it cannot read).',
+    ]);
   });
 
   it('the conflict fix is `resolve`, valid as written, and leaves the choice of side to the user', () => {

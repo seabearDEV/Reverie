@@ -227,10 +227,13 @@ function gitConflictHint(file: string): string {
  */
 function sharedConflictHint(files: UnreadableFile[]): string {
   const bin = getBinaryName();
-  const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file, `
-    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\``;
   const sided = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
-  const outside = sided.filter(f => !inWorkTree(path.dirname(f.path))).length;
+  const inTree = sided.filter(f => inWorkTree(path.dirname(f.path)));
+  const outside = sided.length - inTree.length;
+  // #305 F93: a file of the global store is resolved with -G.
+  const g = inTree.some(inGlobalStore) ? ', with -G in the global store' : '';
+  const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`${g}) shows both sides of a conflicted file, `
+    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\``;
   if (outside === 0) return `Which side to keep is the user's call: ${settles}.`;
   const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
     + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
@@ -262,7 +265,7 @@ function inGlobalStore(f: UnreadableFile): boolean {
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
-  if (f.kind === 'entry') return `\`${bin} rm${g} ${f.key ?? path.basename(f.path, '.json')}\``;
+  if (f.kind === 'entry') return `\`${bin} rm${g} ${shellWord(f.key ?? path.basename(f.path, '.json'))}\``;
   return `\`${bin} data reset ${f.kind}${g}\`, which empties it`;
 }
 
@@ -281,10 +284,12 @@ function readHint(lead: string, it: string): string {
  * the git commands do nothing for a file that is merely invalid.
  */
 function sharedHints(files: UnreadableFile[]): string[] {
+  // #305 F93: one file of a kind is "it", not "each".
+  const each = (reason: UnreadableReason): string => (files.filter(f => f.reason === reason).length === 1 ? 'it' : 'each');
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files)],
-    ['parse', 'Not a valid store file', restoreHint('Restore each', `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
-    ['read', 'Not a regular file', readHint('Replace each', 'it')],
+    ['parse', 'Not a valid store file', restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
+    ['read', 'Not a regular file', readHint(`Replace ${each('read')}`, 'it')],
   ];
   const present = hints.filter(([reason]) => files.some(f => f.reason === reason));
   if (present.length === 1) return [present[0][2]];
