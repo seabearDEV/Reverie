@@ -340,9 +340,18 @@ await check('Upgrading (#305): lint fails on a key or alias name holding a contr
   fs.writeFileSync(store(p, `k.a${NL}fake.line.json`), JSON.stringify({ value: 'hidden' }));
   fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ [`al${ESC}x`]: 'k.ok', good: 'k.ok' }));
   fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ [`k.ok${ESC}`]: true, 'k.ok': true }));
+  // A reply file named for such a key: a real reply's name (made in another project), its key swapped.
+  const q = b.proj('q');
+  b.r(['set', 'k.ok', 'v'], { cwd: q });
+  b.r(['reply', 'k.ok', 'a note'], { cwd: q });
+  const shape = replies(q)[0];
+  fs.mkdirSync(store(p, '_replies'), { recursive: true });
+  fs.copyFileSync(path.join(store(q, '_replies'), shape), path.join(store(p, '_replies'), shape.replace(/^k\.ok@/, `k.r${NL}fake.line@`)));
   const lint = b.r(['--json', 'lint'], { cwd: p });
-  const named = (lint.json?.result?.controlCharacters ?? []).map((c) => c.name);
+  const rows = lint.json?.result?.controlCharacters ?? [];
+  const named = rows.map((c) => c.name);
   expect(lint.code === 1 && lint.ecode === 'INVALID_INPUT' && [`k.a${NL}fake.line`, `al${ESC}x`, `k.ok${ESC}`].every((n) => named.includes(n)), `lint: ${show(lint)}`);
+  expect(rows.some((c) => c.kind === 'reply' && c.name === `k.r${NL}fake.line`) && /a reply file, not read/.test(lint.json?.error?.message ?? ''), `lint did not name the reply file as not read: ${JSON.stringify(rows)}`);
   const flags = b.r(['--json', 'confirm', 'list'], { cwd: p }).json?.result?.confirmKeys ?? [];
   expect(flags.join() === 'k.ok', `confirm list: ${JSON.stringify(flags)}`);
   const listed = b.r(['--json', 'get', 'k'], { cwd: p }).json?.result ?? {};
@@ -684,6 +693,33 @@ await check('Refused (#305): a key, alias name or flag holding a control charact
   }
 });
 
+await check('Security (#305): an alias\'s target or a typed name holding a control character is printed spelled $\'…\'; 1.3.0 printed it raw', () => {
+  const b = box('spelled-name');
+  const NL = String.fromCharCode(10);
+  const BS = String.fromCharCode(92);
+  /** A project whose alias map, as a clone can ship it, holds a target with a newline (F70 keeps such an alias). */
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'k.ok', 'v'], { cwd: p });
+    fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ al: `k.ok${NL}[forged] line` }));
+    return p;
+  };
+  const forged = (res) => `${res.out}${NL}${res.err}`.split(NL).some((l) => l.startsWith('[forged]'));
+  const typedName = `no${NL}[forged] typed`;
+  const p = world('p', 'r');
+  const list = b.r(['alias', 'list'], { cwd: p });
+  expect(list.out.includes(`$'k.ok${BS}x0a[forged] line'`) && !forged(list), `alias list: ${show(list)}`);
+  const typed = b.r(['get', typedName], { cwd: p });
+  expect(typed.code === 1 && typed.err.includes(`$'no${BS}x0a[forged] typed'`) && !forged(typed), `get of a typed name: ${show(typed)}`);
+  if (OLD) {
+    const q = world('q', 'o');
+    const ol = b.o(['alias', 'list'], { cwd: q });
+    expect(forged(ol), `1.3.0 did not print the target raw: ${show(ol)}`);
+    const ot = b.o(['get', typedName], { cwd: q });
+    expect(forged(ot), `1.3.0 did not print the typed name raw: ${show(ot)}`);
+  }
+});
+
 await check('Refused (#305): a key over 229 bytes in UTF-8 (INVALID_INPUT); 229 bytes is stored', () => {
   const b = box('long-key');
   const p = b.proj();
@@ -972,6 +1008,56 @@ await check('Reads: get --json of a cycle or a :? guard fails RUNTIME; set warns
   if (OLD) expect(b.o(['--json', 'get', 'cy.a'], { cwd: p }).json?.ok === true, '1.3.0 did not return ok');
 });
 
+await check('Reads (#305): reverie_get fills in references in a listing and with decrypt, failing on a :? guard or a cycle; get -d -s prints as stored; 1.3.0 did neither', async () => {
+  const b = box('mcp-fills-in');
+  const pw = path.join(b.dir, 'pw');
+  fs.writeFileSync(pw, 'secret\n', { mode: 0o600 });
+  /** A project with a plain and an encrypted value holding ${ref.x}, and an encrypted one holding a :? guard. */
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'ref.x', 'resolved'], { cwd: p });
+    b[by](['set', 'pl.a', 'plain ${ref.x}'], { cwd: p });
+    b[by](['set', 'sec.ok', 'val ${ref.x}', '--encrypt', '--password-file', pw], { cwd: p });
+    b[by](['set', 'sec.guard', 'val ${nope.z:?guarded}', '--encrypt', '--password-file', pw], { cwd: p });
+    return p;
+  };
+  const decrypted = { decrypt: true, password: 'secret' };
+  const p = world('p', 'r');
+  const s = mcp(p, b.env);
+  try {
+    const list = await s.call('reverie_get', { values: true });
+    expect(!list.isError && list.text.includes('pl.a: plain resolved'), `listing: ${list.text.slice(0, 300)}`);
+    const ok = await s.call('reverie_get', { key: 'sec.ok', ...decrypted });
+    expect(!ok.isError && ok.text.includes('val resolved'), `decrypt: ${ok.text.slice(0, 300)}`);
+    const guard = await s.call('reverie_get', { key: 'sec.guard', ...decrypted });
+    expect(guard.isError, `decrypt of a :? guard: ${guard.text.slice(0, 300)}`);
+    b.r(['set', 'pl.g', 'plain ${nope.q:?guarded}'], { cwd: p });
+    const lg = await s.call('reverie_get', { values: true });
+    expect(lg.isError, `listing with a :? guard: ${lg.text.slice(0, 300)}`);
+    b.r(['rm', 'pl.g', '-f'], { cwd: p });
+    b.r(['set', 'cy.a', '${cy.b}'], { cwd: p });
+    b.r(['set', 'cy.b', '${cy.a}'], { cwd: p });
+    const lc = await s.call('reverie_get', { values: true });
+    expect(lc.isError, `listing with a cycle: ${lc.text.slice(0, 300)}`);
+  } finally { s.close(); }
+  const asStored = b.r(['get', 'sec.ok', '-d', '-s', '-p', '--password-file', pw], { cwd: p });
+  expect(asStored.out.trim() === 'val ${ref.x}', `get -d -s: ${show(asStored)}`);
+  if (OLD) {
+    const q = world('q', 'o');
+    const o = mcp(q, b.env, { bin: OLD });
+    try {
+      const list = await o.call('reverie_get', { values: true });
+      expect(list.text.includes('pl.a: plain ${ref.x}'), `1.3.0 listing: ${list.text.slice(0, 300)}`);
+      const ok = await o.call('reverie_get', { key: 'sec.ok', ...decrypted });
+      expect(ok.text.includes('val ${ref.x}'), `1.3.0 decrypt: ${ok.text.slice(0, 300)}`);
+      const guard = await o.call('reverie_get', { key: 'sec.guard', ...decrypted });
+      expect(!guard.isError, `1.3.0 decrypt of a :? guard failed: ${guard.text.slice(0, 300)}`);
+    } finally { o.close(); }
+    const og = b.o(['get', 'sec.ok', '-d', '-s', '-p', '--password-file', pw], { cwd: q });
+    expect(og.out.trim() === 'val resolved', `1.3.0 get -d -s: ${show(og)}`);
+  }
+});
+
 await check('Reads (#280): a global entry\'s references resolve in the global store only', () => {
   const b = box('global-refs');
   const p = b.proj();
@@ -1015,6 +1101,60 @@ await check('Reads (#305): RVR_PROJECT naming a legacy .codexcli/ or .codexcli.j
     expect(fs.statSync(path.join(p, '.reverie')).isDirectory(), `${form}: not migrated`);
     expect(b.r(['--json', 'set', 'k2', 'v'], { cwd: elsewhere, env }).json?.ok === true && fs.existsSync(store(p, 'k2.json')), `${form}: an unscoped set did not write the project`);
   }
+});
+
+await check('Reads (#305): a legacy .codexcli.json nearer than a .reverie/ is the project, migrated; one that cannot be migrated leaves none; 1.3.0 used the farther store', () => {
+  const b = box('nearer-legacy');
+  /** <name>/.reverie (made by `by`) holding top.x, and <name>/sub/.codexcli.json holding `legacy`. */
+  const world = (name, by, legacy) => {
+    const repo = b.proj(name, by);
+    b[by](['set', 'top.x', 'farther'], { cwd: repo });
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, '.codexcli.json'), legacy);
+    return { repo, sub };
+  };
+  const valid = JSON.stringify({ entries: { near: { y: 'nearer' } }, aliases: {}, confirm: {} });
+  const v = world('valid', 'r', valid);
+  const got = b.r(['get', 'near.y', '-p'], { cwd: v.sub });
+  expect(got.out.trim() === 'nearer' && fs.statSync(store(v.sub, '')).isDirectory(), `a valid file: ${show(got)}`);
+  const vw = b.r(['--json', 'set', 'w.k', 'v'], { cwd: v.sub });
+  expect(vw.json?.ok === true && fs.existsSync(store(v.sub, 'w.k.json')) && !fs.existsSync(store(v.repo, 'w.k.json')), `an unscoped set did not write the nearer store: ${show(vw)}`);
+  // One that cannot be migrated leaves no project store.
+  const bad = world('bad', 'r', '{ not json');
+  b.r(['set', '-G', 'top.x', 'global'], { cwd: bad.sub });
+  b.r(['set', '-G', 'g.cmd', 'echo hi'], { cwd: bad.sub });
+  const read = b.r(['get', 'top.x', '-p'], { cwd: bad.sub });
+  expect(read.out.trim() === 'global', `a file that cannot be migrated, read: ${show(read)}`);
+  const write = b.r(['--json', 'set', 'w.k', 'v'], { cwd: bad.sub });
+  expect(write.ecode === 'PROJECT_UNRESOLVED' && !fs.existsSync(store(bad.repo, 'w.k.json')), `a file that cannot be migrated, write: ${show(write)}`);
+  const run = b.r(['--json', 'run', 'g.cmd'], { cwd: bad.sub });
+  expect(run.ecode === 'REQUIRES_CONFIRMATION', `a file that cannot be migrated, run did not ask: ${show(run)}`);
+  if (OLD) {
+    const o = world('old', 'o', valid);
+    const og = b.o(['get', 'top.x', '-p'], { cwd: o.sub });
+    expect(og.out.trim() === 'farther' && !fs.existsSync(store(o.sub, '')), `1.3.0 did not read the farther store: ${show(og)}`);
+    b.o(['set', 'w.k', 'v'], { cwd: o.sub });
+    expect(fs.existsSync(store(o.repo, 'w.k.json')) && fs.existsSync(path.join(o.sub, '.codexcli.json')), '1.3.0 did not write the farther store, or migrated the file');
+  }
+});
+
+await check('Reads (#305): under a running MCP server, a legacy .codexcli.json appearing nearer than its project makes unscoped writes refuse and runs ask', async () => {
+  const b = box('late-legacy');
+  const repo = b.proj('repo');
+  b.r(['set', 'll.cmd', 'echo hi'], { cwd: repo });
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(sub);
+  const s = mcp(sub, b.env);
+  try {
+    const before = await s.call('reverie_set', { key: 'll.before', value: '1' });
+    expect(!before.isError && fs.existsSync(store(repo, 'll.before.json')), `before: ${before.text.slice(0, 300)}`);
+    fs.writeFileSync(path.join(sub, '.codexcli.json'), JSON.stringify({ entries: { near: { y: 'nearer' } }, aliases: {}, confirm: {} }));
+    const set = await s.call('reverie_set', { key: 'll.x', value: '1' });
+    expect(set.isError && /PROJECT_UNRESOLVED/.test(set.text) && /\.codexcli\.json/.test(set.text) && !fs.existsSync(store(repo, 'll.x.json')), `reverie_set: ${set.text.slice(0, 300)}`);
+    const run = await s.call('reverie_run', { key: 'll.cmd' });
+    expect(/confirm_token/.test(run.text), `reverie_run did not ask: ${run.text.slice(0, 300)}`);
+  } finally { s.close(); }
 });
 
 await check('Reads (#305): an MCP server with neither RVR_PROJECT nor --cwd uses the workspace root its client reports', async () => {
@@ -1181,6 +1321,49 @@ await check('Runs (#305): a run executes the store as its check saw it; a $(…)
   }
 });
 
+await check('Runs (#305): the $ line shows the command the run executes, though an entry changes while --decrypt waits for its password', async () => {
+  const b = box('run-shows');
+  /** Runs cmd.first (echo ${cfg.v}) and the encrypted cmd.sec, changing cfg.v while the run waits for its password. */
+  const world = async (sub, by) => {
+    const p = b.proj(sub, by);
+    const pw = path.join(b.dir, `${sub}.pw`);
+    fs.writeFileSync(pw, 'secret\n', { mode: 0o600 });
+    b[by](['set', 'cfg.v', 'one'], { cwd: p });
+    b[by](['set', 'cmd.first', 'echo ${cfg.v}'], { cwd: p });
+    b[by](['set', 'cmd.sec', 'echo two', '--encrypt', '--password-file', pw], { cwd: p });
+    // The password comes from a FIFO: the run blocks reading it until it is written.
+    const fifo = path.join(b.dir, `${sub}.fifo`);
+    const mk = spawnSync('mkfifo', ['-m', '600', fifo], { encoding: 'utf8' });
+    if (mk.status !== 0) throw new Error(`mkfifo failed: ${mk.stderr}`);
+    const bin = by === 'r' ? NEW_BIN : OLD;
+    const child = spawn(bin, ['run', 'cmd.first', 'cmd.sec', '-d', '--password-file', fifo, '--yes'], { cwd: p, env: b.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const done = new Promise((resolve) => child.on('close', resolve));
+    // A non-blocking open for writing fails until the run has the FIFO open for reading.
+    let fd;
+    for (let i = 0; i < 400 && fd === undefined; i++) {
+      try { fd = fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK); } catch { await new Promise((r) => setTimeout(r, 25)); }
+    }
+    if (fd === undefined) { child.kill(); await done; throw new Error(`${sub}: the run never read its password file: ${err.slice(0, 300)}`); }
+    b[by](['set', 'cfg.v', 'changed'], { cwd: p });
+    fs.writeSync(fd, 'secret\n');
+    fs.closeSync(fd);
+    const code = await done;
+    const lines = out.split('\n').filter(Boolean);
+    return { code, err, shown: lines.find((l) => l.startsWith('$ ')), ran: lines.filter((l) => !l.startsWith('$ ')).join(',') };
+  };
+  const w = await world('p', 'r');
+  const first = w.ran.split(',')[0];
+  expect(w.code === 0 && w.ran === `${first},two` && w.shown === `$ echo ${first} && echo two`, `showed ${w.shown}, ran ${w.ran}: ${w.err.slice(0, 300)}`);
+  if (OLD) {
+    const o = await world('q', 'o');
+    expect(o.shown === '$ echo one && echo two' && o.ran === 'changed,two', `1.3.0 showed ${o.shown}, ran ${o.ran}`);
+  }
+}, { only: () => (process.platform === 'win32' ? 'needs a FIFO' : null) });
+
 await check('Runs (#243): an MCP confirm_token runs only what its preview showed', async () => {
   const b = box('token');
   const p = b.proj();
@@ -1320,6 +1503,40 @@ await check('Writes: reverie_reset and a reverie_import replace back up first; r
   expect(!fs.existsSync(store(p, 'bk.bad.json')), 'the unreadable file stayed');
 });
 
+await check('Writes (#305): a reset or replacing import whose automatic backup fails leaves no partial copy; 1.3.0 left one on every try', () => {
+  const b = box('partial-backup');
+  /** A project holding two entries, their export, and an entry file without read permission. */
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'pb.a', '1'], { cwd: p });
+    b[by](['set', 'pb.b', '2'], { cwd: p });
+    b[by](['data', 'export', 'entries', '-o', path.join(b.dir, `${sub}.json`)], { cwd: p });
+    fs.writeFileSync(store(p, 'pb.z.json'), JSON.stringify({ value: '3' }));
+    fs.chmodSync(store(p, 'pb.z.json'), 0o000);
+    return p;
+  };
+  const tries = (sub) => [['data', 'reset', 'entries', '-P', '--force'], ['data', 'reset', 'entries', '-P', '--force'], ['data', 'import', 'entries', path.join(b.dir, `${sub}.json`), '-P', '--force']];
+  const left = (p) => (fs.existsSync(path.join(p, '.reverie.backups')) ? fs.readdirSync(path.join(p, '.reverie.backups')) : []);
+  const p = world('p', 'r');
+  try {
+    const before = fs.readdirSync(store(p, '')).sort().join();
+    for (const args of tries('p')) {
+      const r = b.r(['--json', ...args], { cwd: p });
+      expect(r.code === 1 && /auto-backup failed/.test(`${r.json?.error?.message} ${r.err}`), `${args.slice(0, 2).join(' ')}: ${show(r)}`);
+    }
+    expect(left(p).length === 0, `partial backups left: ${left(p)}`);
+    expect(fs.readdirSync(store(p, '')).sort().join() === before, 'the store changed');
+  } finally { fs.chmodSync(store(p, 'pb.z.json'), 0o644); }
+  if (OLD) {
+    const q = world('q', 'o');
+    try {
+      for (const args of tries('q')) b.o(args, { cwd: q });
+    } finally { fs.chmodSync(store(q, 'pb.z.json'), 0o644); }
+    const l = left(q);
+    expect(l.filter((d) => d.startsWith('pre-reset-')).length === 2 && l.some((d) => d.startsWith('pre-import-')), `1.3.0 left: ${l}`);
+  }
+}, { only: () => (typeof process.getuid === 'function' && process.getuid() === 0 ? 'root reads a file without read permission' : null) });
+
 await check('Writes (#270, #304): a running MCP server sees an entry and a flag edited in place', async () => {
   const b = box('mcp-in-place');
   const p = b.proj();
@@ -1391,6 +1608,34 @@ await check('Scripts (#305): --json data import returns what the preview would c
   const done = ap.json?.result;
   expect(done?.sections?.includes('entries') && done?.replies?.added >= 2 && done?.replies?.retired === 1, `import: ${show(ap)}`);
   if (OLD) { const o = b.o(['--json', 'data', 'import', 'entries', f, '--merge', '--preview'], { cwd: p }); expect(o.json?.ok === true && o.json.result === undefined, `1.3.0: ${show(o)}`); }
+});
+
+await check('Scripts (#305): an import preview shows an encrypted value as [encrypted], in text and in --json from/to; 1.3.0 printed its ciphertext', () => {
+  const b = box('preview-encrypted');
+  const pw = path.join(b.dir, 'pw');
+  fs.writeFileSync(pw, 'secret\n', { mode: 0o600 });
+  const q = b.proj('q');
+  b.r(['set', 'sec.k', 'theirs', '--encrypt', '--password-file', pw], { cwd: q });
+  b.r(['set', 'sec.n', 'new', '--encrypt', '--password-file', pw], { cwd: q });
+  const f = path.join(b.dir, 'q.json');
+  b.r(['data', 'export', 'entries', '--include-encrypted', '-o', f], { cwd: q });
+  /** A project holding its own encrypted sec.k, set by `by`. */
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'sec.k', 'ours', '--encrypt', '--password-file', pw], { cwd: p });
+    return p;
+  };
+  const p = world('p', 'r');
+  const text = b.r(['data', 'import', 'entries', f, '--merge', '--preview'], { cwd: p });
+  expect(/\[modify\]\s+sec\.k: \[encrypted\] → \[encrypted\]/.test(text.out) && /\[add\]\s+sec\.n: \[encrypted\]/.test(text.out) && !text.out.includes('encrypted::'), `text preview: ${show(text)}`);
+  const json = b.r(['--json', 'data', 'import', 'entries', f, '--merge', '--preview'], { cwd: p });
+  const ops = json.json?.result?.sections?.entries ?? [];
+  const k = ops.find((o) => o.key === 'sec.k');
+  expect(k?.from === '[encrypted]' && k?.to === '[encrypted]' && !JSON.stringify(ops).includes('encrypted::'), `--json preview: ${JSON.stringify(ops).slice(0, 300)}`);
+  if (OLD) {
+    const o = b.o(['data', 'import', 'entries', f, '--merge', '--preview'], { cwd: world('o', 'o') });
+    expect(o.out.includes('encrypted::'), `1.3.0 did not print the ciphertext: ${show(o)}`);
+  }
 });
 
 await check('Scripts: output past 64 KB reaches a reader that falls behind', () => {
