@@ -343,8 +343,8 @@ function determineHit(result: unknown, success: boolean): boolean {
 
 /** Try to extract entry count from response text */
 function extractEntryCount(text: string): number | undefined {
-  // reverie_context footer: "(N entries)"
-  const tierMatch = /\((\d+) entries?[):]/.exec(text);
+  // reverie_context footer: "(N entries)", "(1 entry)"
+  const tierMatch = /\((\d+) entr(?:y|ies)[):]/.exec(text);
   if (tierMatch) return parseInt(tierMatch[1], 10);
   // Count non-empty content lines (rough approximation for listings)
   // A `warning:` line is about the entries, not one of them (#202).

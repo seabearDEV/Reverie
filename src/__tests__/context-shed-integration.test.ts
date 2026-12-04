@@ -274,10 +274,16 @@ describe('showContext index-first (#188)', () => {
   it('essential tier renders the pinned namespaces only, no index', () => {
     mockGetEntriesFlat.mockReturnValue({ 'project.name': 'reverie', 'arch.store': LONG });
     showContext({ plain: true, tier: 'essential' });
-    expect(logged.join('\n')).toContain('[tier: essential (1 entries) — use --tier full for complete context]');
+    expect(logged.join('\n')).toContain('[tier: essential (1 entry) — use --tier full for complete context]');
     const parsed = contextJson({ tier: 'essential' });
     expect(parsed.entries).toEqual({ 'project.name': 'reverie' });
     expect(parsed.index).toBeUndefined();
+  });
+
+  it('the footer counts one entry in the singular (#305 F71)', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'arch.store': LONG });
+    showContext({ plain: true });
+    expect(logged.join('\n')).toContain('[tier: standard (1 entry: 0 in full, 1 indexed) — open an entry with');
   });
 
   it('full tier renders every value with no index and no footer', () => {

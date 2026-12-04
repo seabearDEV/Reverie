@@ -230,6 +230,16 @@ describe('MCP Integration (real I/O)', () => {
       expect(text(subtree).split('\n').filter(l => l.startsWith('warning:'))).toHaveLength(1);
     });
 
+    it('reverie_context of one entry records one entry, its footer in the singular (#305 F71)', () => {
+      callMcpTool('reverie_set', { key: 'project.name', value: 'reverie' });
+      const page = text(callMcpTool('reverie_context', { tier: 'essential' }));
+      expect(page).toContain('[tier: essential (1 entry) — pass tier:"full" for complete context]');
+      const audit = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n');
+      const lastAudit = JSON.parse(audit[audit.length - 1]) as { tool: string; entryCount?: number };
+      expect(lastAudit.tool).toBe('reverie_context');
+      expect(lastAudit.entryCount).toBe(1);
+    });
+
     it('a `:?` behind a reference that does not resolve still fails reverie_get', () => {
       // The fallback stopped at the first unresolved reference and returned the value.
       callMcpTool('reverie_set', { key: 'unres202.masked', value: 'first ${MISSING} then ${nope:?guard after}' });

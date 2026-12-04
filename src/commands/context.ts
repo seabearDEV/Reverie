@@ -616,11 +616,12 @@ export function formatContextFooter(payload: ContextPayload, hints: SurfaceHints
   if (payload.tier === 'full') return undefined;
   const nFull = Object.keys(payload.full).length;
   const nIndex = Object.keys(payload.index).length;
+  const entries = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
   if (nIndex === 0) {
-    return `[tier: ${payload.tier} (${nFull} entries) — ${hints.full} for complete context]`;
+    return `[tier: ${payload.tier} (${entries(nFull)}) — ${hints.full} for complete context]`;
   }
   const width = payload.gistShrunk ? gistNote(payload.gistChars) : '';
-  return `[tier: ${payload.tier} (${nFull + nIndex} entries: ${nFull} in full, ${nIndex} indexed${width}) — open an entry with ${hints.get}, or ${hints.full} for everything]`;
+  return `[tier: ${payload.tier} (${entries(nFull + nIndex)}: ${nFull} in full, ${nIndex} indexed${width}) — open an entry with ${hints.get}, or ${hints.full} for everything]`;
 }
 
 /** Per-call guardrail/telemetry signals for a composed payload (#100/#188). */
