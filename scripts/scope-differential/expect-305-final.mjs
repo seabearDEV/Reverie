@@ -16,7 +16,19 @@
 //        cannot be read, a command that looks a name up and finds nothing
 //        answers as get does (STORE_UNREADABLE, naming the map) instead of
 //        NOT_FOUND, or ok with "not found" / "no flag is listed".
+//   F24  on a disk that folds names (a local macOS run; Linux CI never sees
+//        it), `get` and `reverie_get` of a key typed in another case answer
+//        under the stored key: the --json result key, and MCP's label and
+//        staleness tag, which was `[untracked]` when looked up under the
+//        typed spelling. The rows change only by MCP's responseSize.
+//   F53  the _README.md a store is born with says `--keep` holds in a git
+//        work tree only, and names the way out elsewhere. Every store a
+//        world's command creates gets the new text, so that file differs by
+//        exactly main's text against this one's, and the other rules judge
+//        whatever else differs.
 // Each predicate checks what changed as well as where, word for word.
+
+import path from 'node:path';
 
 const parse = s => { try { return JSON.parse(s); } catch { return undefined; } };
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
@@ -195,7 +207,66 @@ function f29Mcp(inv, a, b, diffs) {
   return 'F29: reverie_import unscoped preview outside a project is PROJECT_UNRESOLVED';
 }
 
-export default function expect305final(inv, a, b, diffs) {
+/**
+ * F53: the README's two texts, as lib/exec.mjs hashes a file (sha1 of its
+ * bytes, 16 hex). `a` is this build's, `b` main's.
+ */
+const README_NOW = 'F 0b889e6398054378';
+const README_MAIN = 'F ea08664cef1cec23';
+
+/** The differences left once a store's _README.md changing exactly from main's text to this one's is set aside. */
+function besideReadme(diffs) {
+  let readme = false;
+  const rest = [];
+  for (const d of diffs) {
+    if (d.part !== 'files') { rest.push(d); continue; }
+    const others = d.files.filter(f => !(path.basename(f.path) === '_README.md' && f.a === README_NOW && f.b === README_MAIN));
+    if (others.length < d.files.length) readme = true;
+    if (others.length > 0) rest.push({ ...d, files: others });
+  }
+  return { readme, rest };
+}
+
+/** Another spelling of `typed` that a folding disk opens as the same entry: case aside, and not the same string. */
+const otherCase = (stored, typed) => typeof stored === 'string' && stored !== typed && stored.toLowerCase() === typed.toLowerCase();
+
+/** F24: `get <other spelling>` on the CLI, --json. */
+function f24Cli(inv, a, b, diffs) {
+  if (inv.surface !== 'cli' || inv.world !== 'case' || inv.argv[0] !== 'get') return null;
+  if (diffs.some(x => x.part !== 'result')) return null;
+  const typed = inv.argv[1], ra = a.result, rb = b.result;
+  if (ra.exit !== 0 || rb.exit !== 0 || ra.stderr !== rb.stderr || typeof ra.stdout !== 'object' || typeof rb.stdout !== 'object') return null;
+  const ka = Object.keys(ra.stdout.result ?? {}), kb = Object.keys(rb.stdout.result ?? {});
+  if (ka.length !== 1 || kb.length !== 1 || kb[0] !== typed || !otherCase(ka[0], typed)) return null;
+  const expected = { ...rb.stdout, result: { [ka[0]]: rb.stdout.result[typed] } };
+  if (!same(ra.stdout, expected)) return null;
+  return 'F24: cli get of another spelling answers under the stored key';
+}
+
+/** F24: `reverie_get` of another spelling. */
+function f24Mcp(inv, a, b, diffs) {
+  if (inv.surface !== 'mcp' || inv.world !== 'case' || inv.tool !== 'reverie_get') return null;
+  if (diffs.some(x => !['result', 'audit', 'telemetry'].includes(x.part))) return null;
+  const typed = inv.args.key, ta = a.result.text, tb = b.result.text;
+  if (a.result.isError !== false || b.result.isError !== false || !tb.startsWith(`${typed}: `) || !tb.endsWith(' [untracked]')) return null;
+  const m = /^([^:]+): /.exec(ta);
+  if (!m || !otherCase(m[1], typed)) return null;
+  const tag = / \[\d+d\]$/.exec(ta);
+  const body = tb.slice(typed.length, -' [untracked]'.length);
+  if (ta !== `${m[1]}${body}${tag ? tag[0] : ''}`) return null;
+  const size = (rows, n) => rows.map(r => { const o = parse(r); if (!o || o.responseSize === undefined) return r; return JSON.stringify({ ...o, responseSize: n }); });
+  const n = Buffer.byteLength(ta);
+  if (!same(a.audit, size(b.audit, n)) || !same(a.telemetry, size(b.telemetry, n))) return null;
+  return 'F24: reverie_get of another spelling answers under the stored key';
+}
+
+function rules(inv, a, b, diffs) {
   return f29Cli(inv, a, b, diffs) ?? f29Mcp(inv, a, b, diffs) ?? f17(inv, a, b, diffs)
-    ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs);
+    ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs) ?? f24Cli(inv, a, b, diffs) ?? f24Mcp(inv, a, b, diffs);
+}
+
+export default function expect305final(inv, a, b, diffs) {
+  const { readme, rest } = besideReadme(diffs);
+  if (rest.length === 0) return readme ? "F53: a new store's _README.md names --keep for a git work tree only" : null;
+  return rules(inv, a, b, rest);
 }
