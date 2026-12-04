@@ -142,6 +142,9 @@ describe('reply files', () => {
   it('parse back from what is written', () => {
     const file = { reply: 'checked', type: 'verified' as const, meta: { created: T0, by: WHO, agent: 'fable', commit: 'abc1234' } };
     expect(parseReplyFile(serializeReplyFile(file))).toEqual(file);
+    // #305 F111: `resolve`'s mark on the side it did not keep.
+    const aside = { reply: 'the side not kept', type: 'note' as const, meta: { created: T0, by: WHO, keptAside: true as const } };
+    expect(parseReplyFile(serializeReplyFile(aside))).toEqual(aside);
   });
 
   it('are never an entry, and an entry is never a reply', () => {
@@ -160,6 +163,7 @@ describe('reply files', () => {
     ['a commit on a note', body({}, { commit: 'abc1234' })],
     ['a verified reply without a commit', body({ type: 'verified' })],
     ['a commit that is not hex', body({ type: 'verified' }, { commit: 'HEAD' })],
+    ['a keptAside that is not true', body({}, { keptAside: 'yes' })],
   ])('reject %s', (_why, raw) => {
     expect(parseReplyFile(raw)).toBeNull();
   });

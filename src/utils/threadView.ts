@@ -97,6 +97,8 @@ export interface ReplyJson {
   text: string;
   agent?: string;
   commit?: string;
+  /** #305 F111: `resolve` saved it, the side it did not keep. */
+  keptAside?: true;
 }
 
 /** `result._replies`: no key can start with `_`, so it never collides with the entry's own. */
@@ -108,6 +110,7 @@ export function threadJson(replies: readonly Reply[]): ReplyJson[] {
     text: shownReplyText(r.text),
     ...(r.agent !== undefined && { agent: r.agent }),
     ...(r.commit !== undefined && { commit: r.commit }),
+    ...(r.keptAside === true && { keptAside: true as const }),
   }));
 }
 

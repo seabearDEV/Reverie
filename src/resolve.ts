@@ -8,8 +8,8 @@
  *   the file as unmerged, else the file's conflict markers (#305 L66). `--keep ours|theirs`
  *   writes that side, with its own timestamps, and saves the other as a
  *   `note` reply dated at the other side's own `updated` (owner decision
- *   2026-12-02), so nothing is discarded and a handoff's banner orders the
- *   two by when each was written.
+ *   2026-12-02), so nothing is discarded, and marked `keptAside`: a
+ *   handoff's banner leads with it only when nothing else can (#305 F111).
  * - A sidecar (`_aliases`, `_confirm`): both maps merged name by name. A
  *   name the two sides point at different targets, or a target the two
  *   sides give different names (one alias per entry), is a clash, and
@@ -541,6 +541,8 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
       text: keptAsideText(conflict, otherSide, bin),
       by: committer.handle,
       agent: resolveAgentIdentity().agent,
+      // #305 F111: so a handoff's banner never leads with the side not kept.
+      keptAside: true,
       // #305 F48: never dated after now (a side from a clock ahead, a hand edit): a future note would lead the handoff banner for good.
       ...(replyTime(other.updated) !== undefined && { now: Math.min(replyTime(other.updated)!, Date.now()) }),
     });

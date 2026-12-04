@@ -186,6 +186,27 @@ describe('buildHandoffBanner with handoff notes', () => {
     expect(b!.earlier.map(e => e.from)).toEqual(['post']);
   });
 
+  it('a note `resolve` kept aside leads only when nothing else can; else it is an earlier line at its own date (#305 F111)', () => {
+    const aside = { ...note('the side not kept', HOUR), keptAside: true as const };
+    const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: now - 2 * HOUR }, now, {
+      notes: [aside, note('a note', 3 * HOUR, 'bo-0001')], getHint: HINT,
+    });
+    expect(b!.lines).toEqual([
+      '→ Handoff from previous session (2h ago):',
+      '  the post',
+      `  Earlier, last 7 days (${HINT}):`,
+      '  - 1h ago by ada-e814: the side not kept',
+      '  - 3h ago by bo-0001: a note',
+    ]);
+    // An older note of a person leads over it, and so does a post with no timestamp.
+    expect(buildHandoffBanner({}, {}, now, { notes: [aside, note('older note', 2 * HOUR)] })!.value).toBe('older note');
+    expect(buildHandoffBanner({ [HANDOFF_KEY]: 'hand-edited' }, {}, now, { notes: [aside] })!.value).toBe('hand-edited');
+    // Alone, it leads, as F48's note dated in the future does.
+    const alone = buildHandoffBanner({}, {}, now, { notes: [aside] });
+    expect(alone!.value).toBe('the side not kept');
+    expect(alone!.by).toBe('ada-e814');
+  });
+
   it('a post with no timestamp loses to any note and, having no age, is not listed', () => {
     const b = buildHandoffBanner({ [HANDOFF_KEY]: 'hand-edited' }, {}, now, { notes: [note('old note', 5 * DAY)], getHint: HINT });
     expect(b!.value).toBe('old note');

@@ -160,6 +160,8 @@ export interface ReplyFile {
     agent?: string;
     /** Only on `verified`. */
     commit?: string;
+    /** #305 F111: a note `resolve` saved, the side it did not keep. */
+    keptAside?: true;
   };
 }
 
@@ -181,9 +183,11 @@ export function parseReplyFile(raw: string): ReplyFile | null {
   if (m.agent !== undefined && typeof m.agent !== 'string') return null;
   if (m.commit !== undefined && (typeof m.commit !== 'string' || !COMMIT_RE.test(m.commit))) return null;
   if ((m.commit !== undefined) !== (p.type === 'verified')) return null;
+  if (m.keptAside !== undefined && m.keptAside !== true) return null;
   const file: ReplyFile = { reply: p.reply, type: p.type, meta: { created: m.created, by: m.by } };
   if (m.agent !== undefined) file.meta.agent = m.agent;
   if (m.commit !== undefined) file.meta.commit = m.commit;
+  if (m.keptAside === true) file.meta.keptAside = true;
   return file;
 }
 
@@ -205,6 +209,8 @@ export interface Reply {
   by: string;
   agent?: string;
   commit?: string;
+  /** #305 F111: see ReplyFile. */
+  keptAside?: true;
 }
 
 /**
@@ -301,6 +307,7 @@ function readReply(filePath: string, name: string, parts: ReplyName): Reply | Un
   };
   if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
   if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+  if (file.meta.keptAside === true) reply.keptAside = true;
   return reply;
 }
 
@@ -354,10 +361,11 @@ export function readThreads(dir: string, keys: Iterable<string>): Thread {
 }
 
 /** A reply as its file holds it. */
-export function replyFileOf(r: Pick<Reply, 'type' | 'text' | 'created' | 'by' | 'agent' | 'commit'>): ReplyFile {
+export function replyFileOf(r: Pick<Reply, 'type' | 'text' | 'created' | 'by' | 'agent' | 'commit' | 'keptAside'>): ReplyFile {
   const file: ReplyFile = { reply: r.text, type: r.type, meta: { created: r.created, by: r.by } };
   if (r.agent !== undefined) file.meta.agent = r.agent;
   if (r.commit !== undefined) file.meta.commit = r.commit;
+  if (r.keptAside === true) file.meta.keptAside = true;
   return file;
 }
 
@@ -395,6 +403,8 @@ export interface NewReply {
   agent?: string | undefined;
   /** Required on `verified`, refused on any other type. */
   commit?: string | undefined;
+  /** #305 F111: `resolve`'s note of the side it did not keep. */
+  keptAside?: true | undefined;
   /** Milliseconds; defaults to now. */
   now?: number;
 }
@@ -450,6 +460,7 @@ export function writeReply(dir: string, input: NewReply): Reply {
   const file: ReplyFile = { reply: input.text, type: input.type, meta: { created, by: input.by } };
   if (input.agent) file.meta.agent = input.agent;
   if (input.commit !== undefined) file.meta.commit = input.commit;
+  if (input.keptAside === true) file.meta.keptAside = true;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = crypto.randomBytes(3).toString('hex');
@@ -472,6 +483,7 @@ export function writeReply(dir: string, input: NewReply): Reply {
     };
     if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
     if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+    if (file.meta.keptAside === true) reply.keptAside = true;
     return reply;
   }
   throw new Error('Could not find a free reply filename');

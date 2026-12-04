@@ -24,6 +24,7 @@ import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { committerHandle } from '../utils/committer';
 import { serializeEntryWrapper } from '../utils/directoryStore';
 import { parseReplyFilename } from '../utils/replies';
+import { openMcpSession } from './helpers/mcpSession';
 
 const CLI = path.resolve('dist/index.js');
 /** What the CLI calls itself when run as `bun dist/index.js` (getBinaryName). */
@@ -240,7 +241,7 @@ describe('an entry both branches wrote', () => {
 });
 
 describe('the handoff key', () => {
-  it('keeping the older side: the newer one, a note now, leads the banner (owner decision 2026-12-02)', () => {
+  it('keeping the older side: the side not kept, a note marked keptAside, is an earlier line at its own date, CLI and MCP (#305 F111)', async () => {
     const recent = Date.now() - HOUR;
     merge(
       () => put('context.next_session', 'base handoff', recent - 2 * HOUR),
@@ -248,14 +249,38 @@ describe('the handoff key', () => {
       () => put('context.next_session', 'main handoff, written last', recent),
     );
     expect(rvr(['resolve', 'context.next_session', '--keep', 'theirs']).status).toBe(0);
-    const lines = rvr(['context', '--plain']).stdout.split('\n').slice(0, 5);
-    expect(lines).toEqual([
-      `→ Handoff from previous session (1h ago, by ${WHO}):`,
-      '  main handoff, written last',
-      `  [the side \`${BIN} resolve\` did not keep: ours (HEAD)]`,
-      `  Earlier, last 7 days (${BIN} get context.next_session):`,
-      '  - 2h ago, the post: feat handoff, written first',
-    ]);
+    // The note's second line, where it came from, is cut from its gist.
+    const banner = (hint: string) => [
+      '→ Handoff from previous session (2h ago):',
+      '  feat handoff, written first',
+      `  Earlier, last 7 days (${hint} context.next_session):`,
+      `  - 1h ago by ${WHO}: main handoff, written last… [+${Buffer.byteLength(`\n[the side \`${BIN} resolve\` did not keep: ours (HEAD)]`)}B]`,
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4)).toEqual(banner(`${BIN} get`));
+    expect(json(['context']).result?.handoff).toMatchObject({ value: 'feat handoff, written first', earlier: [{ from: 'note', by: WHO }] });
+    const s = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      const page = (await s.call('reverie_context', {})).content.map(c => c.text).join('\n');
+      expect(page).toContain(banner('reverie_get').join('\n'));
+    } finally {
+      s.close();
+    }
+
+    // The marker is the file's, `get --json` shows it, and an export and an import keep it.
+    const [name] = fs.readdirSync(path.join(store(), '_replies'));
+    expect((JSON.parse(read(`_replies/${name}`)) as { meta: Record<string, unknown> }).meta.keptAside).toBe(true);
+    expect(json(['get', 'context.next_session']).result?._replies).toEqual([expect.objectContaining({ by: WHO, keptAside: true })]);
+    const file = path.join(root, 'exp.json');
+    expect(rvr(['data', 'export', 'entries', '-o', file]).status).toBe(0);
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as { replies: Record<string, { meta: Record<string, unknown> }> }).replies[name]!.meta.keptAside).toBe(true);
+    const dst = path.join(root, 'dst');
+    fs.mkdirSync(dst);
+    expect(rvr(['init', '--no-scan', '--no-claude'], dst).status).toBe(0);
+    expect(rvr(['data', 'import', 'entries', file, '-f'], dst).status).toBe(0);
+    expect((JSON.parse(fs.readFileSync(path.join(dst, '.reverie', '_replies', name), 'utf8')) as { meta: Record<string, unknown> }).meta.keptAside).toBe(true);
+    // The import dates the post now; the note keeps its date, and still does not lead.
+    expect(rvr(['context', '--plain'], dst).stdout.split('\n').slice(0, 4))
+      .toEqual(['→ Handoff from previous session (just now):', ...banner(`${BIN} get`).slice(1)]);
   });
 });
 

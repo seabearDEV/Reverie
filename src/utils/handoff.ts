@@ -55,6 +55,8 @@ export interface HandoffNote {
   created: number;
   /** The writer's handle. */
   by: string;
+  /** #305 F111: `resolve` saved it, the side it did not keep. */
+  keptAside?: true | undefined;
 }
 
 /** A handoff from the last 7 days that does not lead the banner: one line of it. */
@@ -127,6 +129,7 @@ interface Candidate {
   text: string;
   created: number | undefined;
   by?: string | undefined;
+  keptAside?: true | undefined;
 }
 
 const DAY_MS = 86_400_000;
@@ -139,7 +142,9 @@ const DAY_MS = 86_400_000;
  * having no age, is not listed; a note wins a tie with the post. One dated
  * more than HANDOFF_FUTURE_SKEW_MS after `now` leads only when every one is
  * (#305 F48): then the nearest leads, dated in the future. Otherwise it is an
- * earlier line, dated in the future, after the dated ones.
+ * earlier line, dated in the future, after the dated ones. A note `resolve`
+ * saved (keptAside, #305 F111) leads only when no other handoff can; else it
+ * is an earlier line, at its own date.
  *
  * Returns undefined when there is neither a post nor a note, so callers can
  * skip the banner block entirely. A post alone renders as it always has.
@@ -165,17 +170,23 @@ export function buildHandoffBanner(
   // Oldest first (a stable sort keeps the caller's order for equal times), so the newest is last.
   const notes: Candidate[] = [...(opts.notes ?? [])]
     .sort((a, b) => a.created - b.created)
-    .map(n => ({ from: 'note', text: n.text, created: n.created, by: n.by }));
+    .map(n => ({ from: 'note', text: n.text, created: n.created, by: n.by, ...(n.keptAside === true && { keptAside: true as const }) }));
   // #305 F48: one dated past the skew allowance never leads.
   const future = (c: Candidate): boolean => c.created !== undefined && c.created - now > HANDOFF_FUTURE_SKEW_MS;
-  const newestNote = notes.filter(n => !future(n)).at(-1);
-  const leadPost = post !== undefined && !future(post) ? post : undefined;
-  // When every one is dated in the future, the nearest leads (a note wins a tie).
-  const nearestFuture = [...notes, ...(post ? [post] : [])].filter(future)
-    .reduce<Candidate | undefined>((a, c) => a === undefined || c.created! < a.created! ? c : a, undefined);
-  const lead = (newestNote === undefined || (leadPost?.created !== undefined && newestNote.created !== undefined && leadPost.created > newestNote.created)
-    ? leadPost
-    : newestNote) ?? nearestFuture;
+  const leadOf = (among: Candidate[]): Candidate | undefined => {
+    const newestNote = among.filter(n => !future(n)).at(-1);
+    const leadPost = post !== undefined && !future(post) ? post : undefined;
+    // When every one is dated in the future, the nearest leads (a note wins a tie).
+    const nearestFuture = [...among, ...(post ? [post] : [])].filter(future)
+      .reduce<Candidate | undefined>((a, c) => a === undefined || c.created! < a.created! ? c : a, undefined);
+    return (newestNote === undefined || (leadPost?.created !== undefined && newestNote.created !== undefined && leadPost.created > newestNote.created)
+      ? leadPost
+      : newestNote) ?? nearestFuture;
+  };
+  // #305 F111: a note `resolve` saved, the side it did not keep, leads only
+  // when nothing else can; dated at that side's own time, it would otherwise
+  // lead over the side kept whenever it was the newer.
+  const lead = leadOf(notes.filter(n => n.keptAside !== true)) ?? leadOf(notes);
   if (lead === undefined) return undefined;
   const leadFuture = future(lead);
 

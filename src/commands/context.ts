@@ -333,7 +333,7 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
     if (!threadSummariesOf(id).has(foldReplyKey(HANDOFF_KEY))) return [];
     return threadFor(id, HANDOFF_KEY).replies
       .filter(r => r.type === 'note')
-      .map(r => ({ text: r.text, created: r.created, by: r.by }));
+      .map(r => ({ text: r.text, created: r.created, by: r.by, ...(r.keptAside === true && { keptAside: true as const }) }));
   } catch (err) {
     debug(`no handoff notes: ${String(err)}`);
     return [];
