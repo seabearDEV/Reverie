@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -146,7 +146,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       const chainValue = chainFound?.value;
       if (chainValue === undefined) {
         assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-        printError(`Entry '${chainKey}' not found.`, 'NOT_FOUND');
+        printError(`Entry ${quotedName(chainKey)} not found.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
       }
@@ -212,7 +212,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
           // #305 F6: the name may be an alias in a map that cannot be read.
           // A chain's members are looked up here too, with their own scope.
           assertAliasMapsReadable(scope);
-          printError(`Entry '${segment}' not found.`, 'NOT_FOUND');
+          printError(`Entry ${quotedName(segment)} not found.`, 'NOT_FOUND');
           process.exitCode = 1;
           return;
         }
@@ -1250,7 +1250,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     // -a → aliases only
     if (options.aliases) {
       const aliases = loadAliases(listingScope);
-      displayAliases(aliases);
+      displayAliases(aliases, { plain: options.plain });
       return;
     }
 
@@ -1276,7 +1276,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     const maps = unreadableAliasMapsFor(lookupScope);
     if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
     if (isHandoffKey(key) && showPostlessHandoff(lookupScope, options.plain ? 'plain' : options.copy ? 'copy' : 'text')) return;
-    printError(`Entry '${key}' not found.`, 'NOT_FOUND');
+    // #305 F83: a name, typed or an alias's target, holding a control character is spelled `$'…'`.
+    printError(`Entry ${quotedName(key)} not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }
@@ -1508,7 +1509,7 @@ export async function removeEntry(key: string, force = false, global?: boolean):
       resolveScopeForWrite(scope);
       // #305 F6: then the name may be an alias in a map that cannot be read.
       assertAliasMapsReadable(scope);
-      printWarning(`Entry '${key}' not found.`);
+      printWarning(`Entry ${quotedName(key)} not found.`);
       return;
     }
   }
@@ -1554,8 +1555,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     // With --global both looked in the global store, and only another
     // process's removal in between gets here (#267: it said "pass --global").
     printError(global
-      ? `Entry '${key}' not found in the global store.`
-      : `Entry '${key}' not found in the project store. It exists in the global store: pass --global to remove it there.`, 'NOT_FOUND');
+      ? `Entry ${quotedName(key)} not found in the global store.`
+      : `Entry ${quotedName(key)} not found in the project store. It exists in the global store: pass --global to remove it there.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }
@@ -1603,7 +1604,7 @@ async function removeOrphaned(key: string, force: boolean, scope: Scope | undefi
   if (outcome.done > 0) for (const left of outcome.left) printWarning(replyLeftNote(left));
   if (outcome.done === 0) {
     // An entry was written since, and owns the thread now; or nothing could go.
-    if (outcome.left.length === 0) printWarning(`Entry '${key}' not found.`);
+    if (outcome.left.length === 0) printWarning(`Entry ${quotedName(key)} not found.`);
     else printError(`No reply to '${key}' could be removed: ${outcome.left.map(l => `${displayPath(l.path)} (${l.reason})`).join(', ')}.`, 'IO');
     return;
   }
@@ -1636,7 +1637,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
   // it is, as rename refuses one, before anything is read. It reached the
   // store's check: "Failed to copy entry:: Invalid …", RUNTIME.
   if (!isValidEntryKey(destKey)) {
-    printError(`Cannot copy '${sourceKey}' to '${destKey}': that is not a valid key.`, 'INVALID_INPUT');
+    printError(`Cannot copy ${quotedName(sourceKey)} to ${quotedName(destKey)}: that is not a valid key.`, 'INVALID_INPUT');
     process.exitCode = 1;
     return undefined;
   }
@@ -1644,7 +1645,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
     const value = getValue(sourceKey, scope);
     if (value === undefined) {
       assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-      printError(`Entry '${sourceKey}' not found.`, 'NOT_FOUND');
+      printError(`Entry ${quotedName(sourceKey)} not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
     }
@@ -1726,7 +1727,7 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
   const value = getValue(oldKey, scope);
   if (value === undefined) {
     assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-    printError(`Entry '${oldKey}' not found.`, 'NOT_FOUND');
+    printError(`Entry ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }

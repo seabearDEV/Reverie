@@ -13,7 +13,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
 import { describeUnreadable, displayPath, gitCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, shellWord } from '../utils/unreadable';
-import { entriesUnderEntries, findCollidingPairs, findFormPairs, shellSpelling, storedKeysOf } from '../utils/keyCollision';
+import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
 import path from 'path';
@@ -193,7 +193,7 @@ function aliasOverEntryHeadline(n: number): string {
 }
 
 function describeAliasOverEntry(p: AliasOverEntry): string {
-  return `the ${p.aliasStore} alias '${p.alias}' (-> ${p.target}) over the ${p.entryStore} entry '${p.entry}'`;
+  return `the ${p.aliasStore} alias '${p.alias}' (-> ${printableName(p.target)}) over the ${p.entryStore} entry '${p.entry}'`;
 }
 
 /** An entry with entries stored under it (#267), as lint reports it. */
@@ -571,7 +571,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     console.log(color.red(color.bold(`\n${aliasOverEntryHeadline(overEntries.length)}:\n`)));
     for (const p of overEntries) {
       console.log(`  ${color.red(describeAliasOverEntry(p))}`);
-      console.log(`    ${color.gray(`An alias is looked up before an entry, so '${p.alias}' means '${p.target}'. Fix: ${aliasOverEntryFix(p)}`)}`);
+      console.log(`    ${color.gray(`An alias is looked up before an entry, so '${p.alias}' means ${quotedName(p.target)}. Fix: ${aliasOverEntryFix(p)}`)}`);
     }
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0) recordErrorCode('INVALID_INPUT');

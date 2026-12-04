@@ -27,7 +27,7 @@ import type { CodexValue } from './types';
 import { type Scope, type LockedStore, updateUnderBothLocks } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem } from './utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
 import { StoreUnreadableError } from './utils/unreadable';
 import { storedSpellingOf } from './utils/entryIdentity';
@@ -140,7 +140,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
         const broken = store.unreadable.find(f => f.kind === 'entry' && f.key === oldKey);
         if (broken) throw new StoreUnreadableError([broken], 'read');
       }
-      if (!found) throw new RenameRefusal(`Entry '${oldKey}' not found.`, 'NOT_FOUND');
+      if (!found) throw new RenameRefusal(`Entry ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
       const source = found.key;
       // A leaf and entries under it, both on disk (a hand edit, a merge) —
       // the source itself, or any key in the namespace it moves: the tree a

@@ -66,7 +66,7 @@ import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
@@ -767,7 +767,7 @@ server.tool(
           if (entries.length === 0) {
             return textResponse("No aliases defined.");
           }
-          const lines = entries.map(([a, t]) => `${a} -> ${t}`);
+          const lines = entries.map(([a, t]) => `${a} -> ${printableName(t)}`);   // #305 F83
           return textResponse(lines.join("\n"));
         }
 
@@ -841,12 +841,12 @@ server.tool(
           const thread = threadFor(handoffStoreOf(lookupScope), HANDOFF_KEY);
           const response = thread.replies.length > 0
             ? textResponse(`${threadLines(thread.replies).join('\n')}${overNote}`)
-            : errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+            : errorResponse(`Key ${quotedName(key)} not found.${overNote}`, 'NOT_FOUND');
           // Notes that cannot be read are said with or without a readable one, as the CLI does.
           for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
           return response;
         }
-        return errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+        return errorResponse(`Key ${quotedName(key)} not found.${overNote}`, 'NOT_FOUND');
       }
 
       // Leaf value
@@ -958,7 +958,7 @@ server.tool(
         const outcome = removeOrphanedThreads(resolvedKey, scope);
         const leftLines = outcome.left.map(l => `warning: ${replyLeftNote(l)}`);
         if (outcome.done === 0) {
-          return outcome.left.length === 0 ? errorResponse(`Key '${key}' not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
+          return outcome.left.length === 0 ? errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
         }
         const lines = [`Removed: ${repliesPhrase(outcome.done)} to ${resolvedKey}, whose entry is gone`, ...leftLines];
         if (getValue(resolvedKey, scope) !== undefined) {
@@ -982,7 +982,7 @@ server.tool(
         // #305 F6: the name may be an alias in a map that cannot be read.
         // After the removal, whose unresolved project stays the answer.
         assertAliasMapsReadable(scope);
-        return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
+        return errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND');
       }
       // The aliases for this key or its children went with it, in the same
       // store write (#268). The confirmation flags stay (#244): a flag gates
@@ -1064,7 +1064,7 @@ server.tool(
     try {
       // #305 F68's class: refused with its code, as reverie_rename refuses one.
       if (!isValidEntryKey(dest)) {
-        return errorResponse(`Cannot copy '${source}' to '${dest}': that is not a valid key.`, 'INVALID_INPUT');
+        return errorResponse(`Cannot copy ${quotedName(source)} to ${quotedName(dest)}: that is not a valid key.`, 'INVALID_INPUT');
       }
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
@@ -1073,7 +1073,7 @@ server.tool(
 
       if (value === undefined) {
         assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-        return errorResponse(`Key '${source}' not found.`, 'NOT_FOUND');
+        return errorResponse(`Key ${quotedName(source)} not found.`, 'NOT_FOUND');
       }
 
       // #215: a destination that does not parse is a refused write, not a
@@ -1156,7 +1156,7 @@ server.tool(
       const value = getValue(resolvedOld, scope);
       if (value === undefined) {
         assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-        return errorResponse(`Key '${oldKey}' not found.`, 'NOT_FOUND');
+        return errorResponse(`Key ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
       }
 
       // #224: a destination that would be removed with the source, or that
@@ -1247,7 +1247,7 @@ server.tool(
         const aliases = loadAliases(scope);
         for (const [alias, target] of Object.entries(aliases)) {
           if (match(alias) || match(target)) {
-            results.push(`[alias] ${alias} -> ${target}`);
+            results.push(`[alias] ${alias} -> ${printableName(target)}`);   // #305 F83
           }
         }
       }
@@ -1333,7 +1333,7 @@ server.tool(
       if (entries.length === 0) {
         return textResponse("No aliases defined.");
       }
-      const lines = entries.map(([a, t]) => `${a} -> ${t}`);
+      const lines = entries.map(([a, t]) => `${a} -> ${printableName(t)}`);   // #305 F83
       return textResponse(lines.join("\n"));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -1484,7 +1484,7 @@ server.tool(
 
     if (found === undefined || value === undefined) {
       assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-      return warned(errorResponse(`Key '${key}' not found.`, 'NOT_FOUND'));
+      return warned(errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND'));
     }
     // #279: the key as typed is gated as well as the key its alias names.
     const gateNames = [...top.gateNames];
@@ -1517,7 +1517,7 @@ server.tool(
         if (memberFound === undefined || cv === undefined) {
           // #305 F6: with the scope the member's own lookup had (L35).
           assertAliasMapsReadable(member.scope);
-          return errorResponse(`Chain key '${ck}' not found.`, 'NOT_FOUND');
+          return errorResponse(`Chain key ${quotedName(ck)} not found.`, 'NOT_FOUND');
         }
         if (typeof cv !== 'string') return errorResponse(`Chain key '${ck}' is not a string command.`);
         if (isEncrypted(cv)) return errorResponse(`Chain key '${ck}' is encrypted.`);
@@ -2060,7 +2060,7 @@ server.tool(
       const lines = [`${TYPE_LABELS[type]} reset to empty state.`];
       // #189: the reply threads go with the entries.
       if (replies > 0) lines.push(`Also removed: ${repliesPhrase(replies)}.`);
-      for (const p of kept) lines.push(`warning: ${p} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+      for (const p of kept) lines.push(`warning: ${printableName(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);   // #305 F83
       for (const l of repliesLeft) lines.push(`warning: ${replyLeftNote(l)}`);
       return textResponse(lines.join('\n'));
     } catch (err) {

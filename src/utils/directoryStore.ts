@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, keyTooLong } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, keyTooLong } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -218,20 +218,8 @@ export function keyFromFilename(name: string): string {
   return name.slice(0, -ENTRY_FILE_SUFFIX.length);
 }
 
-/**
- * #305 F70: does `s` hold a C0 control character (U+0000 to U+001F) or DEL
- * (U+007F)? Not a key, an alias name or a flag name: a newline in one
- * printed lines of its own, an ESC a terminal escape. No filesystem folds
- * one away: on APFS, `a<ctl>b` opens neither `ab` nor anything but itself,
- * case aside (measured for each of them).
- */
-export function hasControlCharacter(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f) return true;
-  }
-  return false;
-}
+// #305 F70: defined beside shellSpelling (#305 F83), which prints such a name.
+export { hasControlCharacter };
 
 /**
  * Returns true if the key is safe to use as a flat entry filename.

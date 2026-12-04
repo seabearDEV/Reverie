@@ -2,6 +2,7 @@ import { getEntriesFlat, entryStoreOf } from '../storage';
 import { setNestedValue } from '../utils/objectPath';
 import { formatKeyValue, displayTree, highlightMatch } from '../formatting';
 import { color } from '../formatting';
+import { printableName } from '../utils/keyCollision';
 import { loadAliases, buildKeyToAliasMap } from '../alias';
 import { SearchOptions } from '../types';
 import { isEncrypted } from '../utils/crypto';
@@ -103,7 +104,8 @@ function displaySearchResults(
 
     Object.entries(aliasMatches).forEach(([aliasName, targetPath]) => {
       const highlightedName = highlightMatch(aliasName, searchTerm);
-      const highlightedPath = highlightMatch(targetPath, searchTerm);
+      // #305 F83: a target holding a control character, spelled `$'…'` before it is highlighted.
+      const highlightedPath = highlightMatch(printableName(targetPath), searchTerm);
       console.log(`${color.cyan(highlightedName)} ${color.gray('->')} ${color.yellow(highlightedPath)}`);
     });
   }

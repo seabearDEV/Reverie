@@ -1,0 +1,200 @@
+// #305 F83: F70's class where a name is printed, not stored. An alias whose
+// target holds a control character is kept (dropped, its name would reach
+// the entry or global alias of that name), and its target printed raw in
+// `alias list`, `get -a`, `find`, `get <alias>`'s not-found line and the
+// alias-over-entry warning (get, context, lint, MCP); a typed name printed
+// raw in the copy and rename refusals (an invalid destination, a source not
+// found) and the not-found lines of get, run and rm; `data reset` printed a directory's path raw. Raw, such a name
+// prints lines and terminal escapes of its own. Now each is spelled as bash
+// and zsh read it, `$'…'`, as lint spells one; JSON output keeps the name
+// as it is (JSON escapes it).
+//
+// Through the built CLI and MCP server (assumes `bun run build` has run).
+
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { hasControlCharacter } from '../utils/keyCollision';
+import { assertDistHonorsDataDir } from './helpers/spawnGuard';
+import { openMcpSession, type McpSession } from './helpers/mcpSession';
+
+const CLI = path.resolve('dist/index.js');
+const SLOW_TEST_MS = 60_000;
+const ch = (code: number) => String.fromCharCode(code);
+const NL = ch(10);
+const ESC = ch(27);
+/** An alias target that prints a line of its own. */
+const FORGED = `x${NL}fake.line`;
+const FORGED_SPELLED = "$'x\\x0afake.line'";
+/** An alias target that is a terminal escape. */
+const ESCAPED = `x.b${ESC}[2J`;
+const ESCAPED_SPELLED = "$'x.b\\x1b[2J'";
+/** A name typed. */
+const TYPED = `typed${ESC}]0;t${ch(7)}`;
+const TYPED_SPELLED = "$'typed\\x1b]0;t\\x07'";
+
+/** The control characters in `s`, line breaks aside. */
+function rawControls(s: string): string[] {
+  return [...s].filter(c => c !== NL && hasControlCharacter(c));
+}
+
+let root: string;
+let home: string;
+let dataDir: string;
+let proj: string;
+let session: McpSession | undefined;
+
+function env(color = false): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = { ...process.env, HOME: home, RVR_DATA_DIR: dataDir };
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'NO_COLOR', 'FORCE_COLOR']) delete e[name];
+  if (color) e.FORCE_COLOR = '1';
+  else e.NO_COLOR = '1';
+  return e as NodeJS.ProcessEnv;
+}
+function rvr(args: string[], color = false) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd: proj, env: env(color), input: '' });
+  return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
+}
+function json(args: string[]): { ok: boolean; result?: unknown; error?: { code: string; message: string }; warnings?: { code: string; message: string }[] } {
+  return JSON.parse(rvr([...args, '--json']).stdout) as { ok: boolean; result?: unknown; error?: { code: string; message: string }; warnings?: { code: string; message: string }[] };
+}
+const storeDir = () => path.join(proj, '.reverie');
+
+beforeAll(() => { assertDistHonorsDataDir(); });
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-printed-names-')));
+  home = path.join(root, 'home');
+  dataDir = path.join(root, 'data');
+  proj = path.join(root, 'proj');
+  for (const d of [home, dataDir, storeDir()]) fs.mkdirSync(d, { recursive: true });
+  for (const [k, v] of [['src', 'v'], ['commands.x', 'echo hi']]) expect(rvr(['set', k, v]).status).toBe(0);
+  // As a clone ships it: `src` an alias in front of the entry `src`.
+  fs.writeFileSync(path.join(storeDir(), '_aliases.json'), JSON.stringify({ src: FORGED, t: ESCAPED }));
+});
+afterEach(() => {
+  session?.close();
+  session = undefined;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('a name holding a control character is spelled where it is printed (#305 F83)', () => {
+  it('alias targets: alias list, get -a, find', () => {
+    for (const args of [['alias', 'list'], ['get', '-a'], ['find', 'x']]) {
+      const r = rvr(args);
+      expect(r.status, args.join(' ')).toBe(0);
+      expect(rawControls(r.stdout + r.stderr), args.join(' ')).toEqual([]);
+      expect(r.stdout, args.join(' ')).toContain(FORGED_SPELLED);
+      expect(r.stdout, args.join(' ')).toContain(ESCAPED_SPELLED);
+    }
+    expect(rvr(['alias', 'list']).stdout).toBe(`src -> ${FORGED_SPELLED}\nt -> ${ESCAPED_SPELLED}\n`);
+    // -p as it was: the target itself.
+    expect(rvr(['get', '-a', '-p']).stdout).toBe(`src: ${FORGED}\nt: ${ESCAPED}\n`);
+    // JSON as it was: the target itself.
+    expect(json(['alias', 'list']).result).toEqual({ aliases: { src: FORGED, t: ESCAPED } });
+  }, SLOW_TEST_MS);
+
+  it('spelled before it is coloured: the only escapes left are the colours', () => {
+    const r = rvr(['alias', 'list'], true);
+    expect(r.stdout).toMatch(/\x1b\[3\dm/);   // coloured
+    expect(r.stdout).toContain(ESCAPED_SPELLED);
+    expect(r.stdout.replace(/\x1b\[[0-9;]*m/g, '')).toBe(`src -> ${FORGED_SPELLED}\nt -> ${ESCAPED_SPELLED}\n`);
+  }, SLOW_TEST_MS);
+
+  it("get <alias>: the not-found line and the alias-over-entry warning; --json keeps the name", () => {
+    const t = rvr(['get', 't']);
+    expect(t.status).toBe(1);
+    expect(t.stderr).toContain(`Entry ${ESCAPED_SPELLED} not found.`);
+    expect(rawControls(t.stdout + t.stderr)).toEqual([]);
+
+    const src = rvr(['get', 'src']);
+    expect(src.status).toBe(1);
+    expect(rawControls(src.stdout + src.stderr)).toEqual([]);
+    expect(src.stderr).toContain(`'src' is a project alias (-> ${FORGED_SPELLED}) and also names an entry in the project store. `
+      + `An alias is looked up before an entry, so 'src' means ${FORGED_SPELLED}, and that entry cannot be reached by this name.`);
+    expect(src.stderr).toContain(`Entry ${FORGED_SPELLED} not found.`);
+
+    const j = json(['get', 'src']);
+    expect(j.error).toEqual({ code: 'NOT_FOUND', message: `Entry '${FORGED}' not found` });
+    expect(j.warnings?.find(w => w.code === 'ALIAS_OVER_ENTRY')?.message).toContain(`(-> ${FORGED}) and also names`);
+  }, SLOW_TEST_MS);
+
+  it('the alias-over-entry warning in context and lint', () => {
+    // The warning only: the page's own alias section is not changed here.
+    const warning = rvr(['context']).stdout.split(NL).find(l => l.startsWith('warning: '));
+    expect(warning).toContain(`'src' is a project alias (-> ${FORGED_SPELLED})`);
+    expect(rawControls(warning ?? '')).toEqual([]);
+
+    const lint = rvr(['lint']);
+    expect(lint.status).toBe(1);
+    expect(lint.stdout).toContain(`the project alias 'src' (-> ${FORGED_SPELLED}) over the project entry 'src'`);
+    expect(lint.stdout).toContain(`An alias is looked up before an entry, so 'src' means ${FORGED_SPELLED}.`);
+    expect(rawControls(lint.stdout + lint.stderr)).toEqual([]);
+    expect(json(['lint']).error?.message).toContain(`(-> ${FORGED}) over the project entry 'src'`);
+  }, SLOW_TEST_MS);
+
+  it('typed names: the copy and rename refusals, the not-found lines of get, run and rm; --json keeps the name', () => {
+    expect(rvr(['set', 'commands.c', `commands.x ${TYPED}`]).status).toBe(0);
+    const rows: [string[], string][] = [
+      [['copy', 'commands.x', TYPED, '--force'], `Cannot copy 'commands.x' to ${TYPED_SPELLED}: that is not a valid key.`],
+      [['rename', 'commands.x', TYPED], `Cannot rename 'commands.x' to ${TYPED_SPELLED}: that is not a valid key.`],
+      [['get', TYPED], `Entry ${TYPED_SPELLED} not found.`],
+      [['run', TYPED], `Entry ${TYPED_SPELLED} not found.`],
+      [['rm', TYPED, '--force'], `Entry ${TYPED_SPELLED} not found.`],
+      [['copy', TYPED, 'c.new'], `Entry ${TYPED_SPELLED} not found.`],
+      [['rename', TYPED, 'r.new'], `Entry ${TYPED_SPELLED} not found.`],
+      [['run', '--chain', '--dry', TYPED], `Entry ${TYPED_SPELLED} not found.`],
+      [['run', '--chain', '--dry', 'commands.c'], `Entry ${TYPED_SPELLED} not found.`],   // a chain's member
+    ];
+    for (const [args, line] of rows) {
+      const r = rvr(args);
+      expect(r.stdout + r.stderr, args[0]).toContain(line);
+      expect(rawControls(r.stdout + r.stderr), args[0]).toEqual([]);
+    }
+    expect(json(['copy', 'commands.x', TYPED, '--force']).error?.message).toBe(`Cannot copy 'commands.x' to '${TYPED}': that is not a valid key.`);
+    expect(json(['run', TYPED]).error?.message).toBe(`Entry '${TYPED}' not found.`);
+    expect(json(['rename', TYPED, 'r.new']).error?.message).toBe(`Entry '${TYPED}' not found.`);
+    expect(json(['rm', TYPED, '--force']).warnings?.[0]?.message).toBe(`Entry '${TYPED}' not found.`);
+    // An ordinary name reads as it did.
+    expect(rvr(['get', 'no.such']).stderr).toContain("Entry 'no.such' not found.");
+  }, SLOW_TEST_MS);
+
+  it("data reset names a directory left in an entry's place, spelled", () => {
+    const dir = `d${ESC}[2Jdir`;
+    fs.mkdirSync(path.join(storeDir(), `${dir}.json`));
+    const r = rvr(['data', 'reset', 'entries', '--force']);
+    expect(r.status).toBe(0);
+    expect(r.stdout + r.stderr).toContain("$'.reverie/d\\x1b[2Jdir.json' was left: it is a directory in an entry's place");
+    expect(rawControls(r.stdout + r.stderr)).toEqual([]);
+  }, SLOW_TEST_MS);
+
+  it('over MCP: alias listings, find, the not-found lines, the refusals, the warning and reset', async () => {
+    expect(rvr(['set', 'commands.c', `commands.x ${TYPED}`]).status).toBe(0);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join(NL);
+    const rows: [string, Record<string, unknown>, string][] = [
+      ['reverie_alias_list', {}, `t -> ${ESCAPED_SPELLED}`],
+      ['reverie_get', { aliases_only: true }, `src -> ${FORGED_SPELLED}`],
+      ['reverie_find', { query: 'x.b' }, `[alias] t -> ${ESCAPED_SPELLED}`],   // not commands.c, a value
+      ['reverie_get', { key: 'src' }, `'src' is a project alias (-> ${FORGED_SPELLED})`],
+      ['reverie_get', { key: TYPED }, `Key ${TYPED_SPELLED} not found.`],
+      ['reverie_run', { key: TYPED }, `Key ${TYPED_SPELLED} not found.`],
+      ['reverie_run', { key: 'commands.c', chain: true, dry: true }, `Chain key ${TYPED_SPELLED} not found.`],
+      ['reverie_remove', { key: TYPED }, `Key ${TYPED_SPELLED} not found.`],
+      ['reverie_copy', { source: 'commands.x', dest: TYPED }, `Cannot copy 'commands.x' to ${TYPED_SPELLED}: that is not a valid key.`],
+      ['reverie_rename', { oldKey: 'commands.x', newKey: TYPED }, `Cannot rename 'commands.x' to ${TYPED_SPELLED}: that is not a valid key.`],
+      ['reverie_copy', { source: TYPED, dest: 'c.new' }, `Key ${TYPED_SPELLED} not found.`],
+      ['reverie_rename', { oldKey: TYPED, newKey: 'r.new' }, `Key ${TYPED_SPELLED} not found.`],
+    ];
+    for (const [tool, args, line] of rows) {
+      const out = await text(tool, args);
+      expect(out, tool).toContain(line);
+      expect(rawControls(out), tool).toEqual([]);
+    }
+    fs.mkdirSync(path.join(storeDir(), `d${ESC}[2Jdir.json`));
+    const reset = await text('reverie_reset', { type: 'entries' });
+    // The path in full, as reverie_reset gives it.
+    expect(reset).toContain(`warning: $'${path.join(storeDir(), 'd')}\\x1b[2Jdir.json' was left: it is a directory in an entry's place`);
+    expect(rawControls(reset)).toEqual([]);
+  }, SLOW_TEST_MS);
+});

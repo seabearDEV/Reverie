@@ -7,6 +7,7 @@ import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
 import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
+import { printableName } from '../utils/keyCollision';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
 export function printSuccess(message: string): void {
@@ -111,7 +112,7 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
   });
 }
 
-export function displayAliases(aliases: Record<string, string>, options?: { tree?: boolean | undefined, name?: string | undefined }): void {
+export function displayAliases(aliases: Record<string, string>, options?: { tree?: boolean | undefined, name?: string | undefined, plain?: boolean | undefined }): void {
   const name = options?.name;
   const tree = options?.tree;
 
@@ -138,7 +139,8 @@ export function displayAliases(aliases: Record<string, string>, options?: { tree
     displayTree(aliases);
   } else {
     Object.entries(aliases).forEach(([alias, path]) => {
-      console.log(`${color.cyan(alias)}: ${colorizePathByLevels(path)}`);
+      // #305 F83: a target holding a control character, spelled `$'…'`; -p prints it as it is.
+      console.log(`${color.cyan(alias)}: ${colorizePathByLevels(options?.plain ? path : printableName(path))}`);
     });
   }
 }

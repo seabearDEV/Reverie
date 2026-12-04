@@ -6,6 +6,7 @@ import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, 
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { handleError } from './storage';
 import { color } from './formatting';
+import { printableName } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -558,7 +559,8 @@ aliasCommand
           console.log('No aliases defined.');
         } else {
           for (const [name, target] of Object.entries(aliases)) {
-            console.log(`${color.green(name)} ${color.gray('->')} ${color.yellow(target)}`);
+            // #305 F83: a target holding a control character, spelled `$'…'`.
+            console.log(`${color.green(name)} ${color.gray('->')} ${color.yellow(printableName(target))}`);
           }
         }
       }

@@ -22,6 +22,7 @@
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
 import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES } from './atomicWrite';
+import { isJsonMode } from './output';
 
 export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName' | 'tooLong';
 
@@ -86,6 +87,38 @@ export function shellSpelling(key: string): string | undefined {
     return [...new TextEncoder().encode(ch)].map(b => `${BACKSLASH}x${b.toString(16).padStart(2, '0')}`).join('');
   }).join('');
   return plain ? undefined : `$'${out}'`;
+}
+
+/**
+ * #305 F70: does `s` hold a C0 control character (U+0000 to U+001F) or DEL
+ * (U+007F)? Not a key, an alias name or a flag name: a newline in one
+ * printed lines of its own, an ESC a terminal escape. No filesystem folds
+ * one away: on APFS, `a<ctl>b` opens neither `ab` nor anything but itself,
+ * case aside (measured for each of them).
+ */
+export function hasControlCharacter(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * #305 F83: `name` as a line of text prints it. One that holds a control
+ * character — an alias target a clone shipped, a name typed — is spelled
+ * as bash and zsh read it, `$'…'`: printed raw, it made lines and terminal
+ * escapes of its own. Any other as it is, and in JSON output every one:
+ * JSON escapes it. Spell the bare name, before colour or highlighting.
+ */
+export function printableName(name: string): string {
+  return hasControlCharacter(name) && !isJsonMode() ? shellSpelling(name) ?? name : name;
+}
+
+/** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */
+export function quotedName(name: string): string {
+  const printed = printableName(name);
+  return printed === name ? `'${name}'` : printed;
 }
 
 /** NFC, NFD, or neither, for a refusal that names the forms of two keys. */
@@ -425,7 +458,7 @@ export function hiddenKeysUnder(id: 'project' | 'global', key: string): string[]
  * `isValidKey` is passed in so this module keeps no store imports.
  */
 export function renameDestinationProblem(oldKey: string, newKey: string, isValidKey: (key: string) => boolean): string | null {
-  if (!isValidKey(newKey)) return `Cannot rename '${oldKey}' to '${newKey}': that is not a valid key.`;
+  if (!isValidKey(newKey)) return `Cannot rename ${quotedName(oldKey)} to ${quotedName(newKey)}: that is not a valid key.`;
   const oldLower = oldKey.toLowerCase();
   const newLower = newKey.toLowerCase();
   if (newKey === oldKey) return `Cannot rename '${oldKey}' to itself.`;

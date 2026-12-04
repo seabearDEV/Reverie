@@ -31,7 +31,7 @@ import { getConfigSetting } from '../config';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult } from '../utils/output';
 import { StoreUnreadableError, describeUnreadable, markUnreadableShown, displayPath } from '../utils/unreadable';
-import { KeyCollisionError, entriesUnderEntries, storedKeysOf } from '../utils/keyCollision';
+import { KeyCollisionError, entriesUnderEntries, printableName, storedKeysOf } from '../utils/keyCollision';
 
 function resolveImportMaxBytes(): number {
   const configured = Number(getConfigSetting('import_max_bytes'));
@@ -592,7 +592,8 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
     if (type === 'entries' || type === 'all') printSuccess(`Entries have been reset to an empty state${withReplies}`);
     if (type === 'aliases' || type === 'all') printSuccess('Aliases have been reset to an empty state');
     if (type === 'confirm' || type === 'all') printSuccess('Confirm keys have been reset to an empty state');
-    for (const p of kept) printWarning(`${displayPath(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+    // #305 F83: a path holding a control character, spelled `$'…'`.
+    for (const p of kept) printWarning(`${printableName(displayPath(p))} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
     for (const l of repliesLeft) printWarning(replyLeftNote(l));
   } catch (error) {
     handleError('Error resetting data:', error);
