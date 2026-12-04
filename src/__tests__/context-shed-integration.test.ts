@@ -109,7 +109,9 @@ describe('showContext shed integration (#100)', () => {
     const output = logged.join('\n');
     expect(output).toContain('[trimmed:');
     expect(output).toContain('files.*');
-    expect(output).toContain('reverie_get');
+    // #305: the CLI's notice names CLI commands, not MCP tools.
+    expect(output).toContain('fetch via rvr get <key> or rvr context --tier full]');
+    expect(output).not.toContain('reverie_');
     // project.name preserved (never-shed)
     expect(output).toContain('project.name');
     // files.* shed
@@ -162,7 +164,10 @@ describe('showContext shed integration (#100)', () => {
     const output = logged.join('\n');
     expect(output).toContain('still exceeds budget');
     expect(output).toContain('bootstrap_max_response_bytes');
-    expect(output).toContain('reverie_config_set');
+    // #305: the CLI's warning names CLI commands, not MCP tools.
+    expect(output).toContain('[warning: rvr context output still exceeds budget');
+    expect(output).toContain('Increase bootstrap_max_response_bytes (rvr config set)');
+    expect(output).not.toContain('reverie_');
   });
 
   it('--json output includes pathologicalOverflow flag when triggered', () => {

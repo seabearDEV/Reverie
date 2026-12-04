@@ -410,3 +410,21 @@ describe('shrinkIndexToFitBudget (#211)', () => {
     expect(shrinkIndexToFitBudget(displayAt(160), keys, entryAt, tag, 300, fits - 1, 160).gistChars).toBe(80);
   });
 });
+
+// #305: each surface's notices name its own commands; MCP's text is unchanged.
+describe('contextNotices names the surface\'s commands', () => {
+  it('MCP keeps its text; the CLI names rvr commands', async () => {
+    const { contextNotices, MCP_HINTS, cliHints } = await import('../commands/context');
+    const payload = {
+      demoted: [], shed: [{ label: 'files.*', keys: ['files.a'], bytes: 300 }], pathologicalOverflow: true,
+    } as unknown as Parameters<typeof contextNotices>[0];
+    expect(contextNotices(payload, MCP_HINTS)).toEqual([
+      '[trimmed: files.* (1 entry, 300B) — fetch via reverie_get <key> or reverie_context tier:"full"]',
+      PATHOLOGICAL_OVERFLOW_NOTICE,
+    ]);
+    const cli = contextNotices(payload, cliHints());
+    expect(cli[0]).toMatch(/^\[trimmed: files\.\* \(1 entry, 300B\) — fetch via \S+ get <key> or \S+ context --tier full\]$/);
+    expect(cli[1]).toMatch(/^\[warning: \S+ context output still exceeds budget .*Increase bootstrap_max_response_bytes \(\S+ config set\) or audit/);
+    expect(cli.join('\n')).not.toContain('reverie_');
+  });
+});

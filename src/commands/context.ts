@@ -25,7 +25,7 @@ import { debug } from '../utils/debug';
 import {
   shedToFitBudget,
   formatShedNotice,
-  PATHOLOGICAL_OVERFLOW_NOTICE,
+  pathologicalOverflowNotice,
   DEFAULT_BOOTSTRAP_GIST_CHARS,
   indexEntryOf,
   formatIndexText,
@@ -145,14 +145,25 @@ export interface SurfaceHints {
   standard: string;
   /** What a `get` adds to read the global store: `-G` / `scope:"global"`. */
   global: string;
+  /** The whole page at full tier, for the trimmed notice: `rvr context --tier full` / `reverie_context tier:"full"`. */
+  fetchFull: string;
+  /** The page itself, for the overflow warning: `rvr context output` / `reverie_context payload`. */
+  page: string;
+  /** How to change a config value: `rvr config set` / `reverie_config_set`. */
+  configSet: string;
 }
 
 export function cliHints(): SurfaceHints {
-  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full', standard: 'use --tier standard', global: '-G' };
+  const bin = getBinaryName();
+  return {
+    get: `${bin} get <key>`, full: 'use --tier full', standard: 'use --tier standard', global: '-G',
+    fetchFull: `${bin} context --tier full`, page: `${bin} context output`, configSet: `${bin} config set`,
+  };
 }
 
 export const MCP_HINTS: SurfaceHints = {
   get: 'reverie_get <key>', full: 'pass tier:"full"', standard: 'pass tier:"standard"', global: 'scope:"global"',
+  fetchFull: 'reverie_context tier:"full"', page: 'reverie_context payload', configSet: 'reverie_config_set',
 };
 
 /** Footer note naming the gist width when the budget narrowed it (#211). */
@@ -636,8 +647,9 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
 export function contextNotices(payload: ContextPayload, hints: SurfaceHints): string[] {
   const notices: string[] = [];
   if (payload.demoted.length > 0) notices.push(formatDemoteNotice(payload.demoted, hints.get));
-  if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed));
-  if (payload.pathologicalOverflow) notices.push(PATHOLOGICAL_OVERFLOW_NOTICE);
+  // #305: each surface names its own commands.
+  if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed, hints.get, hints.fetchFull));
+  if (payload.pathologicalOverflow) notices.push(pathologicalOverflowNotice(hints.page, hints.configSet));
   return notices;
 }
 

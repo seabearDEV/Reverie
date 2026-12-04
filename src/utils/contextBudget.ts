@@ -137,10 +137,14 @@ export function shedToFitBudget(
  *   "[trimmed: files.* (12 entries, 8.2K), arch.* (5 entries, 2.1K) —
  *    fetch via reverie_get <key> or reverie_context tier:\"full\"]"
  */
-export function formatShedNotice(segments: ShedSegment[]): string {
+export function formatShedNotice(
+  segments: ShedSegment[],
+  getHint = 'reverie_get <key>',
+  fullHint = 'reverie_context tier:"full"',
+): string {
   if (segments.length === 0) return '';
   const parts = segments.map(s => `${s.label} (${s.keys.length} ${s.keys.length === 1 ? 'entry' : 'entries'}, ${formatBytes(s.bytes)})`);
-  return `[trimmed: ${parts.join(', ')} — fetch via reverie_get <key> or reverie_context tier:"full"]`;
+  return `[trimmed: ${parts.join(', ')} — fetch via ${getHint} or ${fullHint}]`;
 }
 
 /**
@@ -149,9 +153,13 @@ export function formatShedNotice(segments: ShedSegment[]): string {
  * the situation explicitly rather than silently truncating a never-shed
  * namespace (per #100 design pathological-case requirement).
  */
-export const PATHOLOGICAL_OVERFLOW_NOTICE =
-  '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. ' +
-  'Increase bootstrap_max_response_bytes (reverie_config_set) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]';
+export function pathologicalOverflowNotice(page: string, configSet: string): string {
+  return `[warning: ${page} still exceeds budget after shedding all sheddable namespaces. ` +
+    `Increase bootstrap_max_response_bytes (${configSet}) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]`;
+}
+
+/** The MCP surface's overflow notice. */
+export const PATHOLOGICAL_OVERFLOW_NOTICE = pathologicalOverflowNotice('reverie_context payload', 'reverie_config_set');
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n}B`;
