@@ -402,25 +402,14 @@ export async function importData(type: string, file: string, options: ImportOpti
       }
     }
 
-    // Auto-backup before destructive import (replace, not merge). If the
-    // backup throws, abort — a destructive import with no rollback point
-    // is exactly the failure mode #74 was filed to prevent.
-    if (!options.merge) {
-      try {
-        createAutoBackup('pre-import', scope);
-      } catch (err) {
-        if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
-        printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
-        return;
-      }
-    }
-
     // Validate every section up front BEFORE any save. This fixes #77
     // failure mode #2: a validation error in aliases or confirm used to
     // fire AFTER entries had already been written, leaving the store
     // partially applied. Validators also run before expandFlatKeys because
     // flattenObject's __proto__ getter trap silently normalizes some bad
-    // keys and erases the evidence that the input was invalid.
+    // keys and erases the evidence that the input was invalid. And before a
+    // replace's backup (#305 F28), as reverie_import: a refused file leaves
+    // no backup behind and rotates none out.
     let replies: ImportedReply[] = [];
     try {
       if (entriesSection) validateImportEntries(entriesSection);
@@ -437,6 +426,19 @@ export async function importData(type: string, file: string, options: ImportOpti
       // The file is what is wrong, not the store or the process.
       printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
       return;
+    }
+
+    // Auto-backup before destructive import (replace, not merge). If the
+    // backup throws, abort — a destructive import with no rollback point
+    // is exactly the failure mode #74 was filed to prevent.
+    if (!options.merge) {
+      try {
+        createAutoBackup('pre-import', scope);
+      } catch (err) {
+        if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
+        printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
+        return;
+      }
     }
 
     // Compute the final per-section payloads (shared #133 contract: omitted

@@ -219,6 +219,26 @@ describe('data import', () => {
     expect(listed(path.join(dst, '.reverie.backups'))).toEqual([]);
   });
 
+  it('a replace the validators refuse makes no backup and rotates none out, as reverie_import (#305 F28)', () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    const bad = [
+      ['entries', { 'a/b': 'v' }, /invalid entry keys/],
+      ['aliases', { al: 1 }, /Alias values must all be strings/],
+      ['confirm', { 'arch.api': 'yes' }, /must be the literal true/],
+    ] as const;
+    for (const [type, body, message] of bad) {
+      fs.writeFileSync(out(`bad-${type}.json`), JSON.stringify(body));
+      const r = json(['data', 'import', type, out(`bad-${type}.json`), '-f'], dst);
+      expect(r.error?.code, type).toBe('INVALID_INPUT');
+      expect(r.error?.message, type).toMatch(message);
+    }
+    expect(listed(backups)).toEqual(before);
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;
