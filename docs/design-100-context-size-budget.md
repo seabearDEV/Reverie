@@ -60,6 +60,8 @@ prepend notice: "[trimmed: files.* (12 entries, 8.2K), arch.* (5 entries,
 return shed payload
 ```
 
+Amended 2026-12-04 ([#305](https://github.com/seabearDEV/reverie/issues/305) F89): the over-budget warning named a fixed list (`project.*, conventions.*, commands.*, deps.*, and context.next_session`) whatever the page held, though a store can pin other namespaces (#188). It now names the namespaces of the entries still on the page after shedding, then `context.next_session`, which it names alone when nothing is left: `… or audit api.* and context.next_session for over-long entries.]`. A page left with only those four namespaces reads as before.
+
 Notice format goal: the agent can read the notice and know (a) what was dropped, (b) the size impact, (c) two recovery actions. The two-action format mirrors `#99`'s recovery-actions-named-explicitly approach.
 
 ## Affected surfaces

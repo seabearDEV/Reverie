@@ -35,7 +35,7 @@ Set `RVR_PROJECT` to the intended project, or `RVR_NO_PROJECT`, when working und
 
 ## Patches
 
-Fixed in **1.4.0**: the walk checks each store it finds (`.reverie/`, or a legacy `.codexcli/` or `.codexcli.json`) before taking or migrating it, and passes over one at a filesystem root (`/.reverie`, `C:\.reverie`) and, on POSIX, one that another account owns in a directory every account can write. A store the user owns, or one in a directory that is not world-writable, is taken as before. A store passed over stops the walk with no project: reads use the global store, writes without a scope refuse with `PROJECT_UNRESOLVED`, and a warning names the store and says that `RVR_PROJECT` naming it uses it anyway. On Windows, which has no file owner to compare, the root rule is the whole check.
+Fixed in **1.4.0**: the walk checks each store it finds (`.reverie/`, or a legacy `.codexcli/` or `.codexcli.json`) before taking or migrating it, and passes over one at a filesystem root (`/.reverie`, `C:\.reverie`) and, on POSIX, one that another account owns in a directory every account can write. A store the user owns, or one in a directory that is not world-writable, is taken as before. A store passed over stops the walk with no project: reads use the global store, writes without a scope refuse with `PROJECT_UNRESOLVED`, and a warning names the store and says that `RVR_PROJECT` naming it uses it anyway. `rvr init` at a filesystem root refuses before creating anything, unless `RVR_PROJECT` names it. On Windows, which has no file owner to compare, the root rule is the whole check.
 
 ## Timeline
 
