@@ -29,7 +29,7 @@ import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
 import { KeyCollisionError, assertKeysWritable, jsonName, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
-import { StoreUnreadableError, shellWord } from './utils/unreadable';
+import { StoreUnreadableError, keyCommand } from './utils/unreadable';
 import { getBinaryName } from './utils/binaryName';
 import { storedSpellingOf } from './utils/entryIdentity';
 import { isValidEntryKey } from './utils/directoryStore';
@@ -168,7 +168,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
         const g = found.store.scope === 'global' ? ' -G' : '';
         throw new RenameRefusal(`Cannot rename '${oldKey}': '${pair}' is stored both as an entry and as a namespace (${named}), `
           + `and a rename would lose one of them, so nothing was renamed. \`${bin} copy${g}\` what you want to keep to a free key; `
-          + `\`${bin} rm${g} ${shellWord(pair)}\` then removes both.`, 'INVALID_INPUT');
+          + `\`${keyCommand(`${bin} rm${g}`, pair)}\` then removes both.`, 'INVALID_INPUT');
       }
       if (source !== oldKey) {
         const problem = renameDestinationProblem(source, newKey, isValidEntryKey);

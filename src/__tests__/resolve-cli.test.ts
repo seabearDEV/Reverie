@@ -690,6 +690,45 @@ describe('the commands the hints print run as printed', () => {
     expect(git(['ls-files', '-u'])).toBe('');
   });
 
+  // #305 R2: a key that starts with `-` would be read as an option: it goes
+  // after `--`, the options before it. One that starts with `=` is zsh's
+  // `=command` expansion: quoted.
+  it('a key starting with - or =: each command runs as printed, in sh and in zsh (#305 F23)', () => {
+    const shells = ['sh', 'zsh'].filter(s => spawnSync(s, ['-c', 'true']).status === 0);
+    const inShell = (shell: string, cmd: string) => {
+      const r = spawnSync(shell, ['-c', cmd.replace(new RegExp(`^${BIN.replace('.', '\\.')} `), `bun '${CLI}' `)], { cwd: proj, env: env() });
+      return { status: r.status, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    };
+    const runs = (cmd: string) => {
+      for (const shell of shells) {
+        const r = inShell(shell, cmd);
+        expect(r.status, `${shell}: ${cmd}: ${r.stderr}`).toBe(0);
+      }
+    };
+    merge(() => { put('-x.y', 'base', T0); put('=k.y', 'base', T0); },
+      () => { put('-x.y', 'feat', T0 + HOUR); put('=k.y', 'feat', T0 + HOUR); },
+      () => { put('-x.y', 'main', T0 + 2 * HOUR); put('=k.y', 'main', T0 + 2 * HOUR); });
+    for (const [key, word] of [['-x.y', '-- -x.y'], ['=k.y', "'=k.y'"]] as const) {
+      const hint = json(['get', '--', key]).error!.message;
+      const [show] = commands(hint);
+      expect(show).toBe(`${BIN} resolve ${word}`);
+      runs(show);
+      const keep = commands(rvr(['resolve', '--', key]).stdout).find(c => c.includes('--keep'))!;
+      expect(keep).toBe(key.startsWith('-') ? `${BIN} resolve --keep ours -- -x.y` : `${BIN} resolve '=k.y' --keep ours`);
+      const kept = inShell(shells[shells.length - 1], keep);
+      expect(kept.status, kept.stderr).toBe(0);
+      const get = commands(kept.stdout).find(c => c.startsWith(`${BIN} get`))!;
+      expect(get).toBe(`${BIN} get ${word}`);
+      runs(get);
+    }
+    // An invalid file's removal.
+    putRaw('-x.y.json', '{"value": ');
+    const rm = commands((json(['lint']).result as { unreadable: { fix: string }[] }).unreadable[0].fix)[0];
+    expect(rm).toBe(`${BIN} rm -- -x.y`);
+    runs(rm);
+    expect(fs.existsSync(path.join(store(), '-x.y.json'))).toBe(false);
+  });
+
   // #305 R1: from a repository nested in the store's work tree (a submodule,
   // a clone under vendor/), git finds that repository and refuses the
   // store's paths: `git -C` the store there too.

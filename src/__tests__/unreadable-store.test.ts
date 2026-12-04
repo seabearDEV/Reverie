@@ -14,6 +14,7 @@ import {
   UnreadableFile,
   assertSidecarsWritable,
   bootstrapUnreadableLines,
+  byHandWayOut,
   classifyUnparseable,
   confirmListUnreadable,
   describeUnreadable,
@@ -635,6 +636,23 @@ describe('messages', () => {
       expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call. In a git work tree, \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`);
     }
+  });
+
+  // #305 R2: a key that starts with `-` goes after `--`, the options before it; one that starts with `=` is quoted (zsh).
+  it('a command naming a key that starts with - or = runs as printed', () => {
+    const bin = getBinaryName();
+    expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G -- -x.y <value>\``);
+    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set '=k.y' <value>\``);
+    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm -- -x.y\``);
+    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json' })).toContain(`\`${bin} resolve -- -x.y\` shows both sides`);
+    // From inside the store directory, in its work tree, the path git would read as an option is `./-…`.
+    const repo = fs.realpathSync(dir);
+    fs.mkdirSync(path.join(repo, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(repo);
+    const inside = resolutionHint({ ...entry, key: '-x.y', path: path.join(repo, '-x.y.json') });
+    vi.restoreAllMocks();
+    expect(inside).toContain('then `git add ./-x.y.json`.');
+    expect(inside).toContain(`\`${bin} resolve --keep ours -- -x.y\` (or \`theirs\`)`);
   });
 
   it('a warning says what the store is doing without the file', () => {

@@ -80,7 +80,18 @@ export function displayPath(p: string): string {
  * key such as `a b;echo x` is one argument and runs nothing.
  */
 export function shellWord(s: string): string {
-  return /^[\p{L}\p{M}\p{N}@%+=:,./_-]+$/u.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+  // #305 R2: a leading `=` is zsh's `=command` expansion.
+  return /^[\p{L}\p{M}\p{N}@%+=:,./_-]+$/u.test(s) && !s.startsWith('=') ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * `<cmd> <key><rest><opts>` as a command that runs (#305 R2): a key that
+ * starts with `-` would be read as an option, so it goes after `--`, the
+ * options before it. `opts` are options (` --keep ours`), `rest` the words
+ * after the key (` <value>`).
+ */
+export function keyCommand(cmd: string, key: string, opts = '', rest = ''): string {
+  return key.startsWith('-') ? `${cmd}${opts} -- ${shellWord(key)}${rest}` : `${cmd} ${shellWord(key)}${rest}${opts}`;
 }
 
 /**
@@ -97,7 +108,8 @@ export function gitCommand(verb: string, files: string[]): string {
   if (cwdOutsideWorkTree(dir)) {
     return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => shellWord(`./${path.relative(dir, f)}`)).join(' ')}`;
   }
-  return `git ${verb} ${files.map(f => shellWord(displayPath(f))).join(' ')}`;
+  // #305 R2: a path git would read as an option, from inside the store directory, as `./-…`.
+  return `git ${verb} ${files.map(f => shellWord(displayPath(f).startsWith('-') ? `./${displayPath(f)}` : displayPath(f))).join(' ')}`;
 }
 
 /**
@@ -177,10 +189,12 @@ function conflictHint(f: UnreadableFile): string {
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
     if (outside) {
-      return `Which side to keep is the user's call: \`${bin} resolve${g} ${shellWord(key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
+      return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
         + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
     }
-    return `Which side to keep is the user's call: \`${bin} resolve${g} ${shellWord(key)}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
+    // #305 R2: `--keep` after a key that starts with `-` would follow `--`: named whole.
+    const keep = key.startsWith('-') ? keyCommand(`${bin} resolve${g}`, key, ' --keep ours') : '--keep ours';
+    return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, and \`${keep}\` (or \`theirs\`) `
       + `keeps one and saves the other as a note in its thread; then ${add}.`;
   }
   if (f.kind === 'aliases') {
@@ -204,7 +218,7 @@ function conflictHint(f: UnreadableFile): string {
 export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm', key: string | undefined, global: boolean): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${bin} set${g} ${key !== undefined ? shellWord(key) : '<key>'} <value>\``;
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`}\``;
   if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
   return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
 }
@@ -278,7 +292,7 @@ function inGlobalStore(f: UnreadableFile): boolean {
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
-  if (f.kind === 'entry') return `\`${bin} rm${g} ${shellWord(f.key ?? path.basename(f.path, '.json'))}\``;
+  if (f.kind === 'entry') return `\`${keyCommand(`${bin} rm${g}`, f.key ?? path.basename(f.path, '.json'))}\``;
   return `\`${bin} data reset ${f.kind}${g}\`, which empties it`;
 }
 

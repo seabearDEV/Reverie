@@ -12,7 +12,7 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, gitCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, shellWord } from '../utils/unreadable';
+import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
 import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
@@ -185,7 +185,7 @@ function lintedEntries(scope: Scope | undefined): Record<string, string> {
 function aliasOverEntryFix(p: AliasOverEntry): string {
   const bin = getBinaryName();
   const g = p.aliasStore === 'global' ? ' -G' : '';
-  return `\`${bin} alias remove ${shellWord(p.alias)}${g}\`, or \`${bin} alias rename ${shellWord(p.alias)} <new name>${g}\`.`;
+  return `\`${keyCommand(`${bin} alias remove`, p.alias, g)}\`, or \`${keyCommand(`${bin} alias rename`, p.alias, g, ' <new name>')}\`.`;
 }
 
 function aliasOverEntryHeadline(n: number): string {
@@ -207,7 +207,7 @@ function entryNamespaceFix(global: boolean, entry?: string): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
   return `Listings and reads of the namespace show only the entry, and \`${bin} rename\` refuses it. `
-    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${bin} rm${g} ${entry !== undefined ? shellWord(entry) : '<entry>'}\` then removes both.`;
+    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${entry !== undefined ? keyCommand(`${bin} rm${g}`, entry) : `${bin} rm${g} <entry>`}\` then removes both.`;
 }
 
 function entryNamespaceHeadline(n: number): string {
@@ -249,8 +249,9 @@ function orphanFix(global: boolean, key?: string): string {
   const bin = getBinaryName();
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
-  const k = key !== undefined ? shellWord(key) : '<key>';
-  return `\`${bin} rm${g} ${k}\` removes them; \`${bin} set${g} ${k} <value>\` gives them an entry again.`;
+  const rm = key !== undefined ? keyCommand(`${bin} rm${g}`, key) : `${bin} rm${g} <key>`;
+  const set = key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`;
+  return `\`${rm}\` removes them; \`${set}\` gives them an entry again.`;
 }
 
 /**
@@ -320,7 +321,7 @@ function deletionFix(global: boolean, d?: UnmergedDeletion): string {
   // #305 F23, F51: one word per path, and `git -C` from outside the work tree; placeholders as they are.
   const git = (verb: string): string => (d ? gitCommand(verb, [d.path]) : `git ${verb} <file>`);
   const base = d ? path.basename(d.path, '.json') : '<key>';
-  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${bin} rm${g} ${d ? shellWord(base) : base}\`, then \`${git('rm')}\``;
+  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${d ? keyCommand(`${bin} rm${g}`, base) : `${bin} rm${g} ${base}`}\`, then \`${git('rm')}\``;
   return `Which to keep is the user's call: keep the file with \`${git('add')}\`, or drop it with ${drop}.`;
 }
 
