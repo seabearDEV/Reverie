@@ -583,11 +583,10 @@ server.tool = ((...args: any[]) => {
         project: missProject,
         ...(missProject !== undefined && { projectId: getProjectId(missProject) }),
       });
-      for (const mp of closedPaths) {
-        void appendMissPath(mp);
-      }
+      // #305 F92: and for the miss rows of the windows this call closed.
+      const missRows = closedPaths.map(mp => appendMissPath(mp));
 
-      await Promise.all([telemetryRow, auditRow]);
+      await Promise.all([telemetryRow, auditRow, ...missRows]);
     }
 
     return result;
@@ -2379,11 +2378,16 @@ server.tool(
 );
 
 // --- Flush miss-path windows on shutdown ---
-process.on('beforeExit', () => {
+/** Write every open miss window as a timeout, synchronously: the process is ending. */
+function flushMissWindows(): void {
   for (const mp of missTracker.flushAll()) {
     void appendMissPath(mp, true); // sync write for shutdown — promise resolves immediately
   }
-});
+}
+// #305 F92: on 'exit', not 'beforeExit', which runs only when the process
+// runs out of work: a process.exit() (the CLI's EPIPE handler, when the
+// client stopped reading) skipped it. Signals: startMcpServer.
+process.on('exit', flushMissWindows);
 
 // --- Start server ---
 /**
@@ -2402,18 +2406,23 @@ async function applyClientRootsOverride(): Promise<void> {
     const lowLevel = (server as unknown as {
       server: {
         getClientCapabilities: () => { roots?: unknown } | undefined;
-        listRoots: () => Promise<{ roots?: { uri: string }[] }>;
+        listRoots: (params: undefined, options: { timeout: number }) => Promise<{ roots?: { uri: string }[] }>;
       }
     }).server;
     const caps = lowLevel.getClientCapabilities?.();
     if (!caps?.roots) return;
 
     // Hard timeout in case the client advertises the capability but stalls.
+    // #305 F92: both timers end with the answer: this one is cleared, and
+    // the request's own (the SDK's, 60 s by default) is the same 2 s. Left
+    // running, they held the process up to 2 s, or 60 s, after its input
+    // ended.
     const timeoutMs = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const result = await Promise.race([
-      lowLevel.listRoots(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('listRoots timeout')), timeoutMs)),
-    ]);
+      lowLevel.listRoots(undefined, { timeout: timeoutMs }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('listRoots timeout')), timeoutMs); }),
+    ]).finally(() => { clearTimeout(timer); });
     const first = result?.roots?.[0]?.uri;
     if (!first) return;
     let dir: string;
@@ -2443,6 +2452,16 @@ export async function startMcpServer(): Promise<void> {
     // initialize said whether it has any, so they never were. Asked once it
     // has; every tool call waits for the answer.
     server.server.oninitialized = () => { clientRootsApplied = applyClientRootsOverride(); };
+  }
+
+  // #305 F92: a server ended by a signal (a client stopping it, Ctrl-C)
+  // writes its open miss windows first, then ends by the signal as before.
+  // Here, not at module scope: in-process tests import this module.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      flushMissWindows();
+      process.kill(process.pid, signal);
+    });
   }
 
   const transport = new StdioServerTransport();

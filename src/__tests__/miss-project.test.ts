@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
-import { openMcpSession } from './helpers/mcpSession';
+import { openMcpSession, type McpSession } from './helpers/mcpSession';
 
 interface Row { tool?: string; hit?: boolean; scope?: string; resolution?: string; project?: string; projectId?: string; src?: string }
 
@@ -199,4 +199,96 @@ describe('MCP miss rows carry the project (#226)', () => {
     const read = missRead('mcp');
     expect([read.scope, read.project]).toEqual(['global', projectA]);
   });
+});
+
+// #305 F92: the server wrote its open miss windows only on beforeExit, which
+// runs when it runs out of work (the end of its input). Ended by a signal,
+// or by a reply it could not write (the client stopped reading: the CLI's
+// EPIPE handler exits), it lost them; a window a call closed was appended
+// after the reply; and the roots request's timers held it up to 2 s after
+// its input ended (60 s, a client that never answers).
+describe('F92: the MCP server at its end', () => {
+  const missRows = () => rows('miss-paths.jsonl');
+  const slowAppend = path.resolve('src/__tests__/helpers/slowAppend.ts');
+
+  async function withMiss(opts: { entry?: 'cli' } = {}): Promise<McpSession> {
+    const session = await openMcpSession({ cwd: outside, env: env(), ...opts });
+    expect((await session.call('reverie_get', { key: 'arch.missing92' })).isError).toBe(true);
+    return session;
+  }
+
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    it(`ended by ${sig}: the open window is written, and the server still ends by the signal`, async () => {
+      const session = await withMiss();
+      try {
+        session.signal(sig);
+        expect(await session.exited).toEqual({ code: null, signal: sig });
+      } finally {
+        session.close();
+      }
+      expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+    }, 15_000);
+  }
+
+  it('ended because a reply could not be written (rvr mcp-server): the open window is written', async () => {
+    const session = await withMiss({ entry: 'cli' });
+    try {
+      session.closeOutput();
+      session.send('reverie_get', { key: 'files.missing92' });
+      await session.exited;
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => r.key)).toContain('arch.missing92');
+  }, 15_000);
+
+  it('at the end of its input, as before', async () => {
+    const session = await withMiss();
+    try {
+      session.endInput();
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+  }, 15_000);
+
+  it('a window a call closes is on disk when that call\'s reply arrives, with its append two seconds late', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), preload: slowAppend });
+    try {
+      expect((await session.call('reverie_get', { key: 'arch.missing92' })).isError).toBe(true);
+      expect((await session.call('reverie_set', { key: 'arch.missing92', value: 'v', scope: 'global' })).isError).toBeFalsy();
+      expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'writeback']]);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+
+  it('a client that answers roots: the server ends with its input, not 2 s later', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside] });
+    try {
+      await session.call('reverie_get', { key: 'ent.any92' });
+      const t0 = Date.now();
+      session.endInput();
+      await session.exited;
+      expect(Date.now() - t0).toBeLessThan(1000);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+
+  it('a client that advertises roots and never answers: the first call waits 2 s at most, and the server ends with its input', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false });
+    try {
+      const t0 = Date.now();
+      await session.call('reverie_get', { key: 'ent.any92' });
+      expect(Date.now() - t0).toBeLessThan(4000);
+      const t1 = Date.now();
+      session.endInput();
+      await session.exited;
+      expect(Date.now() - t1).toBeLessThan(1000);
+    } finally {
+      session.close();
+    }
+  }, 20_000);
 });

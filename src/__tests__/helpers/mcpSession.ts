@@ -13,6 +13,16 @@ export interface McpSession {
   close(): void;
   /** What the server has written to stderr so far. */
   stderr(): string;
+  /** Send a tool call and do not wait for its reply. */
+  send(tool: string, args?: Record<string, unknown>): void;
+  /** End the client's input only, as a client that quits does. */
+  endInput(): void;
+  /** Stop reading the server's output: its next write fails (EPIPE). */
+  closeOutput(): void;
+  /** Send the server a signal. */
+  signal(sig: NodeJS.Signals): void;
+  /** The server's exit. */
+  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
 interface RpcMessage {
@@ -29,11 +39,17 @@ interface RpcMessage {
  * `env` is passed whole (Bun does not hand runtime env changes to a child
  * spawned without one). `preload` is a module Bun runs in the server first.
  * With `roots`, the client advertises the roots capability and answers the
- * server's `roots/list` with these directories.
+ * server's `roots/list` with these directories, unless `answerRoots` is
+ * false. `entry: 'cli'` starts the server as `rvr mcp-server` does
+ * (dist/index.js), not dist/mcp-server.js.
  */
-export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string; roots?: string[] }): Promise<McpSession> {
-  const args = [...(opts.preload !== undefined ? ['--preload', opts.preload] : []), path.resolve('dist/mcp-server.js')];
+export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string; roots?: string[]; answerRoots?: boolean; entry?: 'cli' }): Promise<McpSession> {
+  const entry = opts.entry === 'cli' ? [path.resolve('dist/index.js'), 'mcp-server'] : [path.resolve('dist/mcp-server.js')];
+  const args = [...(opts.preload !== undefined ? ['--preload', opts.preload] : []), ...entry];
   const proc = spawn('bun', args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+    proc.on('exit', (code, signal) => { resolve({ code, signal }); });
+  });
   let stderr = '';
   proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
   const waiting = new Map<number, (msg: RpcMessage) => void>();
@@ -47,6 +63,7 @@ export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv
       try { msg = JSON.parse(line) as RpcMessage; } catch { continue; }
       if (msg.method !== undefined && msg.id !== undefined) {
         // A request from the server.
+        if (msg.method === 'roots/list' && opts.answerRoots === false) continue;
         const reply = msg.method === 'roots/list' && opts.roots !== undefined
           ? { result: { roots: opts.roots.map(dir => ({ uri: pathToFileURL(dir).href })) } }
           : { error: { code: -32601, message: 'Method not found' } };
@@ -80,5 +97,12 @@ export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv
       proc.kill();
     },
     stderr: () => stderr,
+    send(tool, args = {}) {
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: tool, arguments: args } }) + '\n');
+    },
+    endInput() { proc.stdin.end(); },
+    closeOutput() { proc.stdout.destroy(); },
+    signal(sig) { proc.kill(sig); },
+    exited,
   };
 }
