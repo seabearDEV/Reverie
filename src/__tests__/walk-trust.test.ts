@@ -214,3 +214,33 @@ describe('a legacy .codexcli.json nearer than a .reverie/', () => {
     expect(stderr).toEqual([]);
   });
 });
+
+// #305 F112: a legacy `.codexcli/` that cannot be migrated (here its
+// `.reverie` is a symlink, which is never a store). The directory walk passed
+// it for a farther `.reverie/`, the full lookup failed "Both … exist". Both
+// stop at it now, as at a `.codexcli.json` that cannot be migrated (F95): the
+// full lookup names it, the store gets none.
+describe('a legacy .codexcli/ that cannot be migrated', () => {
+  function layout(): { sub: string; legacy: string; elsewhere: string } {
+    fs.mkdirSync(path.join(root, '.reverie'));
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(path.join(sub, '.codexcli', 'x'), { recursive: true });
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(sub, '.reverie'));
+    return { sub, legacy: path.join(sub, '.codexcli'), elsewhere };
+  }
+
+  it('both walks stop at it: the full lookup names it, the store gets none', () => {
+    const { sub, legacy, elsewhere } = layout();
+    expect(walks(sub)).toEqual({ file: legacy, dir: null });
+    expect(fs.existsSync(path.join(legacy, 'x'))).toBe(true);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it('RVR_PROJECT naming its directory: the same', () => {
+    const { sub, legacy } = layout();
+    process.env.RVR_PROJECT = sub;
+    expect(walks(root)).toEqual({ file: legacy, dir: null });
+  });
+});

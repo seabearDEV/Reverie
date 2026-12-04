@@ -906,6 +906,50 @@ describe('F95: a legacy .codexcli.json nearer than a .reverie/', () => {
   });
 });
 
+// #305 F112: a legacy `.codexcli/` that cannot be migrated (its `.reverie`
+// is a symlink) below a project. Reads used the farther project and every
+// write and run failed RUNTIME "Both … exist". As at a `.codexcli.json` that
+// cannot be migrated (F95): no project store, reads the global store's,
+// unscoped writes refuse naming it, every run asks.
+describe('F112: a legacy .codexcli/ that cannot be migrated, below a project', () => {
+  let far: string;
+  let sub: string;
+  let legacy: string;
+  let elsewhere: string;
+  beforeEach(() => {
+    far = path.join(root, 'far');
+    sub = path.join(far, 'sub');
+    legacy = path.join(sub, '.codexcli');
+    elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.mkdirSync(elsewhere);
+    init(far);
+    expect(rvr(['set', 'far.k', 'far value'], { cwd: far }).status).toBe(0);
+    fs.writeFileSync(path.join(legacy, 'l.k.json'), JSON.stringify({ value: 'legacy' }) + '\n');
+    fs.writeFileSync(path.join(legacy, '_aliases.json'), '{}\n');
+    fs.writeFileSync(path.join(legacy, '_confirm.json'), '{}\n');
+    fs.symlinkSync(elsewhere, path.join(sub, '.reverie'));
+  });
+
+  for (const [how, extra] of [['the walk', {}], ['RVR_PROJECT naming its directory', { RVR_PROJECT: 'SUB' }]] as const) {
+    it(`${how}: unscoped writes refuse naming it, runs ask, reads are the global store's`, () => {
+      const e = 'RVR_PROJECT' in extra ? { RVR_PROJECT: sub } : {};
+      const farBefore = snapshot(path.join(far, '.reverie'));
+      const set = json(['set', 'x.y', 'v'], { cwd: sub, env: e });
+      expect(set.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+      expect(set.envelope.error?.message).toContain(`A project store was found at ${legacy}, but this process is not using it`);
+      expect(set.status).toBe(1);
+      expect(rvr(['get', 'ent.a', '-p'], { cwd: sub, env: e }).stdout).toBe('hello\n');
+      expect(json(['get', 'far.k'], { cwd: sub, env: e }).envelope.error?.code).toBe('NOT_FOUND');
+      expect(json(['run', 'commands.log'], { cwd: sub, env: e }).envelope.error?.code).toBe('REQUIRES_CONFIRMATION');
+      expect(fs.existsSync(runLog)).toBe(false);
+      expect(snapshot(path.join(far, '.reverie'))).toEqual(farBefore);
+      expect(fs.readdirSync(elsewhere)).toEqual([]);
+      expect(fs.readdirSync(legacy).sort()).toEqual(['_aliases.json', '_confirm.json', 'l.k.json']);
+    });
+  }
+});
+
 describe('unchanged by PR 7', () => {
   it('in a normal project: an unscoped set, an unflagged run and a reset work', () => {
     init(cwd);

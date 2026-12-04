@@ -145,7 +145,7 @@ export function unusedProjectStore(): string | undefined {
 
 /** Why a run is gated while unusedProjectStore() names `found`. */
 export function unusedProjectReason(found: string): string {
-  return `a project store was found at ${found} that this process is not using, so its confirmation flags were not checked (restart a long-lived MCP server so it uses it, or fix or move a legacy .codexcli.json that could not be migrated)`;
+  return `a project store was found at ${found} that this process is not using, so its confirmation flags were not checked (restart a long-lived MCP server so it uses it, or fix or move a legacy .codexcli.json or .codexcli/ that could not be migrated)`;
 }
 
 /**
@@ -170,7 +170,7 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
     lines.push('Choose one to proceed:');
     lines.push('  - if it was created after this process started (a long-lived MCP server),');
     lines.push('    restart the server so it uses it');
-    lines.push('  - if it is a legacy .codexcli.json that could not be migrated, fix or move it');
+    lines.push('  - if it is a legacy .codexcli.json or .codexcli/ that could not be migrated, fix or move it');
     lines.push('  - retry with scope:"global" (MCP) or -G / --global (CLI) for an');
     lines.push('    intentional global-store write');
     return lines.join('\n');

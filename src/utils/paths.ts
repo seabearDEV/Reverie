@@ -466,6 +466,9 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
           migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
           return { path: reverieCandidate, diagnostic };
         } catch { /* the second look */ }
+        // #305 F112: still there, it cannot be migrated: the project found,
+        // which gives the store nothing (as the walk).
+        if (pathEntryExists(legacyCandidate)) return { path: legacyCandidate, diagnostic };
       }
       const fileCandidate = path.join(resolved, LEGACY_PROJECT_FILE_NAME);
       if (fs.existsSync(fileCandidate)) {
@@ -524,6 +527,14 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
           migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
           return { path: reverieCandidate, diagnostic };
         } catch { /* the second look */ }
+        // #305 F112: a `.codexcli/` still there after the attempt cannot be
+        // migrated (its `.reverie` is a symlink, the directory is read-only;
+        // one another process migrated is gone). It is the nearest project,
+        // and it gives the store nothing, as a `.codexcli.json` that cannot
+        // be migrated (F95): no project store, an unscoped write refuses
+        // naming it, every run asks. The walk went on to a farther
+        // `.reverie/` here, and this lookup failed "Both … exist".
+        if (pathEntryExists(legacyCandidate)) return { path: legacyCandidate, diagnostic };
       }
 
       const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
@@ -721,6 +732,11 @@ export function findProjectStoreDir(): string | null {
           projectStoreDirCache = reverieCandidate;
           return reverieCandidate;
         } catch { /* the second look */ }
+        // #305 F112: still there, it cannot be migrated: no project store.
+        if (pathEntryExists(legacyCandidate)) {
+          projectStoreDirCache = '';
+          return null;
+        }
       }
       // #305 F11: look once more, as in resolveProjectFile.
       if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
@@ -775,7 +791,13 @@ export function findProjectStoreDir(): string | null {
           return reverieCandidate;
         }
       } catch {
-        // stat failed — ignore and keep walking
+        // #305 F112: one still there cannot be migrated: no project store,
+        // as resolveProjectFile. It went on to a farther `.reverie/`. One
+        // another process migrated is gone (F11): the second look below.
+        if (pathEntryExists(legacyCandidate)) {
+          projectStoreDirCache = '';
+          return null;
+        }
       }
 
       // #305 F95: a legacy `.codexcli.json` stops the walk too, declined or
