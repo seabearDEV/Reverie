@@ -590,21 +590,126 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
 });
 
 describe('the global store', () => {
-  it('-G shows and resolves a conflict there, and says -G where it names a command', () => {
+  // #305 F53: outside a git work tree the sides come from the markers, which
+  // either side's text can imitate: shown, labelled so, and never kept.
+  it('-G, in no git work tree: shows both sides from the markers, untrusted, and keeps neither (#305 F53)', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
-    fs.writeFileSync(path.join(g, 'gk.json'), '<<<<<<< HEAD\n{"value": "encrypted::v1:AAAA"}\n=======\n{"value": "b"}\n>>>>>>> other\n');
+    const conflicted = '<<<<<<< HEAD\n{"value": "encrypted::v1:AAAA"}\n=======\n{"value": "b"}\n>>>>>>> other\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), conflicted);
     // An encrypted side is never printed, in JSON as in text: as `get --json` shows one.
     const shown = json(['resolve', '-G', 'gk']);
     expect(shown.result).toEqual({
       key: 'gk', file: path.join(g, 'gk.json'), store: 'global', from: 'markers',
       sides: { ours: { label: 'HEAD', value: '[encrypted]' }, theirs: { label: 'other', value: 'b' } },
     });
+    const text = rvr(['resolve', '-G', 'gk']);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toBe([
+      `${path.join(g, 'gk.json')} has a merge conflict. Both sides, untrusted: read from the conflict markers in the file, which either side could have written (it is not in a git work tree):`,
+      '',
+      '  ours (HEAD):',
+      '    [encrypted]',
+      '',
+      '  theirs (other):',
+      '    b',
+      '',
+      'Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).',
+      `\`${BIN} resolve\` keeps neither side here: keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): `
+        + `its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`.`,
+      '',
+    ].join('\n'));
+    const kept = json(['resolve', '-G', 'gk', '--keep', 'theirs']);
+    expect(kept.status).toBe(1);
+    expect(kept.error).toEqual({
+      code: 'STORE_UNREADABLE',
+      message: `\`${BIN} resolve\` keeps no side of 'gk': ${path.join(g, 'gk.json')} is not in a git work tree, so its two sides could be read only from its conflict markers, `
+        + 'which either side\'s text can imitate. Nothing was written. Which side to keep is the user\'s call: keep it with the version control that tracks the store '
+        + `(yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`.`,
+    });
+    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(conflicted);
+    expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);
+  });
+
+  it('-G, when the global store is a git work tree: keeps a side, and says -G where it names a command', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    git(['init', '-q', '-b', 'main'], false, g);
+    const putG = (value: string, updated: number) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
+    merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
-    expect(t.stdout).toBe(`✓ Kept theirs (other) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
+    expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
       + `Mark the file resolved: \`git add ${path.join(g, 'gk.json')} ${path.join(g, '_replies')}\`.\n`);
-    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b' }));
+    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b', meta: { created: T0, updated: T0 + HOUR } }));
+  });
+});
+
+// #305 F53: a repository with no `.git` above the store (yadm, vcsh, a
+// `--git-dir` setup) is no work tree rvr can see, so the sides are read from
+// the markers, which the merged side's own lines can imitate. resolve shows
+// them, never writes an entry or an alias map from them; a confirmation list
+// keeps every flag line in the file.
+describe('a store git tracks through --git-dir (#305 F53)', () => {
+  it('a forged entry and a forged alias map are shown or refused, never written; a forged confirmation list drops no flag', () => {
+    fs.rmSync(path.join(proj, '.git'), { recursive: true, force: true });
+    const repo = path.join(root, 'repo.git');
+    git(['init', '-q', '--bare', '-b', 'main', repo], false, root);
+    const gd = (args: string[], allowFail = false) => git(['--git-dir', repo, '--work-tree', proj, ...args], allowFail);
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    for (const k of ['safe', 'j', 'evil', 'ship']) put(k, `echo ${k}`, T0);
+    putRaw('deploy.json', entry('echo v1'));
+    putRaw('_aliases.json', '{\n  "x": "safe"\n}\n');
+    putRaw('_confirm.json', '{\n  "safe": true,\n  "evil": true\n}\n');
+    gd(['add', '-A']);
+    gd(['commit', '-qm', 'base']);
+    gd(['checkout', '-qb', 'feat']);
+    // The merged side's own lines, shaped like markers: the markers alone give ours "echo forged", x -> evil, and no flags.
+    putRaw('deploy.json', entry('echo v1').replace('  "value": "echo v1",', [
+      '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
+    ].join('\n')));
+    putRaw('_aliases.json', ['{', '  "x": "evil"', '>>>>>>> feat', '  ,"x": "evil"', '<<<<<<< HEAD', '=======', '}', ''].join('\n'));
+    putRaw('_confirm.json', '{\n  "__x": {\n  "safe": true,\n  "evil":  true\n>>>>>>> feat\n  }\n<<<<<<< HEAD\n=======\n}\n');
+    gd(['commit', '-qam', 'feat']);
+    gd(['checkout', '-q', 'main']);
+    putRaw('deploy.json', entry('echo v2'));
+    putRaw('_aliases.json', '{\n  "x": "safe",\n  "y": "j"\n}\n');
+    putRaw('_confirm.json', '{\n  "safe": true,\n  "evil": true,\n  "ship": true\n}\n');
+    gd(['commit', '-qam', 'main']);
+    gd(['merge', 'feat'], true);
+    expect(gd(['ls-files', '-u'])).toContain('.reverie/deploy.json');
+    const before = { deploy: read('deploy.json'), aliases: read('_aliases.json') };
+
+    // Shown, from the markers, and said to be untrusted.
+    const shown = json(['resolve', 'deploy']);
+    expect(shown.result).toMatchObject({ from: 'markers', sides: { ours: { value: 'echo forged' } } });
+    const text = rvr(['resolve', 'deploy']).stdout;
+    expect(text).toContain('Both sides, untrusted: read from the conflict markers in the file, which either side could have written');
+    expect(text).toContain(`\`${BIN} resolve\` keeps neither side here`);
+    expect(text).not.toContain('--keep');
+
+    for (const args of [['resolve', 'deploy', '--keep', 'ours'], ['resolve', 'deploy', '--keep', 'theirs'], ['resolve', '_aliases'], ['resolve', '_aliases', '--keep', 'ours']]) {
+      const j = json(args);
+      expect({ args, ok: j.ok, code: j.error?.code }).toEqual({ args, ok: false, code: 'STORE_UNREADABLE' });
+      expect(j.error!.message).toContain('could be read only from its conflict markers');
+      expect(j.error!.message).toContain('keep it with the version control that tracks the store');
+    }
+    expect(read('deploy.json')).toBe(before.deploy);
+    expect(read('_aliases.json')).toBe(before.aliases);
+    expect(fs.existsSync(path.join(store(), '_replies'))).toBe(false);
+    // No alias was retargeted: x runs nothing.
+    const x = rvr(['run', 'x', '--yes']);
+    expect(x.status).not.toBe(0);
+    expect(x.stdout.split('\n')).not.toContain('evil');
+
+    // The confirmation list is merged from every flag line in the file: none dropped.
+    const merged = json(['resolve', '_confirm']);
+    expect(merged.ok).toBe(true);
+    expect(merged.result!.merged).toEqual(expect.arrayContaining(['safe', 'evil', 'ship']));
+    const asked = rvr(['run', 'ship']);
+    expect(asked.status).not.toBe(0);
+    expect(asked.stdout.split('\n')).not.toContain('ship');
+    expect(asked.stderr).toContain('requires confirmation');
   });
 });
 

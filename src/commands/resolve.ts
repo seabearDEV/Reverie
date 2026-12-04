@@ -99,6 +99,13 @@ export function resolveConflict(name: string, options: ResolveOptions = {}): unk
     return refuse(err);
   }
   markUnreadableShown([shownFile(conflict)]);
+  // #305 F53: sides read from the markers (no git work tree above the store:
+  // yadm, vcsh, a `--git-dir` repository, a store in no repository) are
+  // whatever either side's text made them. They are shown, never written:
+  // a confirmation list alone is merged, by every flag line in the file.
+  if (conflict.kind !== 'deleted' && conflict.from === 'markers' && (conflict.kind === 'aliases' || (conflict.kind === 'entry' && side !== undefined))) {
+    return refuse(untrustedRefusal(conflict));
+  }
   try {
     if (conflict.kind === 'deleted') return showDeleted(conflict, side);
     if (conflict.kind === 'entry') return side === undefined ? showEntry(conflict) : keepEntry(conflict, side);
@@ -117,16 +124,33 @@ function showEntry(c: EntryConflict): unknown {
     setResult(result);
     return result;
   }
-  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'markers' ? ' (from the conflict markers in the file: it is not in a git work tree)' : ''}:`, ''];
+  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'markers'
+    ? ', untrusted: read from the conflict markers in the file, which either side could have written (it is not in a git work tree)' : ''}:`, ''];
   for (const side of ['ours', 'theirs'] as const) {
     const s = c[side];
     lines.push(`  ${sideName(c, side)}${s.updated !== undefined ? `, updated ${minute(s.updated)}` : ''}:`);
     lines.push(...valueLines(s.value, '    '), '');
   }
   lines.push('Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).');
-  lines.push(`\`${bin} resolve${scopeFlag(c)} ${c.key} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
+  lines.push(c.from === 'markers'
+    ? `\`${bin} resolve\` keeps neither side here: ${vcsWayOut(c)}.`
+    : `\`${bin} resolve${scopeFlag(c)} ${c.key} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
   console.log(lines.join('\n'));
   return result;
+}
+
+/** #305 F53: where the sides could come only from the markers, the way to keep one that does not read them. */
+function vcsWayOut(c: EntryConflict | SidecarConflict): string {
+  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${displayPath(c.path)}\` `
+    + '(or `--theirs`), then its `add`';
+}
+
+/** #305 F53: `--keep` of an entry, or any merge of an alias map, whose sides could come only from the markers. Nothing is written. */
+function untrustedRefusal(c: EntryConflict | SidecarConflict): ResolveRefusal {
+  const what = c.kind === 'entry' ? `keeps no side of '${c.key}'` : `does not merge ${displayPath(c.path)}`;
+  return new ResolveRefusal(`\`${getBinaryName()} resolve\` ${what}: ${c.kind === 'entry' ? displayPath(c.path) : 'it'} is not in a git work tree, `
+    + 'so its two sides could be read only from its conflict markers, which either side\'s text can imitate. Nothing was written. '
+    + `Which side to keep is the user's call: ${vcsWayOut(c)}.`, 'STORE_UNREADABLE', shownFile(c));
 }
 
 function keepEntry(c: EntryConflict, side: Side): unknown {

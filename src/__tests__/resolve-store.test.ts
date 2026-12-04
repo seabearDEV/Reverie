@@ -8,6 +8,7 @@
 // - The side not kept is a note, dated at its own `updated` (owner decision
 //   2026-12-02), written first and taken back when the post cannot be.
 // - A sidecar is replaced with its merge, under the same byte check.
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { keepEntrySide, keptAsideText, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
@@ -64,6 +65,32 @@ function conflicted(key: string, ours: string, theirs: string): EntryConflict {
   const c = readConflict(key, 'global');
   if (c.kind !== 'entry') throw new Error(`expected an entry conflict, got ${c.kind}`);
   return c;
+}
+
+/**
+ * `key` conflicted by a real merge in a repository at the store, ours and
+ * theirs dated as conflictText dates them: the sides come from git's index.
+ * The CLI keeps no side read from the markers alone (#305 F53).
+ */
+function gitConflict(key: string, ours: string, theirs: string): void {
+  const env: Record<string, string | undefined> = { ...process.env, HOME: tmp.root, GIT_CONFIG_NOSYSTEM: '1' };
+  for (const name of Object.keys(env)) if (name.startsWith('GIT_') && name !== 'GIT_CONFIG_NOSYSTEM') delete env[name];
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', '-c', 'commit.gpgsign=false', ...args], { cwd: tmp.storeDir, env: env as NodeJS.ProcessEnv });
+    if (r.status !== 0 && args[0] !== 'merge') throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
+  };
+  const put = (value: string, updated: number) => fs.writeFileSync(file(`${key}.json`), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
+  git('init', '-q', '-b', 'main');
+  put('base side', T0);
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('checkout', '-qb', 'feat');
+  put(theirs, T0 + 1000);
+  git('commit', '-qam', 'feat');
+  git('checkout', '-q', 'main');
+  put(ours, T0 + 2000);
+  git('commit', '-qam', 'main');
+  git('merge', 'feat');
 }
 
 /** The error a full disk gives a rename. */
@@ -221,7 +248,7 @@ describe('only the conflict that was read is replaced', () => {
   });
 
   it('the CLI gives only the refusal: no "written before the error" warning (#329 C1)', () => {
-    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    gitConflict('k', 'main side', 'feat side');
     const at = resolvedAtTheLock('main side', T0 + 2000);
     const said: string[] = [];
     vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
@@ -255,7 +282,7 @@ describe('only the conflict that was read is replaced', () => {
   });
 
   it('the CLI says so, beside the error', () => {
-    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    gitConflict('k', 'main side', 'feat side');
     const realRename = fs.renameSync.bind(fs);
     let epochs = 0;
     vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
