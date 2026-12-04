@@ -66,7 +66,7 @@ import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
@@ -2218,7 +2218,7 @@ server.tool(
         lines.push('');
         lines.push('Aliases:');
         for (const [a, t] of Object.entries(aliases)) {
-          lines.push(`  ${a} -> ${t}`);
+          lines.push(`  ${spelledName(a)} -> ${spelledName(t)}`);   // #305 F83, as the budget counts it
         }
       }
 

@@ -41,6 +41,7 @@ import {
 } from '../utils/contextBudget';
 import { loadConfig, DEFAULT_BOOTSTRAP_MAX_RESPONSE_BYTES } from '../config';
 import { isJsonMode, setResult, addWarning, recordSignals } from '../utils/output';
+import { spelledName } from '../utils/keyCollision';
 import { printError } from './helpers';
 
 // ── Tiers and pinning (#188) ─────────────────────────────────────────
@@ -193,8 +194,9 @@ export function estimateBootstrapOverheadBytes(
   }
   if (Object.keys(aliases).length > 0) {
     bytes += Buffer.byteLength('\nAliases:\n', 'utf8');
+    // #305 F83: as the page prints it, a name holding a control character spelled `$'…'`.
     for (const [a, t] of Object.entries(aliases)) {
-      bytes += Buffer.byteLength(`  ${a} -> ${t}\n`, 'utf8');
+      bytes += Buffer.byteLength(`  ${spelledName(a)} -> ${spelledName(t)}\n`, 'utf8');
     }
   }
   if (tier === 'full') return bytes;
@@ -1116,11 +1118,13 @@ export function showContext(options: ContextOptions = {}): void {
     } else {
       console.log('Aliases:');
     }
+    // #305 F83: a name holding a control character spelled `$'…'`, --plain
+    // included: raw, it printed lines and terminal escapes of its own.
     for (const [a, t] of Object.entries(aliases)) {
       if (options.plain) {
-        console.log(`  ${a} -> ${t}`);
+        console.log(`  ${spelledName(a)} -> ${spelledName(t)}`);
       } else {
-        console.log(`  ${color.green(a)} ${color.gray('->')} ${color.yellow(t)}`);
+        console.log(`  ${color.green(spelledName(a))} ${color.gray('->')} ${color.yellow(spelledName(t))}`);
       }
     }
   }

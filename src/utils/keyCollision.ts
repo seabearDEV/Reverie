@@ -112,7 +112,16 @@ export function hasControlCharacter(s: string): boolean {
  * JSON escapes it. Spell the bare name, before colour or highlighting.
  */
 export function printableName(name: string): string {
-  return hasControlCharacter(name) && !isJsonMode() ? shellSpelling(name) ?? name : name;
+  return isJsonMode() ? name : spelledName(name);
+}
+
+/**
+ * #305 F83: printableName whatever the output mode, for text that is
+ * counted as well as printed (the context page's aliases and their budget),
+ * so the count and the page agree in every mode.
+ */
+export function spelledName(name: string): string {
+  return hasControlCharacter(name) ? shellSpelling(name) ?? name : name;
 }
 
 /** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */

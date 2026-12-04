@@ -16,6 +16,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { hasControlCharacter } from '../utils/keyCollision';
+import { MCP_HINTS, estimateBootstrapOverheadBytes } from '../commands/context';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession, type McpSession } from './helpers/mcpSession';
 
@@ -120,7 +121,7 @@ describe('a name holding a control character is spelled where it is printed (#30
   }, SLOW_TEST_MS);
 
   it('the alias-over-entry warning in context and lint', () => {
-    // The warning only: the page's own alias section is not changed here.
+    // The warning; the page's own alias section is below (#305 F83).
     const warning = rvr(['context']).stdout.split(NL).find(l => l.startsWith('warning: '));
     expect(warning).toContain(`'src' is a project alias (-> ${FORGED_SPELLED})`);
     expect(rawControls(warning ?? '')).toEqual([]);
@@ -196,5 +197,46 @@ describe('a name holding a control character is spelled where it is printed (#30
     // The path in full, as reverie_reset gives it.
     expect(reset).toContain(`warning: $'${path.join(storeDir(), 'd')}\\x1b[2Jdir.json' was left: it is a directory in an entry's place`);
     expect(rawControls(reset)).toEqual([]);
+  }, SLOW_TEST_MS);
+});
+
+// #305 F83: the context page's own alias section, `--plain` included, and
+// the size budget, which counts the page as it prints.
+describe("the context page's aliases (#305 F83)", () => {
+  const stripColour = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '');
+  const aliasSection = (out: string) => out.slice(out.indexOf('Aliases:')).split(NL).slice(0, 3).join(NL);
+  const SECTION = `Aliases:\n  src -> ${FORGED_SPELLED}\n  t -> ${ESCAPED_SPELLED}`;
+
+  it('rvr context, --plain and coloured: spelled; --json keeps the target', () => {
+    const plain = rvr(['context', '--plain']);
+    expect(plain.status).toBe(0);
+    expect(aliasSection(plain.stdout)).toBe(SECTION);
+    expect(rawControls(plain.stdout + plain.stderr)).toEqual([]);
+
+    const coloured = rvr(['context'], true);
+    expect(coloured.stdout).toMatch(/\x1b\[3\dm/);   // coloured
+    expect(aliasSection(stripColour(coloured.stdout))).toBe(SECTION);
+    expect(rawControls(stripColour(coloured.stdout + coloured.stderr))).toEqual([]);
+
+    expect((json(['context']).result as { aliases: unknown }).aliases).toEqual({ src: FORGED, t: ESCAPED });
+  }, SLOW_TEST_MS);
+
+  it('the budget counts the spelled line', () => {
+    const counted = estimateBootstrapOverheadBytes(undefined, { t: ESCAPED }, 'full', 0, MCP_HINTS);
+    expect(counted).toBe(Buffer.byteLength(`\nAliases:\n  t -> ${ESCAPED_SPELLED}\n`, 'utf8'));
+  });
+
+  it('reverie_context: spelled', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const out = (await session.call('reverie_context', {})).content.map(c => c.text).join(NL);
+    expect(aliasSection(out)).toBe(SECTION);
+    expect(rawControls(out)).toEqual([]);
+  }, SLOW_TEST_MS);
+
+  it('an alias name holding one never reaches the page: it is dropped at load (#305 F70)', () => {
+    fs.writeFileSync(path.join(storeDir(), '_aliases.json'), JSON.stringify({ [`n${ESC}ame`]: 'commands.x', t: ESCAPED }));
+    const out = rvr(['context', '--plain']).stdout;
+    expect(aliasSection(out)).toBe(`Aliases:\n  t -> ${ESCAPED_SPELLED}\n`);
+    expect(out).not.toContain('ame -> commands.x');
   }, SLOW_TEST_MS);
 });
