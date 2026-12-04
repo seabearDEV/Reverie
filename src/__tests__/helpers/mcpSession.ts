@@ -41,12 +41,15 @@ interface RpcMessage {
  * With `roots`, the client advertises the roots capability and answers the
  * server's `roots/list` with these directories, unless `answerRoots` is
  * false. `entry: 'cli'` starts the server as `rvr mcp-server` does
- * (dist/index.js), not dist/mcp-server.js.
+ * (dist/index.js), not dist/mcp-server.js. `command` starts that file
+ * itself instead (a link to it, as npm links one), with no arguments.
  */
-export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string; roots?: string[]; answerRoots?: boolean; entry?: 'cli' }): Promise<McpSession> {
+export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string; roots?: string[]; answerRoots?: boolean; entry?: 'cli'; command?: string }): Promise<McpSession> {
   const entry = opts.entry === 'cli' ? [path.resolve('dist/index.js'), 'mcp-server'] : [path.resolve('dist/mcp-server.js')];
   const args = [...(opts.preload !== undefined ? ['--preload', opts.preload] : []), ...entry];
-  const proc = spawn('bun', args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const proc = opts.command !== undefined
+    ? spawn(opts.command, [], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] })
+    : spawn('bun', args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
     proc.on('exit', (code, signal) => { resolve({ code, signal }); });
   });

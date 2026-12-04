@@ -1,7 +1,7 @@
 import path from 'path';
 import os from 'os';
 import * as fs from 'fs';
-import { getInvokedName } from './binaryName';
+import { getBinaryName } from './binaryName';
 
 /**
  * Determines if the application is running in development mode.
@@ -17,9 +17,9 @@ import { getInvokedName } from './binaryName';
 function isDev(): boolean {
   if (process.argv[1]?.startsWith('/$bunfs/')) return false;
   return process.env.NODE_ENV === 'development' ||
-         // #305 F99: the name as invoked, not the CLI's a hint names: a
-         // server run as rvr-dev-mcp keeps the data directory it had.
-         getInvokedName() === 'rvr-dev' ||
+         // #305 F101: rvr-dev-mcp too, whose hints name rvr-dev (F99): a
+         // hint the server gives acts on the server's own stores.
+         getBinaryName() === 'rvr-dev' ||
          Boolean(process.argv[1]?.includes('ts-node')) ||
          Boolean(process.env.npm_lifecycle_script?.includes('ts-node'));
 }
