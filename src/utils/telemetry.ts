@@ -161,8 +161,9 @@ export class MissWindowTracker {
      *  a window closed from another project still names the one it missed in. */
     project?: string | undefined;
     projectId?: string | undefined;
-  }): MissPath[] {
-    const now = Date.now();
+  }, now = Date.now()): MissPath[] {
+    // #305 F16: the caller's clock (trackCliMissPath's `now`), so a window
+    // times out against the same time the session file is saved with.
     const closed: MissPath[] = [];
 
     // 1. Timeout sweep: close windows older than 5 minutes
@@ -235,8 +236,7 @@ export class MissWindowTracker {
   }
 
   /** Flush all open windows as timeouts (call on shutdown). */
-  flushAll(): MissPath[] {
-    const now = Date.now();
+  flushAll(now = Date.now()): MissPath[] {
     const closed: MissPath[] = [];
     for (const wk of [...this.windows.keys()]) {
       closed.push(this.closeWindow(wk, 'timeout', now));
