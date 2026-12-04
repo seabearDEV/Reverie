@@ -469,6 +469,8 @@ describe('F6: every lookup of a name an unreadable alias map might hold is STORE
     ['run', name, '--dry'], ['run', chain, '--chain', '--dry'], ['copy', name, 'dst'], ['rename', name, 'dst2'],
     ['rm', name], ['rm', 'nope'], ['confirm', 'set', name], ['edit', name],
     ['set', name, '--confirm'], ['set', name, '--no-confirm'], ['set', name, '-a', 'zz'],
+    // Found fixing F6: reply answered NOT_FOUND, confirm remove ok/0 ("no flag is listed").
+    ['reply', name, 'a note'], ['confirm', 'remove', name],
   ];
 
   it('CLI, the project map conflicted: STORE_UNREADABLE and exit 1; nothing written', () => {
@@ -479,16 +481,21 @@ describe('F6: every lookup of a name an unreadable alias map might hold is STORE
     }
     expect(fs.readdirSync(path.join(proj, '.reverie')).sort()).toEqual(before);
     expect(flags()).toEqual([]);
+    // A name that reads as an entry is that entry, as for get (L13): its
+    // confirm remove says it had no flag, unrefused.
+    expect(code(['confirm', 'remove', 'a'])).toEqual({ code: 'ok', status: 0 });
     // Text mode: the refusal, once, and no "not found".
     const t = rvr(['rm', 'al']);
     expect(t.status).toBe(1);
     expect(t.stderr).toContain('Cannot read the alias map');
     expect(t.stdout + t.stderr).not.toContain("Entry 'al' not found");
     // -G reads the global map only: a name it does not hold is still not found.
-    for (const args of [['run', '-G', 'al', '--dry'], ['copy', '-G', 'al', 'dst'], ['rename', '-G', 'al', 'dst2'], ['confirm', 'set', '-G', 'al']]) {
+    for (const args of [['run', '-G', 'al', '--dry'], ['copy', '-G', 'al', 'dst'], ['rename', '-G', 'al', 'dst2'], ['confirm', 'set', '-G', 'al'], ['reply', '-G', 'al', 'a note']]) {
       expect(code(args).code, args.join(' ')).toBe('NOT_FOUND');
     }
     expect(code(['rm', '-G', 'al'])).toEqual({ code: 'ok', status: 0 });
+    expect(code(['confirm', 'remove', '-G', 'al'])).toEqual({ code: 'ok', status: 0 });
+    expect(fs.existsSync(path.join(proj, '.reverie', '_replies'))).toBe(false);
   }, SLOW_TEST_MS);
 
   it('CLI, the global map conflicted: in the default scope, with -G, and with -G outside a project', () => {
@@ -509,6 +516,7 @@ describe('F6: every lookup of a name an unreadable alias map might hold is STORE
     ['reverie_run', { key: name, dry: true }], ['reverie_run', { key: chain, chain: true, dry: true }],
     ['reverie_copy', { source: name, dest: 'dst' }], ['reverie_rename', { oldKey: name, newKey: 'dst2' }],
     ['reverie_remove', { key: name }], ['reverie_remove', { key: 'nope' }],
+    ['reverie_reply', { key: name, text: 'a note' }],
   ];
 
   it('MCP, the project map conflicted: STORE_UNREADABLE; scope "global" still not found', async () => {

@@ -15,7 +15,7 @@ import { type Scope, hasProjectStore, inspectBothStores, loadEntries, type Locke
 import { ensureDataDirectoryExists } from './utils/paths';
 import { getValueWithStore } from './storage';
 import { resolveScopeForWrite } from './projectResolution';
-import { aliasTargetListed } from './alias';
+import { aliasTargetListed, assertAliasMapsReadable } from './alias';
 import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
@@ -159,6 +159,7 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   let store: 'project' | 'global';
   if (found === undefined) {
     if (!handoff) {
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
       throw new ReplyRefusal(`Entry '${req.key}' not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
     }
     store = writeScope;

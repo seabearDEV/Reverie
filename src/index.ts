@@ -2,8 +2,9 @@
 
 import { Command, Option } from 'commander';
 import * as commands from './commands';
-import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage } from './alias';
+import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage, assertAliasMapsReadable } from './alias';
 import { removeConfirm, loadConfirmKeys } from './confirm';
+import { handleError } from './storage';
 import { color } from './formatting';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
@@ -611,6 +612,17 @@ confirmCommand
           // Nothing was removed, and the key is (or may be) gated: refused.
           printError(note.message, note.code);
           return undefined;
+        }
+        if (!removed) {
+          // #305 F6: a name that reads as nothing may be an alias in a map
+          // that cannot be read, and its target's flag is then still listed:
+          // not "no flag". A name that reads as an entry is that entry (L13).
+          try {
+            if (commands.confirmTargetProblem(resolvedKey, scope, false, true)?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);
+          } catch (err) {
+            handleError('Failed to remove confirmation:', err);
+            return undefined;
+          }
         }
         console.log(removed
           ? `Confirmation removed from '${resolvedKey}'.`
