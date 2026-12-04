@@ -195,7 +195,10 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
 
   if (d.startedFrom) {
     let tail = '';
-    if (d.walkReachedRoot) {
+    if (d.declinedStore !== undefined) {
+      // #305 F47: the walk found a store and did not take it.
+      tail = `: stopped at ${d.declinedStore.path}, not used: ${d.declinedStore.reason}`;
+    } else if (d.walkReachedRoot) {
       tail = ': reached filesystem root without finding .reverie/ or .codexcli.json';
     } else if (d.walkStoppedAtGlobalDir) {
       tail = ': stopped at the Reverie global data directory before finding a project store';
@@ -215,6 +218,10 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
     lines.push('    is cleared');
   } else {
     lines.push('  - run `rvr init` here, in a shell, to create a project store');
+  }
+  if (d.declinedStore !== undefined) {
+    lines.push(`  - if you trust ${d.declinedStore.path}, set RVR_PROJECT=${d.declinedStore.path}`);
+    lines.push('    to use it');
   }
   if (requested === 'project') {
     lines.push('  - retry with scope:"global" (MCP) or -G / --global (CLI) to use the global');

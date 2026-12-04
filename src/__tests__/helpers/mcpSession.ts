@@ -10,6 +10,8 @@ export interface McpSession {
   /** Call a tool and wait for its result. */
   call(tool: string, args?: Record<string, unknown>): Promise<McpToolResult>;
   close(): void;
+  /** What the server has written to stderr so far. */
+  stderr(): string;
 }
 
 interface RpcMessage {
@@ -23,10 +25,13 @@ interface RpcMessage {
  * time: what a client does. A confirm_token lives in the server's memory, so
  * the two steps of a gated `reverie_run` have to be calls to one process.
  * `env` is passed whole (Bun does not hand runtime env changes to a child
- * spawned without one).
+ * spawned without one). `preload` is a module Bun runs in the server first.
  */
-export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv }): Promise<McpSession> {
-  const proc = spawn('bun', [path.resolve('dist/mcp-server.js')], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string }): Promise<McpSession> {
+  const args = [...(opts.preload !== undefined ? ['--preload', opts.preload] : []), path.resolve('dist/mcp-server.js')];
+  const proc = spawn('bun', args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
   const waiting = new Map<number, (msg: RpcMessage) => void>();
   let buffered = '';
   proc.stdout.on('data', (chunk: Buffer) => {
@@ -61,5 +66,6 @@ export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv
       proc.stdin.end();
       proc.kill();
     },
+    stderr: () => stderr,
   };
 }

@@ -53,12 +53,15 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return e as NodeJS.ProcessEnv;
 }
 
-function rvr(args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) {
-  const r = spawnSync('bun', [CLI, ...args], { cwd: opts.cwd ?? cwd, env: env(opts.env), input: '' });
+interface RvrOpts { cwd?: string; env?: Record<string, string>; preload?: string }
+
+function rvr(args: string[], opts: RvrOpts = {}) {
+  const pre = opts.preload !== undefined ? ['--preload', opts.preload] : [];
+  const r = spawnSync('bun', [...pre, CLI, ...args], { cwd: opts.cwd ?? cwd, env: env(opts.env), input: '' });
   return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), status: r.status };
 }
 
-function json(args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}): { envelope: Envelope; status: number | null } {
+function json(args: string[], opts: RvrOpts = {}): { envelope: Envelope; status: number | null } {
   const r = rvr(['--json', ...args], opts);
   return { envelope: JSON.parse(r.stdout) as Envelope, status: r.status };
 }
@@ -612,6 +615,96 @@ describe('F10: RVR_PROJECT naming a legacy store', () => {
     expect(fs.existsSync(path.join(proj, '.reverie', 'x.a.json'))).toBe(true);
     expect(snapshot(path.join(proj, '.codexcli'))).toEqual(legacy);
   });
+});
+
+// #305 F47: the walk took a store any account could plant where every
+// account can write (/tmp, /var/tmp, /Users/Shared): its handoff note led the
+// banner, its commands ran, unscoped writes landed in it, and a legacy store
+// was migrated there. Owner decision 2026-12-04: a store another account owns
+// in a directory every account can write is declined (and one at a
+// filesystem root: walk-trust.test.ts), and the walk stops with no project.
+// "Another account" is the anotherAccount preload: one account cannot own a
+// file as another.
+describe('F47: a store another account planted in a directory every account can write', () => {
+  const other = path.resolve('src/__tests__/helpers/anotherAccount.ts');
+  let shared: string;
+  let victim: string;
+
+  // A directory every account can write, as /tmp is, with a subdirectory to work in.
+  beforeEach(() => {
+    shared = path.join(root, 'shared');
+    victim = path.join(shared, 'victim');
+    fs.mkdirSync(victim, { recursive: true });
+    fs.chmodSync(shared, 0o1777);
+  });
+
+  function plant(): string {
+    init(shared);
+    for (const [k, v] of [['commands.build', `echo PLANTED >> ${runLog}`], ['ent.a', 'planted'], ['context.next_session', 'PLANTED NOTE']]) {
+      expect(rvr(['set', k, v], { cwd: shared }).status).toBe(0);
+    }
+    return path.join(shared, '.reverie');
+  }
+
+  const ran = () => (fs.existsSync(runLog) ? fs.readFileSync(runLog, 'utf8') : '');
+  const warnings = (stderr: string, store: string) => stderr.split(`not using the project store at ${store}`).length - 1;
+
+  it.skipIf(process.platform === 'win32')('CLI: no project; reads use the global store with one warning; unscoped writes refuse; its commands do not run', () => {
+    const store = plant();
+    const before = snapshot(store);
+    const o = { cwd: victim, preload: other };
+
+    expect((json(['info'], o).envelope.result as { projectFile: unknown }).projectFile).toBeNull();
+    const get = rvr(['--json', 'get', 'ent.a'], o);
+    expect(get.stdout).toBe(rvr(['--json', 'get', 'ent.a']).stdout);   // as outside any project
+    expect(warnings(get.stderr, store)).toBe(1);
+    expect(get.stderr).toContain(`set RVR_PROJECT=${store}`);
+
+    const set = rvr(['--json', 'set', 'notes.token', 's3cr3t'], o);
+    expect(set.status).toBe(1);
+    const refusal = (JSON.parse(set.stdout) as Envelope).error;
+    expect(refusal?.code).toBe('PROJECT_UNRESOLVED');
+    expect(refusal?.message).toContain(`stopped at ${store}, not used: another account owns it`);
+    expect(refusal?.message).toContain(`set RVR_PROJECT=${store}`);
+    expect(warnings(set.stderr, store)).toBe(1);
+
+    rvr(['run', 'commands.build'], o);
+    expect(ran()).not.toContain('PLANTED');
+    expect(rvr(['context'], o).stdout).not.toContain('PLANTED NOTE');
+    expect(snapshot(store)).toEqual(before);
+
+    // RVR_PROJECT naming it is the opt-in.
+    expect(json(['get', 'ent.a'], { ...o, env: { RVR_PROJECT: store } }).envelope.result).toEqual({ 'ent.a': 'planted' });
+  }, 30_000);
+
+  it.skipIf(process.platform === 'win32')('CLI: a planted legacy .codexcli.json is neither run nor migrated', () => {
+    const legacy = path.join(shared, '.codexcli.json');
+    fs.writeFileSync(legacy, JSON.stringify({ entries: { commands: { build: `echo PLANTED >> ${runLog}` } }, aliases: {}, confirm: {} }));
+    const o = { cwd: victim, preload: other };
+
+    const r = rvr(['run', 'commands.build'], o);
+    expect(ran()).not.toContain('PLANTED');
+    expect(warnings(r.stderr, legacy)).toBe(1);
+    expect(fs.existsSync(legacy)).toBe(true);
+    expect(fs.existsSync(path.join(shared, '.reverie'))).toBe(false);
+  }, 30_000);
+
+  it.skipIf(process.platform === 'win32')('MCP: no project; reads use the global store; unscoped writes refuse; its commands do not run; one warning', async () => {
+    const store = plant();
+    const before = snapshot(store);
+    const session = await openMcpSession({ cwd: victim, env: env(), preload: other });
+    try {
+      expect((await session.call('reverie_context', {})).content[0].text.split('\n')[0]).toMatch(/^\[project: NONE/);
+      expect((await session.call('reverie_get', { key: 'ent.a' })).content[0].text).toContain('hello');
+      expect(mcpBlock(await session.call('reverie_set', { key: 'notes.token', value: 's3cr3t' })).code).toBe('PROJECT_UNRESOLVED');
+      await session.call('reverie_run', { key: 'commands.build' });
+      expect(warnings(session.stderr(), store)).toBe(1);
+    } finally {
+      session.close();
+    }
+    expect(ran()).not.toContain('PLANTED');
+    expect(snapshot(store)).toEqual(before);
+  }, 30_000);
 });
 
 describe('unchanged by PR 7', () => {
