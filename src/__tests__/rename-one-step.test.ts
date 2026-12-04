@@ -34,6 +34,7 @@ import {
   bEntry, type BWrite,
 } from './helpers/interleave';
 import type { ScopedStore, UnifiedData } from '../store';
+import { StoreWriteError } from '../utils/storeWriteError';
 
 const tmp = useTempGlobalStore();
 // A held lock is waited for in full (STORE_LOCK_WAIT_MS) before it fails.
@@ -455,10 +456,27 @@ describe('#259: undoing a write that failed part-way', () => {
     // (validateImportEntries), so it no longer reaches this undo. The
     // store's whole-store write is driven directly instead.
     blockWrite('zz');
-    expect(() => otherProcess().save({
-      entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', zz: 'v' },
-      aliases: {}, confirm: {},
-    })).toThrow();
+    let thrown: unknown;
+    try {
+      otherProcess().save({
+        entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', zz: 'v' },
+        aliases: {}, confirm: {},
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    // The write the store met, not a refusal before it (which would pass the
+    // file check below as well): both spellings were written into the one
+    // file, then zz.json failed, and the undo took both back.
+    expect(thrown).toBeInstanceOf(StoreWriteError);
+    expect((thrown as StoreWriteError).code).toBe('EISDIR');
+    const written = (fs.renameSync as unknown as { mock: { calls: unknown[][] } }).mock.calls.map(([, to]) => String(to));
+    const zzAt = written.indexOf(path.join(tmp.storeDir, 'zz.json'));
+    expect(zzAt).toBeGreaterThan(-1);
+    expect(written.slice(0, zzAt)).toEqual(expect.arrayContaining([
+      path.join(tmp.storeDir, `${first}.json`),
+      path.join(tmp.storeDir, `${second}.json`),
+    ]));
     // Entry files: zz.json is the directory the write met.
     const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_') && fs.lstatSync(path.join(tmp.storeDir, f)).isFile());
     expect(files).toEqual(['other.json']);
