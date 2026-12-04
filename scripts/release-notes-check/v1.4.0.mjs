@@ -974,13 +974,15 @@ await check('Scripts: output past 64 KB reaches a reader that falls behind', () 
   const imp = b.r(['data', 'import', 'entries', seed, '--global', '--force']);
   expect(imp.code === 0, `import: ${show(imp)}`);
   // The reader waits a second, so the pipe is full long before it reads.
-  // The binary is an argument, not part of the command text.
-  const late = (bin) => spawnSync('/bin/sh', ['-c', '"$1" get big.v -p -G | (sleep 1; cat)', 'sh', bin],
+  // The shell runs a fixed command: each binary is linked into the sandbox.
+  fs.symlinkSync(NEW_BIN, path.join(b.dir, 'rvr-new'));
+  if (OLD) fs.symlinkSync(OLD, path.join(b.dir, 'rvr-old'));
+  const late = (cmd) => spawnSync('/bin/sh', ['-c', cmd],
     { cwd: b.dir, env: b.env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000 }).stdout ?? '';
-  const out = late(NEW_BIN);
+  const out = late('./rvr-new get big.v -p -G | (sleep 1; cat)');
   expect(out === big + '\n', `get -p to a late reader: ${out.length} bytes of ${big.length + 1}`);
   if (OLD) {
-    const was = late(OLD);
+    const was = late('./rvr-old get big.v -p -G | (sleep 1; cat)');
     expect(was.length < big.length + 1, `1.3.0 to a late reader: ${was.length} bytes, the whole value (the notes say it was cut)`);
   }
 });
