@@ -1749,25 +1749,28 @@ server.tool(
           lines.push('⚠ Import contains decryptable ciphertext (includesEncrypted: true).');
         }
 
+        // #305 F69: own keys only, as the CLI's computeDiff: `key in` is
+        // true for `toString` in any plain object.
+        const has = Object.hasOwn;
         const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean): string[] => {
           const result: string[] = [];
           if (doMerge) {
             const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
             for (const key of [...allKeys].sort()) {
-              if (key in incoming && !(key in current)) {
+              if (has(incoming, key) && !has(current, key)) {
                 result.push(`  [add]    ${key}: ${incoming[key]}`);
-              } else if (key in incoming && key in current && current[key] !== incoming[key]) {
+              } else if (has(incoming, key) && has(current, key) && current[key] !== incoming[key]) {
                 result.push(`  [modify] ${key}: ${current[key]} → ${incoming[key]}`);
               }
             }
           } else {
             for (const key of Object.keys(current).sort()) {
-              if (!(key in incoming) || current[key] !== incoming[key]) {
+              if (!has(incoming, key) || current[key] !== incoming[key]) {
                 result.push(`  [remove] ${key}: ${current[key]}`);
               }
             }
             for (const key of Object.keys(incoming).sort()) {
-              if (!(key in current) || current[key] !== incoming[key]) {
+              if (!has(current, key) || current[key] !== incoming[key]) {
                 result.push(`  [add]    ${key}: ${incoming[key]}`);
               }
             }

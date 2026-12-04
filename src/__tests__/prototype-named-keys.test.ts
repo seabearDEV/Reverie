@@ -6,6 +6,13 @@
 // code] })`: the key-to-alias map was read with `map[key]`. It is read by
 // own property now; a key no alias names carries no tag.
 //
+// F69: a merge import's preview (CLI `data import -m -p`, MCP reverie_import
+// preview) diffed with `key in object`, so a store holding `toString` was
+// shown `[modify] toString: … → function toString() { [native code] }` for a
+// file with no such key, and a file holding one, against a store without
+// it, `[modify]` from the inherited function instead of `[add]`. The
+// preview reads own properties now.
+//
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME, RVR_DATA_DIR and project.
 
@@ -83,5 +90,53 @@ describe('#305 F21: a prototype-named key carries no alias tag', () => {
   it('an alias that does name such a key still tags it', () => {
     expect(rvr(['set', 'toString', 'v', '-a', 'ts']).status).toBe(0);
     expect(rvr(['get', 'toString']).stdout.trim()).toBe('toString (ts): v');
+  });
+});
+
+describe('#305 F69: an import preview diffs own keys only', () => {
+  const NATIVE = 'native code';
+
+  function preview(file: Record<string, unknown>, merge: boolean) {
+    const p = path.join(root, `import-${merge ? 'merge' : 'replace'}.json`);
+    fs.writeFileSync(p, JSON.stringify(file));
+    const r = rvr(['data', 'import', 'entries', p, '-p', ...(merge ? ['-m'] : [])]);
+    expect({ status: r.status, stderr: r.stderr }).toEqual({ status: 0, stderr: '' });
+    return r.stdout;
+  }
+
+  it('CLI: a store holding toString, a file without it; a file holding it, a store without', () => {
+    expect(rvr(['set', 'toString', 'stored']).status).toBe(0);
+    const merged = preview({ x: '1' }, true);
+    expect(merged).toContain('[add]    x: 1');
+    expect(merged).not.toContain('toString');
+    expect(merged).not.toContain(NATIVE);
+    // Replace: the stored toString goes, as before.
+    const replaced = preview({ x: '1' }, false);
+    expect(replaced).toContain('[remove] toString: stored');
+    expect(replaced).not.toContain(NATIVE);
+
+    expect(rvr(['rm', 'toString', '-f']).status).toBe(0);
+    const added = preview({ toString: 'new', valueOf: 'v' }, true);
+    expect(added).toContain('[add]    toString: new');
+    expect(added).toContain('[add]    valueOf: v');
+    expect(added).not.toContain('[modify]');
+    expect(added).not.toContain(NATIVE);
+  });
+
+  it('MCP reverie_import preview: the same', async () => {
+    expect(rvr(['set', 'toString', 'stored']).status).toBe(0);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const merged = text(await session.call('reverie_import', { data: { x: '1' }, merge: true, preview: true }));
+    expect(merged).toContain('[add]    x: 1');
+    expect(merged).not.toContain('toString');
+    expect(merged).not.toContain(NATIVE);
+    const replaced = text(await session.call('reverie_import', { data: { x: '1' }, merge: false, preview: true }));
+    expect(replaced).toContain('[remove] toString: stored');
+    expect(replaced).not.toContain(NATIVE);
+
+    const fresh = text(await session.call('reverie_import', { data: { valueOf: 'v' }, merge: true, preview: true }));
+    expect(fresh).toContain('[add]    valueOf: v');
+    expect(fresh).not.toContain('[modify]');
+    expect(fresh).not.toContain(NATIVE);
   });
 });

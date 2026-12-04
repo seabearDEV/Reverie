@@ -577,12 +577,15 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
 
 function computeDiff(current: Record<string, string>, incoming: Record<string, string>, merge: boolean): string[] {
   const lines: string[] = [];
+  // #305 F69: own keys only. Both are plain objects, and `key in` is true
+  // for `toString` in either, which read the inherited function.
+  const has = Object.hasOwn;
 
   if (merge) {
     const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
     for (const key of [...allKeys].sort()) {
-      const inCurrent = key in current;
-      const inImport = key in incoming;
+      const inCurrent = has(current, key);
+      const inImport = has(incoming, key);
       if (inImport && !inCurrent) {
         lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
       } else if (inImport && inCurrent && current[key] !== incoming[key]) {
@@ -593,12 +596,12 @@ function computeDiff(current: Record<string, string>, incoming: Record<string, s
   } else {
     // Replace mode: everything current is removed, everything incoming is added
     for (const key of Object.keys(current).sort()) {
-      if (!(key in incoming) || current[key] !== incoming[key]) {
+      if (!has(incoming, key) || current[key] !== incoming[key]) {
         lines.push(color.red(`  [remove] ${key}: ${current[key]}`));
       }
     }
     for (const key of Object.keys(incoming).sort()) {
-      if (!(key in current) || current[key] !== incoming[key]) {
+      if (!has(current, key) || current[key] !== incoming[key]) {
         lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
       }
     }
