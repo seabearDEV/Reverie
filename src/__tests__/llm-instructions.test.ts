@@ -86,6 +86,12 @@ describe('llm-instructions', () => {
       expect(CLI_LLM_INSTRUCTIONS).not.toContain('PREFER MCP TOOLS');
     });
 
+    // #305 F53: outside a git work tree `resolve` keeps no side of an entry,
+    // so the instructions name `--keep` for a store in one only.
+    it('CLI instructions name `--keep` for a conflict in a git work tree only', () => {
+      expect(CLI_LLM_INSTRUCTIONS).toContain('`rvr resolve <key>` shows both sides for them to choose from (`--keep ours|theirs` once they have, in a git work tree).');
+    });
+
     it('appends custom context to the CLI surface too', () => {
       mockedGetValue.mockReturnValue('cli-specific note');
       const result = getEffectiveInstructions('cli');
