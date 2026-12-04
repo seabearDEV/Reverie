@@ -70,7 +70,8 @@ beforeEach(() => {
   for (const d of [home, dataDir, cwd]) fs.mkdirSync(d);
   expect(rvr(['set', '-G', 'ent.a', 'global value']).status).toBe(0);
   file = path.join(root, 'in.json');
-  fs.writeFileSync(file, JSON.stringify(DATA));
+  // The CLI's `data import entries` reads a file without an export envelope as the entries map itself.
+  fs.writeFileSync(file, JSON.stringify(DATA.entries));
 });
 
 afterEach(() => {
@@ -90,7 +91,7 @@ describe('an unscoped import preview outside any project refuses as its apply do
     expect(json(['data', 'import', 'entries', file, '--force'])).toMatchObject({ ok: false, code: 'PROJECT_UNRESOLVED' });
     const g = rvr(['data', 'import', 'entries', file, '--preview', '-G']);
     expect(g.status).toBe(0);
-    expect(g.stdout).toContain('ent.new');
+    expect(g.stdout).toMatch(/\[add\]\s+ent\.new: added/);
     expect(globalStore()).toEqual(before);
   });
 
