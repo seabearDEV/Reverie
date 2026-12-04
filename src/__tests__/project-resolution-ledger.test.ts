@@ -773,6 +773,51 @@ describe('F9: an MCP client\'s roots', () => {
   }, 30_000);
 });
 
+// #305 F95: a legacy `.codexcli.json` nearer than a `.reverie/`. The store
+// passed over it for the farther `.reverie/` while the resolver found it, so
+// a valid one was never migrated. Both walks stop at it now: the nearest
+// project is the file's directory.
+describe('F95: a legacy .codexcli.json nearer than a .reverie/', () => {
+  let far: string;
+  let sub: string;
+  beforeEach(() => {
+    far = path.join(root, 'far');
+    sub = path.join(far, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    init(far);
+    expect(rvr(['set', 'far.k', 'far value'], { cwd: far }).status).toBe(0);
+    expect(rvr(['set', 'commands.p', `echo p >> ${runLog}`], { cwd: far }).status).toBe(0);
+  });
+
+  it('a valid one: the first command migrates it, and its directory is the project', () => {
+    fs.writeFileSync(path.join(sub, '.codexcli.json'), JSON.stringify({ entries: { old: { k: 'kept' } } }));
+    const farBefore = snapshot(path.join(far, '.reverie'));
+    const set = json(['set', 'x.y', 'v'], { cwd: sub });
+    expect(set.envelope.ok, JSON.stringify(set.envelope.error)).toBe(true);
+    expect(fs.existsSync(path.join(sub, '.reverie', 'x.y.json'))).toBe(true);
+    expect(fs.existsSync(path.join(sub, '.codexcli.json'))).toBe(false);
+    expect(snapshot(path.join(far, '.reverie'))).toEqual(farBefore);
+    expect(rvr(['get', 'old.k', '-p'], { cwd: sub }).stdout).toBe('kept\n');
+    expect(json(['get', 'far.k'], { cwd: sub }).envelope.error?.code).toBe('NOT_FOUND');
+    expect(rvr(['get', 'far.k', '-p'], { cwd: far }).stdout).toBe('far value\n');
+  });
+
+  it('one that cannot be migrated: unscoped writes refuse, runs ask, reads are the global store\'s', () => {
+    fs.writeFileSync(path.join(sub, '.codexcli.json'), '{bad');
+    const farBefore = snapshot(path.join(far, '.reverie'));
+    const set = json(['set', 'x.y', 'v'], { cwd: sub });
+    expect(set.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+    expect(set.status).toBe(1);
+    expect(rvr(['get', 'ent.a', '-p'], { cwd: sub }).stdout).toBe('hello\n');
+    expect(json(['get', 'far.k'], { cwd: sub }).envelope.error?.code).toBe('NOT_FOUND');
+    const run = json(['run', 'commands.log'], { cwd: sub });
+    expect(run.envelope.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(fs.existsSync(runLog)).toBe(false);
+    expect(snapshot(path.join(far, '.reverie'))).toEqual(farBefore);
+    expect(fs.readFileSync(path.join(sub, '.codexcli.json'), 'utf8')).toBe('{bad');
+  });
+});
+
 describe('unchanged by PR 7', () => {
   it('in a normal project: an unscoped set, an unflagged run and a reset work', () => {
     init(cwd);
@@ -786,21 +831,6 @@ describe('unchanged by PR 7', () => {
     expect(reset.envelope.ok, JSON.stringify(reset.envelope.error)).toBe(true);
     expect(fs.readdirSync(path.join(cwd, '.reverie.backups')).some(n => n.startsWith('pre-reset-'))).toBe(true);
     expect(fs.existsSync(path.join(cwd, '.reverie', 'x.y.json'))).toBe(false);
-  });
-
-  it('a legacy .codexcli.json nearer than a .reverie/: writes and runs use the .reverie/, as before', () => {
-    const far = path.join(root, 'far');
-    const sub = path.join(far, 'sub');
-    fs.mkdirSync(sub, { recursive: true });
-    init(far);
-    fs.writeFileSync(path.join(sub, '.codexcli.json'), '{bad');
-    const set = json(['set', 'x.y', 'v'], { cwd: sub });
-    expect(set.envelope.ok, JSON.stringify(set.envelope.error)).toBe(true);
-    expect(fs.existsSync(path.join(far, '.reverie', 'x.y.json'))).toBe(true);
-    expect(rvr(['set', 'commands.p', `echo p >> ${runLog}`], { cwd: sub }).status).toBe(0);
-    expect(json(['run', 'commands.p'], { cwd: sub }).envelope.ok).toBe(true);
-    expect(fs.readFileSync(runLog, 'utf8')).toBe('p\n');
-    expect(fs.readFileSync(path.join(sub, '.codexcli.json'), 'utf8')).toBe('{bad');
   });
 
   it('MCP in a normal project: unscoped writes and runs work call after call', async () => {

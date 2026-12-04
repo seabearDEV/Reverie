@@ -89,6 +89,21 @@ function onFirstMiss(target: string, act: () => void): () => boolean {
   return () => fired;
 }
 
+/** Runs `act` the first time a look at `target` finds it, after the look. Returns whether it ran. */
+function onFirstHit(target: string, act: () => void): () => boolean {
+  const realExists = fs.existsSync.bind(fs);
+  let fired = false;
+  vi.spyOn(fsNs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+    const found = realExists(p);
+    if (!fired && found && String(p) === target) {
+      fired = true;
+      act();
+    }
+    return found;
+  }) as typeof fs.existsSync);
+  return () => fired;
+}
+
 describe('a walk that misses .reverie/ while another process migrates the legacy store there (paths.ts)', () => {
   for (const [legacy, write] of [['.codexcli.json', writeLegacyFile], ['.codexcli', writeLegacyDir]] as const) {
     for (const [walk, find] of [['findProjectFile', findProjectFile], ['findProjectStoreDir', findProjectStoreDir]] as const) {
@@ -112,9 +127,10 @@ describe('a store put in place between the directory lookup and the full one (st
   });
 
   it('the read uses the project the full lookup found', () => {
-    // The directory lookup has passed this level, found nothing above it,
-    // and the full lookup then finds the migrated store.
-    const fired = onFirstMiss(path.join(root, '.reverie'), migrate);
+    // The directory lookup has stopped at the legacy file with no store
+    // (#305 F95: it used to pass it, and find nothing above it), and the
+    // full lookup then finds the migrated store.
+    const fired = onFirstHit(legacyFile, migrate);
     expect(getValue('k')).toBe('PROJECT');
     expect(fired()).toBe(true);
   });

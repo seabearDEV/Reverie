@@ -662,9 +662,10 @@ let projectStoreDirCache: string | null = null;
  *   4. process.cwd() walk-up
  *
  * Unlike `findProjectFile()`, this function *only* matches a directory —
- * it will not fall back to the legacy `.codexcli.json` single-file. Callers
- * that need to handle both old and new formats should check
- * `findProjectStoreDir()` first and fall back to `findProjectFile()`.
+ * it will not fall back to the legacy `.codexcli.json` single-file: a level
+ * holding one ends the walk with null (#305 F95). Callers that need to
+ * handle both old and new formats should check `findProjectStoreDir()`
+ * first and fall back to `findProjectFile()`.
  */
 export function findProjectStoreDir(): string | null {
   if (projectStoreDirCache !== null) {
@@ -735,8 +736,6 @@ export function findProjectStoreDir(): string | null {
     // #305 L59: passed over whole, as in resolveProjectFile.
     if (!isGlobalDataDirectory(reverieCandidate)) {
       // #305 F47: as in resolveProjectFile, a declined store stops the walk.
-      // A legacy `.codexcli.json` too, though this walk never returns one:
-      // passing it for a farther `.reverie/` would disagree with that walk.
       try {
         if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
           if (declinedByWalk(reverieCandidate, dir)) {
@@ -765,8 +764,15 @@ export function findProjectStoreDir(): string | null {
         // stat failed — ignore and keep walking
       }
 
+      // #305 F95: a legacy `.codexcli.json` stops the walk too, declined or
+      // not: it is the nearest project, as resolveProjectFile finds it. This
+      // walk returns no file; the store migrates it (store.ts getProjectStore).
+      // Passing it for a farther `.reverie/` used the farther store while the
+      // resolver found the file, and never migrated a valid one. A declined
+      // one is still said (F47).
       const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
-      if (fs.existsSync(fileCandidate) && declinedByWalk(fileCandidate, dir)) {
+      if (fs.existsSync(fileCandidate)) {
+        declinedByWalk(fileCandidate, dir);
         projectStoreDirCache = '';
         return null;
       }

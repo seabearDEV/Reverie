@@ -196,3 +196,21 @@ describe('a store at the filesystem root', () => {
     });
   });
 });
+
+// #305 F95: a legacy `.codexcli.json` nearer than a `.reverie/`, both this
+// account's: the directory walk passed over the file for the farther store
+// the other walk does not reach. Both stop at the file now; the store
+// migrates it (store.ts getProjectStore).
+describe('a legacy .codexcli.json nearer than a .reverie/', () => {
+  it('both walks stop at the file, not the farther store', () => {
+    fs.mkdirSync(path.join(root, '.reverie'));
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub);
+    const legacy = path.join(sub, '.codexcli.json');
+    fs.writeFileSync(legacy, JSON.stringify({ entries: { k: 'v' } }));
+
+    expect(walks(sub)).toEqual({ file: legacy, dir: null });
+    expect(walks(root)).toEqual({ file: path.join(root, '.reverie'), dir: path.join(root, '.reverie') });
+    expect(stderr).toEqual([]);
+  });
+});
