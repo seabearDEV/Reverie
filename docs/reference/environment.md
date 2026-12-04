@@ -32,6 +32,7 @@ Reverie reads these harness variables to name the agent and the session when the
 | `SHELL` | The shell that `run` and `$(key)` references run commands in. | `/bin/sh` |
 | `VISUAL`, `EDITOR` | The editor `rvr edit` opens, `VISUAL` first. | none: `edit` fails |
 | `RVR_TMPFILE` | Not read from your environment: `rvr edit` sets it for the editor's command, naming the temporary file being edited. | |
+| `RVR_INVOKED_AS` | Not for you to set: the development commands `npm run install-local` links (`rvr-dev`, `rvr-dev-mcp`) set it to the name they were run by, which hints then use. It is read once at start and removed, so a command `run` starts does not inherit it; the Homebrew `rvr` never reads it. | |
 | `DEBUG` | `true` prints debug output, as `--debug` does. | unset |
 
 ## Front page
