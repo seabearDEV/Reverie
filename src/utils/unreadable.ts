@@ -14,6 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
+import { inWorkTree } from './gitIndex';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -115,22 +116,62 @@ export function resolutionHint(f: UnreadableFile): string {
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
-/** A conflict `resolve` settles: an entry or a sidecar. A reply file never conflicts unless edited by hand: git's whole-file way. */
+/**
+ * A conflict `resolve` settles: an entry or a sidecar. A reply file never
+ * conflicts unless edited by hand: git's whole-file way. Outside a git work
+ * tree there is no `git add` to name, and `resolve` keeps no side of an
+ * entry or an alias map, whose sides only the markers give there (#305
+ * F53, F72).
+ */
 function conflictHint(f: UnreadableFile): string {
   const p = displayPath(f.path);
   const bin = getBinaryName();
-  const g = inGlobalStore(f) ? ' -G' : '';
+  const global = inGlobalStore(f);
+  const g = global ? ' -G' : '';
+  const outside = f.kind !== 'reply' && !inWorkTree(path.dirname(f.path));
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
+    if (outside) {
+      return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, but keeps neither here (it is not in a git work tree): `
+        + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
+    }
     return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
       + `keeps one and saves the other as a note in its thread; then \`git add ${p}\`.`;
   }
   if (f.kind === 'aliases') {
+    if (outside) {
+      return `Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve${g} _aliases\` does not merge it): `
+        + `${outsideWorkTreeWayOut('aliases', undefined, global, p)}.`;
+    }
     return `\`${bin} resolve${g} _aliases\` merges both sides (where they disagree, which side wins is the user's call: \`--keep ours\` or \`theirs\`); `
       + `then \`git add ${p}\`.`;
   }
-  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag; then \`git add ${p}\`.`;
+  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag${outside ? '' : `; then \`git add ${p}\``}.`;
   return gitConflictHint(p);
+}
+
+/**
+ * #305 F72: outside a git work tree, the way out of a conflict that
+ * `resolve` does not settle there, by hand and through the store. A
+ * confirmation list is edited, never deleted: every entry it flags would
+ * then run unasked.
+ */
+export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm', key: string | undefined, global: boolean): string {
+  const bin = getBinaryName();
+  const g = global ? ' -G' : '';
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${bin} set${g} ${key ?? '<key>'} <value>\``;
+  if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
+  return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
+}
+
+/**
+ * #305 F53: outside a git work tree, how to keep a side of an entry or an
+ * alias map, which `resolve` reads there only from the markers: the version
+ * control that tracks the store, else by hand.
+ */
+export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases', key: string | undefined, global: boolean, p: string): string {
+  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${p}\` (or \`--theirs\`), `
+    + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
 }
 
 function gitConflictHint(p: string): string {

@@ -153,20 +153,53 @@ describe('the handoff key', () => {
 });
 
 describe('sides that cannot be rebuilt', () => {
-  it('markers that do not give two valid entries, outside git: refused, the file left, and git checkout named', () => {
+  /** The refusal readConflict gives for `name`. */
+  function refusal(name: string): ResolveRefusal {
+    try {
+      readConflict(name, 'global');
+    } catch (e) {
+      if (e instanceof ResolveRefusal) return e;
+      throw e;
+    }
+    throw new Error('not refused');
+  }
+
+  // #305 F72: outside git there is no `git checkout` to run (and `rm` of a
+  // conflicted entry refuses): the way out is by hand, by kind.
+  it('markers that do not give two valid entries, outside git: refused, the file left, and the way out by hand named', () => {
     const raw = conflictText('a', 'b').replace('"value": "a",', '"value": ');
     fs.writeFileSync(file('k.json'), raw);
-    let err: unknown;
-    try {
-      readConflict('k', 'global');
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeInstanceOf(ResolveRefusal);
-    expect((err as ResolveRefusal).code).toBe('STORE_UNREADABLE');
-    expect((err as Error).message).toMatch(new RegExp('^Cannot rebuild both sides of (\\S+k\\.json): its conflict markers do not give two valid store files, '
-      + 'and there is no git work tree to ask\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
+    const err = refusal('k');
+    expect(err.code).toBe('STORE_UNREADABLE');
+    expect(err.message).toBe(`Cannot rebuild both sides of ${file('k.json')}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
+      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G k <value>\`.`);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
+  });
+
+  it('an alias map and a confirmation list, the same: each its own way out, never a git command (#305 F72)', () => {
+    const aliases = '{\n<<<<<<< HEAD\n  "a": "x",\n=======\n  "b": "y"\n>>>>>>> feat\n}';
+    const confirm = '{\n<<<<<<< HEAD\n  "x": true,\n=======\n  "y": true\n>>>>>>> feat\n}';
+    fs.writeFileSync(file('_aliases.json'), aliases);
+    fs.writeFileSync(file('_confirm.json'), confirm);
+    const lead = (name: string) => `Cannot rebuild both sides of ${file(`${name}.json`)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `;
+    expect(refusal('_aliases').message).toBe(`${lead('_aliases')}Which aliases to keep is the user's call: delete the file by hand, then re-add each alias to keep: `
+      + `\`${getBinaryName()} alias set -G <name> <key>\`.`);
+    expect(refusal('_confirm').message).toBe(`${lead('_confirm')}No flag either side has may be dropped: edit the file by hand, keeping every \`"<key>": true\` line in it `
+      + '(never delete it: every entry it flags would then run unasked).');
+    expect(fs.readFileSync(file('_aliases.json'), 'utf8')).toBe(aliases);
+    expect(fs.readFileSync(file('_confirm.json'), 'utf8')).toBe(confirm);
+  });
+
+  it('outside git, a confirmation list merged from its markers names no git add (#305 F72)', () => {
+    seed({ entries: { a: 'x', c: 'z' } });
+    fs.writeFileSync(file('_confirm.json'), '{\n<<<<<<< HEAD\n  "a": true\n=======\n  "c": true\n>>>>>>> feat\n}');
+    const said: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
+    resolveConflict('_confirm', { global: true });
+    vi.restoreAllMocks();
+    expect(said.join('\n')).toContain(`Merged both sides of ${file('_confirm.json')}: 2 flags, every one either side had.`);
+    expect(said.join('\n')).not.toContain('git');
+    expect(onDisk().confirm).toEqual({ a: true, c: true });
   });
 });
 

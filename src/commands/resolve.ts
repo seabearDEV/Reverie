@@ -15,7 +15,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
-import { StoreFileChangedError, StoreUnreadableError, displayPath, markUnreadableShown, type UnreadableFile } from '../utils/unreadable';
+import { StoreFileChangedError, StoreUnreadableError, displayPath, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile } from '../utils/unreadable';
 
 export interface ResolveOptions {
   keep?: string | undefined;
@@ -141,8 +141,7 @@ function showEntry(c: EntryConflict): unknown {
 
 /** #305 F53: where the sides could come only from the markers, the way to keep one that does not read them. */
 function vcsWayOut(c: EntryConflict | SidecarConflict): string {
-  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${displayPath(c.path)}\` `
-    + '(or `--theirs`), then its `add`';
+  return outsideWorkTreeWayOut(c.kind === 'entry' ? 'entry' : 'aliases', c.kind === 'entry' ? c.key : undefined, c.store === 'global', displayPath(c.path));
 }
 
 /** #305 F53: `--keep` of an entry, or any merge of an alias map, whose sides could come only from the markers. Nothing is written. */
@@ -243,7 +242,8 @@ function mergeSidecarFile(c: SidecarConflict, side: Side | undefined): unknown {
     decided = ` ${c.clashes.length} clash${c.clashes.length === 1 ? '' : 'es'} went to ${sideName(c, r.kept)}`
       + `${r.dropped.length > 0 ? `; left out of ${sideName(c, other)}: ${quote(r.dropped)}` : ''}.`;
   }
-  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided} Mark the file resolved: ${gitAdd(c)}.`);
+  // Outside a git work tree (a confirmation list, merged from its markers) there is no `git add` to name (#305 F72).
+  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided}${c.from === 'markers' ? '' : ` Mark the file resolved: ${gitAdd(c)}.`}`);
   if (isJsonMode()) setResult(result);
   return result;
 }

@@ -616,7 +616,8 @@ describe('the global store', () => {
       '',
       'Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).',
       `\`${BIN} resolve\` keeps neither side here: keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): `
-        + `its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`.`,
+        + `its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; with none, copy the value to keep from the file, `
+        + `delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
       '',
     ].join('\n'));
     const kept = json(['resolve', '-G', 'gk', '--keep', 'theirs']);
@@ -625,7 +626,8 @@ describe('the global store', () => {
       code: 'STORE_UNREADABLE',
       message: `\`${BIN} resolve\` keeps no side of 'gk': ${path.join(g, 'gk.json')} is not in a git work tree, so its two sides could be read only from its conflict markers, `
         + 'which either side\'s text can imitate. Nothing was written. Which side to keep is the user\'s call: keep it with the version control that tracks the store '
-        + `(yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`.`,
+        + `(yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
+        + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
     });
     expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(conflicted);
     expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);

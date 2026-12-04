@@ -33,7 +33,7 @@ import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
-import { StoreFileChangedError, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
+import { StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal, threadTwins } from './reply';
 
@@ -222,7 +222,7 @@ function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw
 /** Why `rebuildSides` gives no two sides. */
 type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
 
-function noSidesRefusal(file: UnreadableFile, why: NoSides): ResolveRefusal {
+function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): ResolveRefusal {
   const p = file.path;
   if (why === 'unlisted') {
     // Each command runs in the store directory, its path relative to it:
@@ -237,11 +237,16 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides): ResolveRefusal {
       + `CHERRY_PICK_HEAD in a cherry-pick, HEAD alone with none in progress), and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
     'STORE_UNREADABLE', file);
   }
+  if (why === 'markers') {
+    // #305 F72: no git work tree, so no `git checkout` to name: the way out by hand, by kind.
+    const kind = file.kind === 'aliases' || file.kind === 'confirm' ? file.kind : 'entry';
+    const lead = kind === 'entry' ? 'Which side to keep is the user\'s call' : kind === 'aliases' ? 'Which aliases to keep is the user\'s call' : 'No flag either side has may be dropped';
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
+      + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
+  }
   const reason = why === 'index'
     ? 'git\'s stages for it are not two valid store files'
-    : why === 'git'
-      ? 'it is in a git work tree, and git did not list the store\'s unmerged files'
-      : 'its conflict markers do not give two valid store files, and there is no git work tree to ask';
+    : 'it is in a git work tree, and git did not list the store\'s unmerged files';
   return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
     + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
 }
@@ -273,7 +278,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, r => asSidecarSide(r, kind), kind === 'aliases');
-    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides, store);
     const conflict: SidecarConflict = {
       kind, store, path: file.path, from: sides.from, labels: sides.labels, raw,
       ours: sides.ours, theirs: sides.theirs,
@@ -295,7 +300,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || parseEntryWrapper(raw) !== null || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, asEntrySide);
-    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides, store);
     return { kind: 'entry', key, store, path: file.path, from: sides.from, labels: sides.labels, raw, ours: sides.ours, theirs: sides.theirs };
   }
 

@@ -1139,7 +1139,8 @@ describe('MCP Integration (real I/O)', () => {
       await withMcpSession(async call => {
         const r = await call('reverie_get', { key: HANDOFF });
         expect(r.isError).toBe(true);
-        expect(r.content[0].text).toContain(`\`git add ${absolute}\``);
+        // The global store here is in no git work tree: the fix names the file to check out (#305 F72).
+        expect(r.content[0].text).toContain(`\`checkout --ours -- ${absolute}\``);
       }, { cwd: real, dataDir: real });
     });
 

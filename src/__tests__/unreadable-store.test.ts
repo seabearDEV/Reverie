@@ -550,19 +550,40 @@ describe('messages', () => {
 
   it('the conflict fix is `resolve`, valid as written, and leaves the choice of side to the user', () => {
     const bin = getBinaryName();
-    const hint = resolutionHint(entry);
+    // A store in a git work tree (a `.git` above it): `git add` marks the file resolved.
+    const repo = fs.realpathSync(dir);
+    fs.mkdirSync(path.join(repo, '.git'));
+    const at = (name: string) => path.join(repo, '.reverie', name);
+    const hint = resolutionHint({ ...entry, path: at('context.next_session.json') });
     expect(hint).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
-      + 'keeps one and saves the other as a note in its thread; then `git add /repo/.reverie/context.next_session.json`.');
+      + `keeps one and saves the other as a note in its thread; then \`git add ${at('context.next_session.json')}\`.`);
     // #215 step 3: each sidecar names its own merge.
-    expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
-      + "the user's call: `--keep ours` or `theirs`); then `git add /repo/.reverie/_aliases.json`.");
-    expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add /repo/.reverie/_confirm.json\`.`);
+    expect(resolutionHint({ ...aliases, path: at('_aliases.json'), reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
+      + `the user's call: \`--keep ours\` or \`theirs\`); then \`git add ${at('_aliases.json')}\`.`);
+    expect(resolutionHint({ ...confirm, path: at('_confirm.json'), reason: 'conflict' }))
+      .toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add ${at('_confirm.json')}\`.`);
     // A reply file never conflicts unless edited by hand: git's whole-file way.
     expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' }))
       .toContain('`git checkout --ours -- /repo/.reverie/_replies/r.json` (or `--theirs`)');
     // No form that fails when pasted as one command, and no invitation to hand-edit.
     expect(hint).not.toContain('--ours|--theirs');
     expect(hint).not.toMatch(/edit|merge by hand/i);
+  });
+
+  // #305 F53, F72: in no git work tree there is no `git add` to name, and
+  // `resolve` keeps no side of an entry or an alias map (it could read them
+  // only from the markers): the version control that tracks the store, else
+  // by hand. A confirmation list is still merged, every flag kept.
+  it('outside a git work tree: no git add, and no side kept by resolve but a confirmation list\'s', () => {
+    const bin = getBinaryName();
+    const vcs = (p: string) => `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${p}\` `
+      + '(or `--theirs`), then its `add`; with none, ';
+    expect(resolutionHint(entry)).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, but keeps neither here `
+      + `(it is not in a git work tree): ${vcs('/repo/.reverie/context.next_session.json')}copy the value to keep from the file, delete the file by hand, `
+      + `then \`${bin} set context.next_session <value>\`.`);
+    expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve _aliases\` `
+      + `does not merge it): ${vcs('/repo/.reverie/_aliases.json')}delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\`.`);
+    expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag.`);
   });
 
   it('a warning says what the store is doing without the file', () => {
