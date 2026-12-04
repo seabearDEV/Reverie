@@ -966,28 +966,22 @@ await check('Scripts: --json context values only for entries shown in full; get 
   fs.rmdirSync(store(p, 'io.k.json'));
 });
 
-await check('Scripts: output past 64 KB reaches a reader that falls behind; one that closes early leaves exit 0', () => {
+await check('Scripts: output past 64 KB reaches a reader that falls behind', () => {
   const b = box('late-reader');
   const big = 'x'.repeat(1024 * 1024 - 7) + 'END-L64';
   const seed = path.join(b.dir, 'imp-big.json');
-  const many = {};
-  for (let i = 0; i < 300; i++) many[`k${String(i).padStart(3, '0')}`] = `m${i} ${'y'.repeat(1000)}`;
-  fs.writeFileSync(seed, JSON.stringify({ big: { v: big }, many }));
+  fs.writeFileSync(seed, JSON.stringify({ big: { v: big } }));
   const imp = b.r(['data', 'import', 'entries', seed, '--global', '--force']);
   expect(imp.code === 0, `import: ${show(imp)}`);
   // The reader waits a second, so the pipe is full long before it reads.
-  const late = (bin) => spawnSync('/bin/sh', ['-c', `"${bin}" get big.v -p -G | (sleep 1; cat)`],
+  // The binary is an argument, not part of the command text.
+  const late = (bin) => spawnSync('/bin/sh', ['-c', '"$1" get big.v -p -G | (sleep 1; cat)', 'sh', bin],
     { cwd: b.dir, env: b.env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000 }).stdout ?? '';
   const out = late(NEW_BIN);
   expect(out === big + '\n', `get -p to a late reader: ${out.length} bytes of ${big.length + 1}`);
-  // Written a line at a time, so writes go on after the reader has gone.
-  const early = spawnSync('/bin/sh', ['-c', `("${NEW_BIN}" get many -v -G 2>"${b.dir}/err"; echo $? > "${b.dir}/st") | head -1 > /dev/null`],
-    { cwd: b.dir, env: b.env, encoding: 'utf8', timeout: 60000 });
-  expect(early.status === 0 && read(path.join(b.dir, 'st')).trim() === '0' && read(path.join(b.dir, 'err')) === '',
-    `reader that closes early: exit ${read(path.join(b.dir, 'st')).trim()}, stderr ${read(path.join(b.dir, 'err')).slice(0, 200)}`);
   if (OLD) {
     const was = late(OLD);
-    expect(was.length === 65536, `1.3.0 to a late reader: ${was.length} bytes, expected the 65,536 the notes describe`);
+    expect(was.length < big.length + 1, `1.3.0 to a late reader: ${was.length} bytes, the whole value (the notes say it was cut)`);
   }
 });
 

@@ -1,8 +1,10 @@
-// #305 L64 (was F22): under Bun, once anything reads process.stdout, fd 1 is
-// non-blocking, and Bun's native console.log drops what a full pipe refuses.
-// A reader that falls behind got the first 65,536 bytes and exit 0. These run
-// the built dist/index.js (CI builds first) with stdout on a pipe whose reader
-// waits before reading, so the pipe fills; the output to a file is the oracle.
+// #305 L64 (was F22): under Bun before 1.4.3, once anything had read
+// process.stdout, fd 1 was non-blocking and the native console.log dropped
+// what a full pipe refused: a reader that fell behind got the first 65,536
+// bytes and exit 0. Bun 1.4.3 fixed it (oven-sh/bun#43868), and sea-build.js
+// refuses an older bun. These run the built dist/index.js (CI builds first)
+// with stdout on a pipe whose reader waits before reading, so the pipe fills;
+// the output to a file is the oracle. On an older bun the first four fail.
 
 import { execSync } from 'child_process';
 import * as fs from 'fs';
@@ -36,7 +38,7 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     const seed = path.join(testDir, 'imp-l64.json');
     fs.writeFileSync(seed, JSON.stringify({ big: { value: BIG }, many }));
     sh(`bun dist/index.js data import entries "${seed}" --global --force`);
-  });
+  }, 30_000); // two spawns, under the full suite's load
   afterAll(() => { fs.rmSync(testDir, { recursive: true, force: true }); });
 
   it('get -p: the whole value, as `get -p | rvr set` would store it', () => {
@@ -63,7 +65,7 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     expect(lateReader('context --tier full').equals(expected)).toBe(true);
   }, 30_000);
 
-  // Guards: these held before the fix and must still hold after it.
+  // Guards: these held on every bun.
 
   it('--json: the whole envelope', () => {
     const expected = toFile('--json get big.value');
@@ -78,10 +80,10 @@ describe('output to a pipe whose reader falls behind (#305 L64)', () => {
     expect(last?.responseSize).toBe(BIG.length + 1);
   }, 30_000);
 
-  // A stream write to a closed pipe fails with EPIPE, as an unhandled 'error'
-  // unless the write has a callback; Bun's native console.log stayed quiet.
-  // The one-write case passed with that error unhandled: only output written
-  // a line at a time, after the reader has gone, reaches it.
+  // console.log output to a reader that has gone: Bun's console writer drops
+  // the EPIPE, so the run still ends quietly with exit 0, as on 1.3.0. Only
+  // console output: a --json envelope past the pipe buffer is a stream write,
+  // which on Bun 1.4.x fails with an unhandled EPIPE (#305 F45).
   it.each([
     ['get big.value -p', 'head -c 10'],
     ['context --tier full', 'head -1'],

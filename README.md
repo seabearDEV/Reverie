@@ -89,7 +89,7 @@ Reverie was called codexCLI before 1.0; the [changelog](CHANGELOG.md) has the hi
 
 ## Development
 
-Building and testing need [Bun](https://bun.sh).
+Building and testing need [Bun](https://bun.sh) 1.4.3 or later.
 
 ```bash
 bun install
