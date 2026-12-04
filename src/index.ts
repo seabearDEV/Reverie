@@ -229,7 +229,7 @@ reverie
     }
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }) } },
+      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }), ...(options.encrypt && { encrypt: true }) } },
       async () => {
         // #225: stderr, like every other warning, so that `> /dev/null` does
         // not hide the one sign a value was dropped; coded in JSON mode.

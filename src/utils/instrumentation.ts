@@ -100,6 +100,8 @@ export interface AfterValueInputs {
   key?: string | undefined;
   /** `key` is already the resolved entry key (captureValue's `keyResolved`, #305 L30). */
   keyResolved?: boolean | undefined;
+  /** The set asked for encryption: its value is never the after-value (#305 F46). */
+  encrypted?: boolean | undefined;
   scope: Scope;
 }
 
@@ -110,6 +112,7 @@ export interface AfterValueInputs {
  * keep this the single home.
  */
 export function deriveAfterValue(tool: string, inputs: AfterValueInputs): string | undefined {
+  if (tool === 'reverie_set' && inputs.encrypted) return '[encrypted]';
   if (tool === 'reverie_set' || tool === 'reverie_config_set' || tool === 'reverie_reply') return sanitizeValue(inputs.writeValue);
   if (tool === 'reverie_copy') return inputs.copySourceValue;
   if (tool === 'reverie_rename') return inputs.before; // Rename preserves the value
@@ -138,7 +141,9 @@ export function isRedundantWrite(
 ): true | undefined {
   const isReadOnlyWrite = tool === 'reverie_rename' ||
     (tool === 'reverie_run' && params?.dry === true) ||
-    (tool === 'reverie_import' && params?.preview === true);
+    (tool === 'reverie_import' && params?.preview === true) ||
+    // #305 F46: both sides read `[encrypted]`, whatever the value did.
+    (tool === 'reverie_set' && params?.encrypt === true);
   return op === 'write' && !isReadOnlyWrite && before !== undefined && after !== undefined && before === after
     ? true
     : undefined;
@@ -373,6 +378,7 @@ export async function withCliInstrumentation<T>(
         aliasPath: (ctx.params?.path as string | undefined) ?? (ctx.params?.target as string | undefined),
         key: ctx.key,
         keyResolved: ctx.keyResolved,
+        encrypted: ctx.params?.encrypt === true,
         scope,
       });
     } else if (isWrite && BULK_OPS.has(ctx.tool) && success) {

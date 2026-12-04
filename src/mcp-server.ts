@@ -481,6 +481,7 @@ server.tool = ((...args: any[]) => {
           copySourceValue,
           aliasPath: params.path as string | undefined,
           key,
+          encrypted: params.encrypt === true,
           scope,
         });
       } else if (isWrite && BULK_OPS.has(name) && success) {

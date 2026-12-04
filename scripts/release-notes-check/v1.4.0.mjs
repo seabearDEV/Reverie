@@ -604,6 +604,24 @@ await check('Security (#305): init writes neither CLAUDE.md nor AGENTS.md throug
   }
 });
 
+await check('Security (#305): a value set with --encrypt is not in the audit log, written or refused', () => {
+  const b = box('audit-encrypt');
+  const p = b.proj();
+  const pw = path.join(b.dir, 'pw');
+  fs.writeFileSync(pw, 'hunter2\n');
+  b.r(['set', 'enc.ok', 'secret-written', '--encrypt', '--password-file', pw], { cwd: p });
+  b.r(['set', 'enc.no', 'secret-refused', '--encrypt', '--password-file', path.join(b.dir, 'missing')], { cwd: p });
+  const log = read(path.join(b.data, 'audit.jsonl'));
+  expect(log.includes('enc.ok'), 'no audit row for the encrypted set');
+  expect(!log.includes('secret-written') && !log.includes('secret-refused'), 'the audit log holds an encrypted value in plain text');
+  if (OLD) {
+    const o = box('audit-encrypt-old');
+    const op = o.proj('p', 'o');
+    o.o(['set', 'enc.ok', 'secret-written', '--encrypt', '--password-file', pw], { cwd: op });
+    expect(read(path.join(o.data, 'audit.jsonl')).includes('secret-written'), '1.3.0 did not log the plain text');
+  }
+});
+
 await check('Refused: rm of a global-only key without -G (NOT_FOUND); alias remove of a global-only alias names it global', () => {
   const b = box('rm-global');
   const p = b.proj();
