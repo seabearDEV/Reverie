@@ -298,11 +298,24 @@ describe('#259: a lock held by another process at any step (race 2)', () => {
   }, HELD_LOCK_TEST_MS);
 });
 
+/**
+ * A directory lands where `key`'s entry file goes as the store writes it:
+ * that write fails (EISDIR). One there before the write is refused up
+ * front as unreadable (#305 F64), and nothing would be written to undo.
+ */
+function blockWrite(key: string): void {
+  const file = path.join(tmp.storeDir, `${key}.json`);
+  const realRename = fs.renameSync.bind(fs);
+  vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === file && !fs.existsSync(file)) fs.mkdirSync(file);
+    return realRename(from, to);
+  }) as typeof fs.renameSync);
+}
+
 // Review of #259: one store write that both writes and deletes must not
 // delete before every write has landed.
 describe('#259: a write that fails inside the rename leaves the source', () => {
-  /** Put a directory where an entry file would go: the write to that key then fails (EISDIR). */
-  const blockWrite = (key: string) => fs.mkdirSync(path.join(tmp.storeDir, `${key}.json`), { recursive: true });
+  afterEach(() => { vi.restoreAllMocks(); });
   const fileKeys = () => fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_')).sort();
 
   it('a leaf: nothing deleted, nothing written, the flag where it was', async () => {
@@ -395,7 +408,7 @@ describe('#259: a source stored both as a leaf and as a namespace', () => {
 
 // Recheck of the review fixes: the undo of a failed write.
 describe('#259: undoing a write that failed part-way', () => {
-  const blockWrite = (key: string) => fs.mkdirSync(path.join(tmp.storeDir, `${key}.json`), { recursive: true });
+  afterEach(() => { vi.restoreAllMocks(); });
   /** Does the store's filesystem open `stored`'s entry file for `asked`? */
   const opens = (asked: string, stored: string) => {
     const a = path.join(tmp.storeDir, `${asked}.json`);

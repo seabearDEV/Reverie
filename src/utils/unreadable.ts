@@ -373,7 +373,7 @@ export class StoreUnreadableError extends Error {
  * resolved, its error is the precise one and propagates), and re-word a
  * failure there as the refused write it is.
  */
-export function readForWrite<T, S>(read: (scope: S | undefined) => T, scope: S | undefined, writeScope: () => S): T {
+export function readForWrite<T, S>(read: (scope: S | undefined) => T | undefined, scope: S | undefined, writeScope: () => S): T | undefined {
   try {
     return read(scope);
   } catch (err) {
@@ -383,10 +383,24 @@ export function readForWrite<T, S>(read: (scope: S | undefined) => T, scope: S |
       return read(target);
     } catch (inner) {
       if (inner instanceof StoreUnreadableError && inner.attempted === 'read') {
+        // #305 F66 (owner decision 2026-12-04): a symbolic link in the
+        // entry's place is unreadable to every read, and a write replaces
+        // the link, never its target (#159, #283): it holds nothing to lose.
+        if (inner.files.every(isSymlinkedEntry)) return undefined;
         throw new StoreUnreadableError(inner.files, 'write');
       }
       throw inner;
     }
+  }
+}
+
+/** An entry file the store did not read because it is a symbolic link (#159). */
+function isSymlinkedEntry(f: UnreadableFile): boolean {
+  if (f.kind !== 'entry' || f.reason !== 'read') return false;
+  try {
+    return fs.lstatSync(f.path).isSymbolicLink();
+  } catch {
+    return false;
   }
 }
 

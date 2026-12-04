@@ -51,10 +51,11 @@ export function resetSections(type: ResetSection, scope?: Scope): ResetOutcome {
     // A store mocked in a test may not report these.
     const stray = current.stray ?? [];
     kept.push(...stray.filter(s => s.directory).map(s => s.path));
-    const unreadable = [
+    // #305 F66: a link is in both lists, now that the scan reports it.
+    const unreadable = [...new Set([
       ...(current.unreadable ?? []).flatMap(f => (f.kind === 'entry' && f.key !== undefined ? [f.key] : [])),
       ...stray.filter(s => !s.directory).map(s => s.key),
-    ];
+    ])];
     replyNames = dir === undefined ? [] : allReplyNames(dir);
     return {
       ...(entries && { entries: {}, removeUnreadable: unreadable }),

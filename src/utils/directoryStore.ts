@@ -430,17 +430,44 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
 }
 
 /**
+ * #305 F64, F3, F66: the entry file at `filePath` when it is there and
+ * reading it failed (`err`) — a symbolic link (never followed, #159), a
+ * directory, a file without read permission — or undefined when no file is
+ * there. Reported as a file that does not parse is: unreadable, never absent.
+ */
+function unreadableEntryAt(filePath: string, key: string, err: unknown): UnreadableFile | undefined {
+  if (isENOENT(err)) return undefined;
+  try {
+    fs.lstatSync(filePath);
+  } catch {
+    return undefined;
+  }
+  return { kind: 'entry', path: filePath, key, reason: 'read' };
+}
+
+/** Is the path a symbolic link? A write replaces the link, never its target (#159, #283). */
+function isSymlink(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fresh read of one entry file, for the write guards (#215): returns the
- * unreadable descriptor when the file exists and does not parse, undefined
- * when it parses or is absent. Other read failures (a symlink, EACCES) are
- * not this guard's business — the callers' existing handling applies.
+ * unreadable descriptor when the file exists and does not parse, or exists
+ * and cannot be read (#305 F64: a write replaced a file without read
+ * permission, and its value was lost); undefined when it parses or is
+ * absent. A symbolic link is not refused: the write replaces the link,
+ * never its target (#159, #283).
  */
 function probeEntryFile(filePath: string, key: string): UnreadableFile | undefined {
   let raw: string;
   try {
     raw = readStoreFile(filePath);
-  } catch {
-    return undefined;
+  } catch (err) {
+    return isSymlink(filePath) ? undefined : unreadableEntryAt(filePath, key, err);
   }
   return parseEntryWrapper(raw)
     ? undefined
@@ -805,7 +832,11 @@ export function createDirectoryStore(
    */
   function unreadableFileChanged(): boolean {
     const recorded: [string, number][] = [];
-    for (const u of unreadableEntries.values()) recorded.push([u.file.path, u.mtimeMs]);
+    for (const u of unreadableEntries.values()) {
+      // #305 F64: `chmod` makes a file readable without moving its mtime.
+      if (u.file.reason === 'read') return true;
+      recorded.push([u.file.path, u.mtimeMs]);
+    }
     if (aliasesCache?.unreadable) recorded.push([aliasesCache.unreadable.path, aliasesCache.mtimeMs]);
     if (confirmCache?.unreadable) recorded.push([confirmCache.unreadable.path, confirmCache.mtimeMs]);
     for (const [filePath, mtimeMs] of recorded) {
@@ -881,12 +912,14 @@ export function createDirectoryStore(
     for (const file of files) {
       if (!isEntryFilename(file)) continue;
       const filePath = path.join(dir, file);
-      let mtimeMs: number;
+      let st: fs.Stats;
       try {
-        mtimeMs = fs.statSync(filePath).mtimeMs;
+        // lstat (#305 F66): a symbolic link is reported as one, never followed.
+        st = fs.lstatSync(filePath);
       } catch {
         continue;
       }
+      const mtimeMs = st.mtimeMs;
       const key = keyFromFilename(file);
       if (!isValidEntryKey(key)) {
         debug(`Skipping entry file with unsafe key: ${file}`);
@@ -900,7 +933,17 @@ export function createDirectoryStore(
         unreadableEntries.delete(key);
         continue;
       }
-      if (unreadableEntries.get(key)?.mtimeMs === mtimeMs) continue;
+      // #305 F64: a file recorded as one the store cannot read is tried
+      // again on every scan: `chmod` repairs it without moving its mtime.
+      const recorded = unreadableEntries.get(key);
+      if (recorded?.mtimeMs === mtimeMs && recorded.file.reason !== 'read') continue;
+      // #305 F3, F66: a symbolic link or a directory in an entry's place is
+      // there, and not read: reported, as a file that does not parse is.
+      if (!st.isFile()) {
+        entryCache.delete(key);
+        unreadableEntries.set(key, { file: { kind: 'entry', path: filePath, key, reason: 'read' }, mtimeMs });
+        continue;
+      }
       try {
         const raw = readStoreFile(filePath);
         const wrapper = parseEntryWrapper(raw);
@@ -920,6 +963,12 @@ export function createDirectoryStore(
         }
       } catch (err) {
         debug(`Failed to read entry file ${filePath}: ${String(err)}`);
+        // #305 F64: a file without read permission is there, not absent.
+        const broken = unreadableEntryAt(filePath, key, err);
+        if (broken) {
+          entryCache.delete(key);
+          unreadableEntries.set(key, { file: broken, mtimeMs });
+        }
       }
     }
 
@@ -1628,6 +1677,10 @@ export function createDirectoryStore(
       if (!isENOENT(err)) {
         debug(`getOne(${key}) failed: ${String(err)}`);
       }
+      // #305 F64, F3, F66: a file that is there and cannot be read — a
+      // symbolic link, a directory, no read permission — is not a miss.
+      const broken = unreadableEntryAt(filePath, key, err);
+      if (broken) throw new StoreUnreadableError([broken], 'read');
       return undefined;
     }
     const wrapper = parseEntryWrapper(raw);
@@ -1739,6 +1792,11 @@ export function createDirectoryStore(
         if (!isENOENT(err)) {
           debug(`setOne(${key}) read-existing failed: ${String(err)}`);
         }
+        // #305 F64: a file that is there and cannot be read (no permission,
+        // a directory) is refused, not replaced: its value was lost. A
+        // symbolic link is replaced, as above.
+        const broken = isSymlink(filePath) ? undefined : unreadableEntryAt(filePath, key, err);
+        if (broken) throw new StoreUnreadableError([broken], 'write');
       }
       if (existingRaw !== undefined) {
         const existing = parseEntryWrapper(existingRaw);
