@@ -21,6 +21,10 @@
 //        under the stored key: the --json result key, and MCP's label and
 //        staleness tag, which was `[untracked]` when looked up under the
 //        typed spelling. The rows change only by MCP's responseSize.
+//   F93  the bootstrap's fix for one unreadable file says "Restore it",
+//        not "Restore each" (reverie_context in the unreadable worlds; the
+//        CLI's context runs with --json there). Its rows change only by
+//        responseSize, by the text's change in bytes.
 //   F53  the _README.md a store is born with says `--keep` holds in a git
 //        work tree only, and names the way out elsewhere. Every store a
 //        world's command creates gets the new text, so that file differs by
@@ -260,9 +264,32 @@ function f24Mcp(inv, a, b, diffs) {
   return 'F24: reverie_get of another spelling answers under the stored key';
 }
 
+/** Rows that differ only by responseSize, moved by `delta` bytes. */
+function rowsResized(rowsA, rowsB, delta) {
+  if (rowsA.length !== rowsB.length) return false;
+  return rowsA.every((r, i) => {
+    const x = parse(r), y = parse(rowsB[i]);
+    if (!x || !y) return r === rowsB[i];
+    if (y.responseSize === undefined) return same(x, y);
+    return same(x, { ...y, responseSize: y.responseSize + delta });
+  });
+}
+
+/** F93: "Restore each" for one file is "Restore it", in reverie_context's bootstrap text. */
+function f93Restore(inv, a, b, diffs) {
+  if (inv.surface !== 'mcp' || inv.tool !== 'reverie_context' || !inv.world.startsWith('unreadable-')) return null;
+  if (diffs.some(x => !['result', 'audit', 'telemetry'].includes(x.part))) return null;
+  const ta = a.result.text, tb = b.result.text;
+  if (a.result.isError !== b.result.isError || tb.split('Restore each from').length !== 2) return null;
+  if (ta !== tb.replace('Restore each from', 'Restore it from')) return null;
+  const delta = Buffer.byteLength(ta) - Buffer.byteLength(tb);
+  if (!rowsResized(a.audit, b.audit, delta) || !rowsResized(a.telemetry, b.telemetry, delta)) return null;
+  return 'F93: the bootstrap says "Restore it" for one unreadable file';
+}
+
 function rules(inv, a, b, diffs) {
   return f29Cli(inv, a, b, diffs) ?? f29Mcp(inv, a, b, diffs) ?? f17(inv, a, b, diffs)
-    ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs) ?? f24Cli(inv, a, b, diffs) ?? f24Mcp(inv, a, b, diffs);
+    ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs) ?? f24Cli(inv, a, b, diffs) ?? f24Mcp(inv, a, b, diffs) ?? f93Restore(inv, a, b, diffs);
 }
 
 export default function expect305final(inv, a, b, diffs) {
