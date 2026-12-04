@@ -70,16 +70,18 @@ export function registerProjectStoreLookup(lookup: () => string | null): void {
  * Yes when the store has no project store, or (#305 L48, owner decision
  * 2026-11-28) when the fresh lookup finds another store directory: a nearer
  * project that appeared under a long-lived server. A legacy `.codexcli.json`
- * is not one: storeProjectDir() has just migrated it to the store's
- * directory (the first write after it was found). One that appeared nearer
- * than the store under a long-lived server is not refused either (#305 F95:
- * the walks agree on the nearest, but a cached store is not looked up again).
+ * is compared by its level, the `.reverie/` it migrates to (#305 F95): at
+ * the store's own level it is the file storeProjectDir() has just migrated
+ * (the first write after it was found), and at another it is a nearer
+ * project that appeared under a long-lived server, refused as L48 refuses a
+ * nearer `.reverie/`.
  */
 function storeNotUsing(found: string): boolean {
   if (storeProjectDir === undefined) return false;
   const dir = storeProjectDir();
   if (dir === null) return true;
-  return path.basename(found) === '.reverie' && path.resolve(found) !== path.resolve(dir);
+  const level = path.basename(found) === '.reverie' ? found : path.join(path.dirname(found), '.reverie');
+  return path.resolve(level) !== path.resolve(dir);
 }
 
 /**

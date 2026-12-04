@@ -249,6 +249,67 @@ describe('L48: a nearer project appears under a server cached on another (owner 
   });
 });
 
+// #305 F95 (its gap): a legacy `.codexcli.json` that appears nearer than
+// a running server's project is refused as L48 refuses a nearer `.reverie/`:
+// the server keeps its cached store, and the file is a project it is not
+// using. It was let through by name, so writes landed in the first project.
+describe('F95: a legacy .codexcli.json appears under a server cached on another', () => {
+  let session: McpSession | undefined;
+  afterEach(() => { session?.close(); session = undefined; });
+
+  it('unscoped writes refuse naming it; every run asks; reads and scope "project" stay on the first; a new server migrates it', async () => {
+    const p1 = path.join(root, 'p1');
+    const sub = path.join(p1, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    init(p1);
+    expect(rvr(['set', 'p1.x', 'first'], { cwd: p1 }).status).toBe(0);
+    expect(rvr(['set', 'commands.p1', `echo p1 >> ${runLog}`], { cwd: p1 }).status).toBe(0);
+    session = await openMcpSession({ cwd: sub, env: env() });
+    expect((await session.call('reverie_get', { key: 'p1.x' })).content[0].text).toBe('p1.x: first');
+
+    const legacy = path.join(sub, '.codexcli.json');
+    fs.writeFileSync(legacy, JSON.stringify({ entries: { old: { k: 'kept' } } }));
+    const p1Store = path.join(p1, '.reverie');
+    const before = { global: globalState(), p1: snapshot(p1Store) };
+
+    const unscoped: [string, Record<string, unknown>][] = [
+      ['reverie_set', { key: 'n.x', value: 'v' }],
+      ['reverie_alias_set', { alias: 'q', key: 'p1.x' }],
+      ['reverie_remove', { key: 'p1.x' }],
+    ];
+    const answers: Record<string, McpRefusal> = {};
+    for (const [tool, args] of unscoped) {
+      const r = await session.call(tool, args);
+      const { code, requested, unusable } = r.isError ? mcpBlock(r) : { code: 'OK', requested: undefined, unusable: undefined };
+      answers[`${tool} ${JSON.stringify(args)}`] = { code, requested, unusable };
+    }
+    expect(answers).toEqual(Object.fromEntries(unscoped.map(([tool, args]) =>
+      [`${tool} ${JSON.stringify(args)}`, { code: 'PROJECT_UNRESOLVED', requested: 'auto', unusable: legacy }])));
+    expect({ global: globalState(), p1: snapshot(p1Store) }).toEqual(before);
+
+    const ran = await session.call('reverie_run', { key: 'commands.p1' });
+    expect(ran.content[0].text).toContain('requires confirmation before execution');
+    expect(ran.content[0].text).toContain(`A project store was found at ${legacy} that this process is not using`);
+    expect(fs.existsSync(runLog)).toBe(false);
+
+    expect((await session.call('reverie_get', { key: 'p1.x' })).content[0].text).toBe('p1.x: first');
+    const explicit = await session.call('reverie_set', { key: 'n.p', value: 'v', scope: 'project' });
+    expect(explicit.isError, explicit.content[0].text).toBeFalsy();
+    expect(explicit.content[0].text).toContain(`→ project (${p1Store})`);
+    expect(fs.existsSync(legacy)).toBe(true);
+    expect(fs.existsSync(path.join(sub, '.reverie'))).toBe(false);
+    session.close();
+    session = undefined;
+
+    // A server started now finds the nearer project, and migrates it.
+    session = await openMcpSession({ cwd: sub, env: env() });
+    const w = await session.call('reverie_set', { key: 'n.y', value: 'v' });
+    expect(w.isError, w.content[0].text).toBeFalsy();
+    expect(fs.existsSync(path.join(sub, '.reverie', 'n.y.json'))).toBe(true);
+    expect((await session.call('reverie_get', { key: 'old.k' })).content[0].text).toMatch(/^old\.k: kept\b/);
+  }, 30_000);
+});
+
 describe('L49: the labels follow the store, not the resolver', () => {
   beforeEach(() => { fs.writeFileSync(path.join(cwd, '.codexcli.json'), '{bad'); });
 
