@@ -590,10 +590,14 @@ describe('messages', () => {
       + "the user's call: `--keep ours` or `theirs`); then `git add .reverie/_aliases.json`.");
     expect(resolutionHint({ ...confirm, path: at('_confirm.json'), reason: 'conflict' }))
       .toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add .reverie/_confirm.json\`.`);
-    vi.restoreAllMocks();
     // A reply file never conflicts unless edited by hand: git's whole-file way.
-    expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' }))
-      .toContain('`git checkout --ours -- /repo/.reverie/_replies/r.json` (or `--theirs`)');
+    expect(resolutionHint({ kind: 'reply', key: 'k', path: at('_replies/r.json'), reason: 'conflict' })).toBe("Which side to keep is the user's call: "
+      + '`git checkout --ours -- .reverie/_replies/r.json` (or `--theirs`), then `git add .reverie/_replies/r.json`.');
+    vi.restoreAllMocks();
+    // #305 R3: in no git work tree, no `git checkout`: the version control that tracks the store, else by hand.
+    expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' })).toBe("Which side to keep is the user's call: "
+      + 'keep it with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- /repo/.reverie/_replies/r.json` '
+      + '(or `--theirs`), then its `add`; with none, restore it from a backup, or delete it by hand (a reply is a file of its own: nothing else goes with it).');
     // No form that fails when pasted as one command, and no invitation to hand-edit.
     expect(hint).not.toContain('--ours|--theirs');
     expect(hint).not.toMatch(/edit|merge by hand/i);
