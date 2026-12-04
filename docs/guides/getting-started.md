@@ -19,7 +19,7 @@ chmod +x rvr && sudo mv rvr /usr/local/bin/
 rvr --version
 ```
 
-To build from source you need [Bun](https://bun.sh): `bun install && bun run build`, then `bun scripts/sea-build.js` builds the binary into `dist/`.
+To build from source you need [Bun](https://bun.sh) 1.4.3 or later: `bun install && bun run build`, then `bun scripts/sea-build.js` builds the binary into `dist/`.
 
 `rvr config completions install` adds tab completion and the [shell wrapper](using-the-cli.md#shell-integration) to your shell profile. It is optional.
 
