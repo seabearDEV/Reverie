@@ -358,6 +358,33 @@ describe('L52: rvr init in the global data directory', () => {
   });
 });
 
+// #305 F47 (rule 5): the walk never takes a store at a filesystem root, so
+// `rvr init` there made one that was not used, and its seeds refused. It
+// refuses before anything is created, unless RVR_PROJECT names it. Dry runs
+// only: on a build without the refusal a real one would write to `/`.
+describe('rvr init at a filesystem root', () => {
+  const top = () => path.parse(root).root;
+  const dry = ['init', '--dry-run', '--no-scan', '--no-claude', '--no-agents'];
+
+  it('refuses: the walk never takes a store there', () => {
+    const text = rvr(dry, { cwd: top() });
+    expect(text.status).toBe(1);
+    expect(text.stderr).toContain(`Cannot initialize: ${top()} is a filesystem root, and the walk never takes a store at a filesystem root`);
+    expect(text.stdout).not.toContain('Would create');
+    const { envelope, status } = json(dry, { cwd: top() });
+    expect(envelope.error?.code).toBe('INVALID_INPUT');
+    expect(status).toBe(1);
+  });
+
+  it('RVR_PROJECT naming it, or its store, is the opt-in', () => {
+    for (const named of [top(), path.join(top(), '.reverie')]) {
+      const r = rvr(dry, { cwd: top(), env: { RVR_PROJECT: named } });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain(`Would create: ${path.join(top(), '.reverie')}`);
+    }
+  });
+});
+
 describe('L53: rvr init with RVR_PROJECT naming another project', () => {
   let other: string;
   beforeEach(() => {

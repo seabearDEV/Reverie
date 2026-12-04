@@ -799,6 +799,14 @@ export function handleProjectFile(options: {
     printError(unused, 'PROJECT_UNRESOLVED');
     return;
   }
+  // #305 F47: the walk never takes a store at a filesystem root (paths.ts
+  // walkDeclines), so the one init made there was not used and its seeds
+  // refused. RVR_PROJECT naming it is the opt-in: initTargetUnused has let
+  // through only one that names this directory or its store.
+  if (!process.env.RVR_PROJECT && cwd === path.parse(cwd).root) {
+    printError(`Cannot initialize: ${cwd} is a filesystem root, and the walk never takes a store at a filesystem root, so the one init would create here would not be used. Run init in a project directory, or set RVR_PROJECT=${target} to use a store here. Nothing was created.`, 'INVALID_INPUT');
+    return;
+  }
 
   // Single stat call to determine the target's state. lstat: a symlinked
   // store directory is never used (#159), so init must not build on one.
