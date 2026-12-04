@@ -130,6 +130,20 @@ describe('keeping one side of a conflicted entry', () => {
     expect(replies()).toEqual([]);
   });
 
+  it('a side not kept dated in the future gives a note dated now, never later (#305 F48)', () => {
+    const future = Date.UTC(2030, 0, 1);
+    fs.writeFileSync(file('k.json'), conflictText('main value', 'feature value', { created: T0, ours: T0 + 2000, theirs: future }));
+    const c = readConflict('k', 'global') as EntryConflict;
+    const before = Date.now();
+    const r = keepEntrySide(c, 'ours', 'rvr');
+    const after = Date.now();
+    expect(r.note!.created).toBeGreaterThanOrEqual(before);
+    expect(r.note!.created).toBeLessThanOrEqual(after);
+    expect(parseReplyFilename(r.note!.file)!.created).toBe(r.note!.created);
+    // The kept side keeps its own timestamps.
+    expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
+  });
+
   it('a side with no timestamp gives a note dated now, and the kept side stays untracked', () => {
     fs.writeFileSync(file('u.json'), '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     const c = readConflict('u', 'global') as EntryConflict;

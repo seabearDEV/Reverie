@@ -520,7 +520,8 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
       text: keptAsideText(conflict, otherSide, bin),
       by: committer.handle,
       agent: resolveAgentIdentity().agent,
-      ...(replyTime(other.updated) !== undefined && { now: other.updated }),
+      // #305 F48: never dated after now (a side from a clock ahead, a hand edit): a future note would lead the handoff banner for good.
+      ...(replyTime(other.updated) !== undefined && { now: Math.min(replyTime(other.updated)!, Date.now()) }),
     });
     noteName = note.name;
     outcome.note = { file: note.name, by: note.by, created: note.created };
