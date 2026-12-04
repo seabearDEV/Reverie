@@ -82,10 +82,11 @@ export function captureCopySource(sourceKey: string | undefined, scope: Scope, k
   } catch { return undefined; }
 }
 
-/** Before/after capture for BULK_OPS — whole-store ops log an entry count. */
+/** Before/after capture for BULK_OPS — whole-store ops log an entry count, "1 entry" at one (#305 F78). */
 export function captureBulkCount(scope: Scope): string | undefined {
   try {
-    return `${Object.keys(getEntriesFlat(scope)).length} entries`;
+    const n = Object.keys(getEntriesFlat(scope)).length;
+    return `${n} ${n === 1 ? 'entry' : 'entries'}`;
   } catch { return undefined; }
 }
 

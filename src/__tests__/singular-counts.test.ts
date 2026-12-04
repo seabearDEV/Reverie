@@ -65,6 +65,24 @@ describe('a count of one is "1 entry" (#305 F71)', () => {
     expect(rvr(['stale', '0']).stdout).toContain('2 entries not updated in 0+ days:');
   });
 
+  it("a store-wide op's audit row, CLI and MCP (#305 F78)", async () => {
+    expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents']).status).toBe(0);
+    expect(rvr(['set', 'a.b', 'v']).status).toBe(0);
+    fs.writeFileSync(path.join(root, 'one.json'), JSON.stringify({ a: { b: 'v' } }));
+    expect(rvr(['data', 'import', 'entries', path.join(root, 'one.json'), '-f']).status).toBe(0);
+    const row = (JSON.parse(rvr(['--json', 'audit', '--include-test']).stdout) as { result: { tool: string; before?: string; after?: string }[] })
+      .result.find(r => r.tool === 'reverie_import');
+    expect(row).toMatchObject({ before: '1 entry', after: '1 entry' });
+    const audit = rvr(['audit', '--include-test']).stdout;
+    expect(audit).toContain('- 1 entry\n');
+    expect(audit).not.toContain('1 entries');
+    session = await openMcpSession({ cwd: proj, env: env() });
+    expect((await session.call('reverie_import', { type: 'entries', data: { a: { b: 'v' }, c: 'w' }, merge: false })).isError).toBeFalsy();
+    const mcp = (await session.call('reverie_audit', { writes_only: true, src: 'mcp', include_test: true })).content.map(c => c.text).join('\n');
+    expect(mcp).toContain('  - 1 entry\n  + 2 entries');
+    expect(mcp).not.toContain('1 entries');
+  });
+
   it("init's scaffold line", () => {
     expect(rvr(['init', '--no-claude', '--no-agents']).status).toBe(0);
     fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ name: 'x' }));
