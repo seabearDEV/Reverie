@@ -23,6 +23,7 @@ import {
   ResolverDiagnostic,
 } from './utils/paths';
 import type { Scope } from './store';
+import { getBinaryName } from './utils/binaryName';
 
 export type { ResolverDiagnostic };
 
@@ -213,11 +214,13 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
 
   lines.push('');
   lines.push('Choose one to proceed:');
+  // #305 F93: the binary as it was run, not `rvr` whatever it is called.
+  const init = `\`${getBinaryName()} init\``;
   if (d.rvrNoProject) {
-    lines.push('  - unset RVR_NO_PROJECT and retry, or run `rvr init` in a shell once the env');
+    lines.push(`  - unset RVR_NO_PROJECT and retry, or run ${init} in a shell once the env`);
     lines.push('    is cleared');
   } else {
-    lines.push('  - run `rvr init` here, in a shell, to create a project store');
+    lines.push(`  - run ${init} here, in a shell, to create a project store`);
   }
   if (d.declinedStore !== undefined) {
     lines.push(`  - if you trust ${d.declinedStore.path}, set RVR_PROJECT=${d.declinedStore.path}`);

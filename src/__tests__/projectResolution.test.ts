@@ -16,6 +16,7 @@ import {
   findProjectFileWithDiagnostic,
   findProjectStoreDir,
 } from '../utils/paths';
+import { getBinaryName } from '../utils/binaryName';
 
 let tmpDir: string;
 let nestedTmpDir: string;
@@ -99,6 +100,30 @@ describe('resolveScopeForWrite — auto / undefined resolution', () => {
   });
 });
 
+// #305 F93: the recovery said `rvr init` whatever the binary is called.
+describe('the recovery names the binary as it was run', () => {
+  const argv = [...process.argv];
+  afterEach(() => { process.argv = [...argv]; });
+
+  function refusal(): string {
+    try {
+      resolveScopeForWrite(undefined);
+    } catch (err) {
+      return (err as ProjectResolutionError).message;
+    }
+    throw new Error('expected a refusal');
+  }
+
+  it('after a walk that found nothing, and with RVR_NO_PROJECT set', () => {
+    process.argv = [argv[0] ?? 'bun', '/opt/tools/rvr-beta', 'set', 'k', 'v'];
+    setProjectRootOverride(nestedTmpDir);
+    expect(refusal()).toContain('  - run `rvr-beta init` here, in a shell, to create a project store');
+    process.env.RVR_NO_PROJECT = '1';
+    expect(refusal()).toContain('  - unset RVR_NO_PROJECT and retry, or run `rvr-beta init` in a shell once the env');
+    expect(refusal()).not.toContain('`rvr init`');
+  });
+});
+
 describe('ProjectResolutionError shape', () => {
   it("carries code 'PROJECT_UNRESOLVED' and the captured diagnostic", () => {
     process.env.RVR_NO_PROJECT = '1';
@@ -123,7 +148,7 @@ describe('ProjectResolutionError shape', () => {
       const e = err as ProjectResolutionError;
       expect(e.message).toContain('RVR_PROJECT env');
       expect(e.message).toContain('DID NOT RESOLVE TO A .reverie DIRECTORY');
-      expect(e.message).toContain('rvr init');
+      expect(e.message).toContain(`\`${getBinaryName()} init\``);
       expect(e.message).not.toContain('reverie_init');
       expect(e.message).toContain('scope:"global"');
     }
