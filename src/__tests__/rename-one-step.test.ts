@@ -435,13 +435,26 @@ describe('#259: undoing a write that failed part-way', () => {
     fs.unlinkSync(probe);
     if (!folds) return;   // this filesystem keeps them apart: two files, nothing shared
     clearStoreCaches();
-    const file = path.join(tmp.root, 'import.json');
-    fs.writeFileSync(file, JSON.stringify({ [first]: 'echo one', [second]: 'echo two', ['z'.repeat(240)]: 'v' }));
-    await importData('entries', file, { merge: true, force: true, global: true });
-    expect(process.exitCode).toBe(1);
+    // #305 F41: an import of both spellings is now refused before any write
+    // (validateImportEntries), so it no longer reaches this undo. The
+    // store's whole-store write is driven directly instead.
+    expect(() => otherProcess().save({
+      entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', ['z'.repeat(240)]: 'v' },
+      aliases: {}, confirm: {},
+    })).toThrow();
     const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_'));
     expect(files).toEqual(['other.json']);
+    clearStoreCaches();
     expect(flattenObject(onDisk().entries)).toEqual({ other: 'o' });
+  });
+
+  it('an import that brings two spellings of one file is refused before it writes (#305 F41)', async () => {
+    seed({ entries: { other: 'o' } });
+    const file = path.join(tmp.root, 'import.json');
+    fs.writeFileSync(file, JSON.stringify({ secret: 'echo one', [`${String.fromCodePoint(0x17f)}ecret`]: 'echo two' }));
+    await importData('entries', file, { merge: true, force: true, global: true });
+    expect(process.exitCode).toBe(1);
+    expect(fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_'))).toEqual(['other.json']);
   });
 
   it('an undo that fails keeps the flags the list gained, so the leftover is gated', async () => {
