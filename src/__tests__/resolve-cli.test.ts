@@ -486,6 +486,26 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(asked.stderr).toContain('requires confirmation');
   });
 
+  // #305 R5: one side of a confirmation list alone drops the other side's
+  // flags, and an entry it drops runs unasked: the refusal says to keep both.
+  it('with history: a confirmation list is told to keep every flag either side holds, an alias map which aliases to keep', () => {
+    put('deploy', 'echo deploy', T0);
+    putRaw('_confirm.json', '{\n  "deploy": true\n}');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    putRaw('_confirm.json', '<<<<<<< HEAD\n{"deploy": true}\n=======\n{"other": true}\n>>>>>>> other\n');
+    putRaw('_aliases.json', '<<<<<<< HEAD\n{"d": "deploy"}\n=======\n{"e": "deploy"}\n>>>>>>> other\n');
+    git(['add', '-A']);
+    const confirm = json(['resolve', '_confirm']).error!.message;
+    expect(confirm).toContain('git has no unmerged stages for it');
+    expect(confirm).toContain('No flag either side has may be dropped: take both sides from git\'s history, never from the markers, '
+      + 'and keep every `"<key>": true` line either holds.');
+    expect(confirm).not.toContain('Which side to keep');
+    const aliases = json(['resolve', '_aliases']).error!.message;
+    expect(aliases).toContain('git has no unmerged stages for it');
+    expect(aliases).toContain('Which aliases to keep is the user\'s call: take each from git\'s history, never from the markers.');
+  });
+
   it('in a work tree, a conflicted file git does not track is refused too, never read from its markers', () => {
     putRaw('u.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     const j = json(['resolve', 'u']);

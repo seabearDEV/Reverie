@@ -251,7 +251,11 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
     const log = head !== undefined
       ? `\`${git} log --oneline HEAD ${head} -- ${name}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
       : `\`${git} log --oneline HEAD -- ${name}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
-    return new ResolveRefusal(`${unlisted}Which side to keep is the user's call: take each from git's history, never from the markers. `
+    // #305 R5: a confirmation list keeps both sides: one side alone drops the other's flags, and those entries run unasked.
+    const take = kind === 'confirm'
+      ? 'take both sides from git\'s history, never from the markers, and keep every `"<key>": true` line either holds'
+      : 'take each from git\'s history, never from the markers';
+    return new ResolveRefusal(`${unlisted}${lead}: ${take}. `
       + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
     'STORE_UNREADABLE', file);
   }
