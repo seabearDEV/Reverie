@@ -101,7 +101,12 @@ function inlineLookups(src: Source[]): string[] {
         [`Object.entries(${v}).find(…)`, new RegExp(`Object\\.(?:entries|keys|values)\\(\\s*${v}\\s*\\)${search}`)],
       ]),
     ];
-    for (const [what, re] of patterns) if (re.test(f.code)) out.push(`${f.rel}: ${what}`);
+    // #305 F2: every match counted, as aliasesReads counts its reads: one
+    // hit per kind hid a second lookup beside one the list allows.
+    for (const [what, re] of patterns) {
+      const n = [...f.code.matchAll(new RegExp(re.source, 'g'))].length;
+      if (n > 0) out.push(`${f.rel}: ${what}${n > 1 ? ` ×${n}` : ''}`);
+    }
   }
   return out.sort();
 }
@@ -205,6 +210,11 @@ describe('the scan sees a lookup however it is written', () => {
     ['in on a loader called with nested calls', 'if (key in loadAliases(scopeFor(getOpts()))) use();'],
   ];
   for (const [what, code] of cases) it(`catches ${what}`, () => { expect(scan(code)).not.toEqual([]); });
+
+  it('counts the lookups of each kind in a file, so a second one beside an allowed one is new (#305 F2)', () => {
+    expect(scan('const a = loadAliases(s)[k];\nconst b = loadAliases(s)[j];')).toEqual(['x.ts: direct index ×2']);
+    expect(scan('const seen = aliasesSeen(view, ctx);\nconst t = seen[key];\nconst u = seen[other];')).toEqual(['x.ts: seen[…] ×2']);
+  });
 
   it('counts the reads of an `.aliases` expression, so a second read of a listed one is new', () => {
     expect(aliasesReads([{ rel: 'x.ts', code: codeOf('list(current.aliases);\nconst t = current.aliases[key];') }])).toEqual(['x.ts: current.aliases ×2']);
