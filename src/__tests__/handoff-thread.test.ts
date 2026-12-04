@@ -406,6 +406,51 @@ describe('a post stored under another case of the key (#305 F56)', () => {
   });
 });
 
+describe('a front page with nothing to list says what the store holds (#305 F55, F63)', () => {
+  let empty: string;
+  const inEmpty = (args: string[]) => rvr(args, { cwd: empty });
+  const threadLine = (get: string) => `${HK} has no post, and 1 reply: open it with ${get}.`;
+
+  beforeEach(() => {
+    empty = path.join(root, 'empty');
+    fs.mkdirSync(empty);
+    expect(inEmpty(['init', '--no-scan', '--no-claude']).status).toBe(0);
+  });
+
+  it('an empty store says so, as before', () => {
+    expect(inEmpty(['context']).stdout).toBe(`No entries stored. Add one with "${BIN} set <key> <value>"\n`);
+  });
+
+  it('a question alone on the handoff key is listed; at essential the page names the thread', () => {
+    expect(inEmpty(['reply', HK, '--type', 'question', 'is the api done?']).status).toBe(0);
+    expect(inEmpty(['context', '--plain']).stdout).toMatch(new RegExp(`^Open questions:\n {2}${HK.replace('.', '\\.')}: 1 question, last `));
+    expect(inEmpty(['context', '--tier', 'essential']).stdout).toBe(`${threadLine(`${BIN} get ${HK}`)}\n`);
+  });
+
+  it('a changed reply alone on the handoff key: the page names the thread', () => {
+    expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    expect(inEmpty(['context']).stdout).toBe(`${threadLine(`${BIN} get ${HK}`)}\n`);
+  });
+
+  it('essential with nothing pinned names the pinned namespaces and the entries elsewhere', () => {
+    expect(rvr(['context', '--tier', 'essential']).stdout)
+      .toBe('No pinned entries (project, commands, conventions); 1 other entry: use --tier standard to list it.\n');
+    ok(['set', 'arch.web', 'the web']);
+    expect(rvr(['context', '--tier', 'essential']).stdout)
+      .toBe('No pinned entries (project, commands, conventions); 2 other entries: use --tier standard to list them.\n');
+  });
+
+  it('over MCP: the same lines, in the surface\'s words', async () => {
+    expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    session = await openMcpSession({ cwd: empty, env: env() });
+    expect(text(await session.call('reverie_context', {})).split('\n').slice(1)).toEqual(['', threadLine(`reverie_get ${HK}`)]);
+    session.close();
+    const s = await server();
+    expect(text(await s.call('reverie_context', { tier: 'essential' })).split('\n').slice(1))
+      .toEqual(['', 'No pinned entries (project, commands, conventions); 1 other entry: pass tier:"standard" to list it.']);
+  });
+});
+
 describe('the size report at full (#305 F57)', () => {
   it('counts the banner, the aliases and every question as overhead, and the post the banner shows leaves the entries', () => {
     putPost('the post', Date.now() - 2 * HOUR);

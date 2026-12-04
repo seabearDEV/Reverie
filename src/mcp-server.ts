@@ -2012,6 +2012,7 @@ import {
   handoffNotes,
   handoffGetHint,
   openQuestionsFor,
+  emptyPageLines,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -2080,7 +2081,9 @@ server.tool(
 
       if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
         && payload.questionLines.length === 0) {
-        return textResponse(`${headerLine}\n\nNo entries stored. Use reverie_set to add project knowledge.`);
+        // #305 F55, F63: a store that holds something says what, and is no miss.
+        const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
+        return textResponse(`${headerLine}\n\n${empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'}`);
       }
 
       emitGuardrailSignals(contextSignals(payload));

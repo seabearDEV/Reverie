@@ -12,7 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   composeContext, contextJsonResult, openQuestionsFor, threadLookup, computeContextSizeReport, formatContextSizeReport,
-  MCP_HINTS, cliHints, type ComposeOptions,
+  emptyPageLines, MCP_HINTS, cliHints, type ComposeOptions,
 } from '../commands/context';
 import { clearStoreCaches } from '../store';
 import { clearProjectFileCache } from '../utils/paths';
@@ -404,6 +404,25 @@ describe('openQuestionsFor: the store in view, and what answers a key', () => {
     } finally {
       delete process.env.RVR_BOOTSTRAP_MAX_BYTES;
     }
+  });
+
+  it('a page with nothing to list names the handoff thread and the entries off the pinned set, in no miss phrase (#305 F55, F63)', () => {
+    seed({ entries: { arch: { a: 'x' } } });
+    expect(emptyPageLines({}, 'standard', undefined, MCP_HINTS)).toEqual([]);
+    writeReply(tmp.storeDir, { key: HANDOFF_KEY, type: 'changed', text: 'moved', by: 'ada-e814' });
+    writeReply(tmp.storeDir, { key: HANDOFF_KEY, type: 'question', text: 'still?', by: 'ada-e814' });
+    clearStoreCaches();
+    // mcp-server.ts MISS_PATTERNS: a reverie_context response containing one counts as a miss.
+    const patterns = ['not found', 'no entries found', 'no entries stored', 'no results found', 'no aliases defined', 'no audit entries'];
+    for (const hints of [MCP_HINTS, cliHints()]) {
+      const lines = emptyPageLines({ 'arch.a': 'x' }, 'essential', undefined, hints);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toStartWith(`${HANDOFF_KEY} has no post, and 2 replies: open them with `);
+      for (const p of patterns) expect(lines.join('\n').toLowerCase()).not.toContain(p);
+    }
+    // standard says nothing of the pinned set: an empty page there is not for want of a pinned entry.
+    expect(emptyPageLines({ 'arch.a': 'x' }, 'standard', undefined, MCP_HINTS)).toHaveLength(1);
+    expect(emptyPageLines({ 'project.a': 'x' }, 'essential', undefined, MCP_HINTS)).toHaveLength(1);
   });
 
   it('no miss log, or one that cannot be read: no question, and no failure', () => {

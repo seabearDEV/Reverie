@@ -115,6 +115,14 @@ describe('rvr context', () => {
     expect(rvr(['context', '--tier', 'essential', '--plain']).stdout).not.toContain('Open questions');
   });
 
+  it('a question on the handoff thread with no post is listed, and --size-only counts it (#305 F55)', () => {
+    expect(rvr(['reply', 'context.next_session', '--type', 'question', 'where are we?']).status).toBe(0);
+    const r = rvr(['context', '--plain']);
+    expect(r.stdout).toMatch(/\nOpen questions:\n {2}context\.next_session: 1 question, last \d{4}-\d\d-\d\d by ada-b5fc\n {2}arch\.api: 1 question/);
+    const size = JSON.parse(rvr(['--json', 'context', '--size-only']).stdout) as { result: { questions?: number } };
+    expect(size.result.questions).toBe(4);
+  });
+
   it('a budget too short for the list collapses it to one line', () => {
     const r = spawnSync('bun', [CLI, 'context', '--plain'], { cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: '900' }, input: '' });
     const out = r.stdout.toString();

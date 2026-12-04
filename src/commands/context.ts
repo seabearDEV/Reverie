@@ -141,15 +141,19 @@ export interface SurfaceHints {
   get: string;
   /** e.g. `use --tier full` / `pass tier:"full"` */
   full: string;
+  /** e.g. `use --tier standard` / `pass tier:"standard"` */
+  standard: string;
   /** What a `get` adds to read the global store: `-G` / `scope:"global"`. */
   global: string;
 }
 
 export function cliHints(): SurfaceHints {
-  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full', global: '-G' };
+  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full', standard: 'use --tier standard', global: '-G' };
 }
 
-export const MCP_HINTS: SurfaceHints = { get: 'reverie_get <key>', full: 'pass tier:"full"', global: 'scope:"global"' };
+export const MCP_HINTS: SurfaceHints = {
+  get: 'reverie_get <key>', full: 'pass tier:"full"', standard: 'pass tier:"standard"', global: 'scope:"global"',
+};
 
 /** Footer note naming the gist width when the budget narrowed it (#211). */
 function gistNote(gistChars: number): string {
@@ -318,8 +322,9 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
 
 /**
  * The open questions of a front page in `scope` (#226), in front-page order:
- * the committed questions of the keys it lists (`keys`), from their threads
- * as `threads` (threadLookup) finds them; and this machine's misses in the
+ * the committed questions of the keys it lists (`keys`), and of the handoff
+ * key when none of them folds to it (a handoff thread needs no post, #305
+ * F55), from their threads as `threads` (threadLookup) finds them; and this machine's misses in the
  * store the page reads — its project, or the global store alone (`-G`, or no
  * project) — that the store does not answer now: no entry at the key, none
  * under it, and no alias by that name, in the view a default read of that
@@ -335,9 +340,16 @@ export function openQuestionsFor(
   if (threads) {
     try {
       const listed: [string, ThreadSummary][] = [];
+      const handoff = foldReplyKey(HANDOFF_KEY);
+      let handoffListed = false;
       for (const k of keys) {
+        if (!handoffListed && foldReplyKey(k) === handoff) handoffListed = true;
         const t = threads(k);
         if (t && t.openQuestions > 0) listed.push([k, t]);
+      }
+      if (!handoffListed) {
+        const t = threads(HANDOFF_KEY);
+        if (t && t.openQuestions > 0) listed.push([HANDOFF_KEY, t]);
       }
       found.push(...replyQuestions(listed, now));
     } catch (err) {
@@ -842,6 +854,39 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
   return lines.join('\n');
 }
 
+// ── A front page with nothing to list (#305 F55, F63) ────────────────
+
+/**
+ * What a front page that lists nothing says instead of "No entries stored"
+ * when the store does hold something: the handoff thread with no post,
+ * which `get` opens (a reply other than a note or a question, a question at
+ * `essential` or past its age); and at `essential`, entries none of which is
+ * in a pinned namespace. One line per fact; empty when neither holds, and
+ * the caller says "No entries stored". No line holds an MCP miss phrase:
+ * the store is not empty. Never fails the bootstrap.
+ */
+export function emptyPageLines(flat: Record<string, string>, tier: ContextTier, scope: Scope | undefined, hints: SurfaceHints): string[] {
+  const lines: string[] = [];
+  try {
+    const t = threadSummariesOf(handoffStoreOf(scope)).get(foldReplyKey(HANDOFF_KEY));
+    if (t !== undefined && t.count > 0) {
+      const replies = t.count === 1 ? '1 reply: open it' : `${t.count} replies: open them`;
+      lines.push(`${HANDOFF_KEY} has no post, and ${replies} with ${handoffGetHint(hints, scope)}.`);
+    }
+  } catch (err) {
+    debug(`no handoff thread line: ${String(err)}`);
+  }
+  if (tier === 'essential') {
+    const pinned = resolvePinnedNamespaces(flat);
+    const keys = Object.keys(flat);
+    if (keys.length > 0 && !keys.some(k => pinned.prefixes.some(p => k.startsWith(p)))) {
+      const others = keys.length === 1 ? '1 other entry' : `${keys.length} other entries`;
+      lines.push(`No pinned entries (${pinned.namespaces.join(', ')}); ${others}: ${hints.standard} to list ${keys.length === 1 ? 'it' : 'them'}.`);
+    }
+  }
+  return lines;
+}
+
 // ── What a merge left in the store (#305 L42, L44) ───────────────────
 
 /** How many alias-over-entry pairs the bootstrap names before it counts the rest. */
@@ -936,7 +981,8 @@ export function showContext(options: ContextOptions = {}): void {
   if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
     && payload.questionLines.length === 0) {
     if (!options.plain) {
-      console.log(color.gray(`No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
+      const lines = emptyPageLines(flat, tier, scope, hints);
+      console.log(color.gray(lines.length > 0 ? lines.join('\n') : `No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
     }
     return;
   }
