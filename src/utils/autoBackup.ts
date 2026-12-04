@@ -54,7 +54,11 @@ function backupProjectStore(label: string): string | null {
   const backupSubDir = path.join(backupDir, `${label}-${timestamp()}`);
   fs.mkdirSync(backupSubDir, { mode: 0o700 });
 
-  fs.cpSync(projectStoreDir, path.join(backupSubDir, '.reverie'), { recursive: true });
+  try {
+    fs.cpSync(projectStoreDir, path.join(backupSubDir, '.reverie'), { recursive: true });
+  } catch (err) {
+    throw discardPartialBackup(backupSubDir, err);
+  }
 
   debug(`Auto-backup created: ${backupSubDir} (project store)`);
   rotateBackups(backupDir, PROJECT_BACKUP_CHILDREN);
@@ -73,21 +77,25 @@ function backupGlobalStore(label: string): string | null {
 
   let backedUp = 0;
 
-  const storeDir = path.join(dataDir, 'store');
-  if (fs.existsSync(storeDir) && fs.statSync(storeDir).isDirectory()) {
-    fs.cpSync(storeDir, path.join(backupSubDir, 'store'), { recursive: true });
-    backedUp++;
-  }
-
-  const legacyFiles = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
-  for (const file of legacyFiles) {
-    const src = path.join(dataDir, file);
-    if (fs.existsSync(src)) {
-      const dest = path.join(backupSubDir, file);
-      fs.copyFileSync(src, dest);
-      fs.chmodSync(dest, 0o600);
+  try {
+    const storeDir = path.join(dataDir, 'store');
+    if (fs.existsSync(storeDir) && fs.statSync(storeDir).isDirectory()) {
+      fs.cpSync(storeDir, path.join(backupSubDir, 'store'), { recursive: true });
       backedUp++;
     }
+
+    const legacyFiles = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
+    for (const file of legacyFiles) {
+      const src = path.join(dataDir, file);
+      if (fs.existsSync(src)) {
+        const dest = path.join(backupSubDir, file);
+        fs.copyFileSync(src, dest);
+        fs.chmodSync(dest, 0o600);
+        backedUp++;
+      }
+    }
+  } catch (err) {
+    throw discardPartialBackup(backupSubDir, err);
   }
 
   if (backedUp === 0) {
@@ -98,6 +106,24 @@ function backupGlobalStore(label: string): string | null {
   debug(`Auto-backup created: ${backupSubDir} (${backedUp} files)`);
   rotateBackups(backupDir, GLOBAL_BACKUP_CHILDREN);
   return backupSubDir;
+}
+
+/**
+ * #305 F87: a copy that failed part-way — a store file without read
+ * permission — left its `<label>-<ts>/` holding part of the store, and each
+ * retry another, which rotation then kept as backups. The partial copy is
+ * removed and the copy's error returned, for the caller to abort on. If it
+ * cannot be removed, the error says where it is. The backups directory
+ * itself stays: every backup is written there.
+ */
+function discardPartialBackup(dir: string, err: unknown): Error {
+  const failed = err instanceof Error ? err : new Error(String(err));
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return failed;
+  } catch (rmErr) {
+    return new Error(`${failed.message}; the partial backup ${dir} could not be removed (${rmErr instanceof Error ? rmErr.message : String(rmErr)}): delete it by hand`);
+  }
 }
 
 /**
