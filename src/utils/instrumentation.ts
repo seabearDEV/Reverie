@@ -1,5 +1,4 @@
 import path from 'path';
-import { formatWithOptions } from 'node:util';
 import { Scope } from '../store';
 import { getValue, getEntriesFlat } from '../storage';
 import { aliasTargetListed, resolveTypedName } from '../alias';
@@ -17,7 +16,7 @@ import { KeyCollisionError } from './keyCollision';
 import { loadConfig } from '../config';
 import { color } from '../formatting';
 import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, takeWriteRefused, unreadableWarning, unreadableWarningBlock, withoutShown } from './unreadable';
-import { isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted, type ErrorCode } from './output';
+import { formatConsoleLine, isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted, type ErrorCode } from './output';
 
 // ── Shared constants (used by both MCP and CLI wrappers) ─────────────
 
@@ -266,27 +265,14 @@ export async function withCliInstrumentation<T>(
   const originalConsoleLog = console.log;
   const originalConsoleError = console.error;
   if (isBun) {
-    const formatArgs = (args: unknown[]): string => {
-      try {
-        return formatWithOptions({ colors: false }, ...args) + '\n';
-      } catch {
-        return args.map((arg) => {
-          try {
-            return String(arg);
-          } catch {
-            return '[unformattable]';
-          }
-        }).join(' ') + '\n';
-      }
-    };
     console.log = function (...args: unknown[]): void {
-      addResponseBytes(Buffer.byteLength(formatArgs(args), 'utf8'));
+      addResponseBytes(Buffer.byteLength(formatConsoleLine(args), 'utf8'));
       // Under Bun, console.log bypasses process.stdout.write, so swallow it
       // here in JSON mode (mirrors the stdout sink above).
       if (!jsonMode) originalConsoleLog.apply(console, args);
     };
     console.error = function (...args: unknown[]): void {
-      addResponseBytes(Buffer.byteLength(formatArgs(args), 'utf8'));
+      addResponseBytes(Buffer.byteLength(formatConsoleLine(args), 'utf8'));
       // console.error goes to stderr — always forward, even in JSON mode.
       originalConsoleError.apply(console, args);
     };

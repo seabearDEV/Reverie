@@ -1,16 +1,18 @@
 import { spawn } from 'child_process';
 import { addResponseBytes } from './responseMeasure';
+import { formatConsoleLine, isJsonMode } from './output';
 
 /**
  * Buffers all stdout output produced by `fn`, then either writes it directly
  * (short output) or pipes it through a pager (long output).
  *
  * Pager resolution: RVR_PAGER env → PAGER env → "less -FRX"
- * Skips paging entirely when stdout is not a TTY (piped output).
+ * Skips paging entirely when stdout is not a TTY (piped output), and in JSON
+ * mode (#305 F44): the envelope is written once, as it is, never paged.
  */
 export async function withPager<T = void>(fn: () => T | Promise<T>): Promise<T | undefined> {
   // If not a TTY, just run directly — no buffering needed
-  if (!process.stdout.isTTY) {
+  if (!process.stdout.isTTY || isJsonMode()) {
     return await fn();
   }
 
@@ -32,11 +34,22 @@ export async function withPager<T = void>(fn: () => T | Promise<T>): Promise<T |
     return true;
   };
 
+  // #305 F44: under Bun, console.log does not go through stdout.write (it
+  // takes Bun's native write path), so it is captured too, formatted as the
+  // CLI instrumentation formats it. Without this the commands that print
+  // with console.log — most of them — were never paged. console.error is
+  // left alone: stderr is not paged, so its lines appear ahead of the page.
+  const originalLog = console.log;
+  if (typeof (globalThis as Record<string, unknown>).Bun !== 'undefined') {
+    console.log = (...args: unknown[]): void => { chunks.push(formatConsoleLine(args)); };
+  }
+
   try {
     result = await fn();
   } finally {
     // Always restore original write
     process.stdout.write = originalWrite;
+    console.log = originalLog;
   }
 
   const buffer = chunks

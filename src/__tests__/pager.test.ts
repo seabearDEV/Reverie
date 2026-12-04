@@ -1,4 +1,5 @@
 import { withPager } from '../utils/pager';
+import { configureOutput, resetOutput } from '../utils/output';
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
 
@@ -184,5 +185,75 @@ describe('withPager', () => {
     })).rejects.toThrow('test error');
 
     expect(process.stdout.write).toBe(writeBefore);
+  });
+  // #305 F44: under Bun, console.log takes a native write path, not
+  // stdout.write, so what a command printed with it was never paged.
+  describe('console.log under Bun (#305 F44)', () => {
+    const pagerChild = () => {
+      const stdinStream = new EventEmitter() as EventEmitter & { end: Mock };
+      stdinStream.end = vi.fn();
+      const child = new EventEmitter() as EventEmitter & { stdin: typeof stdinStream };
+      child.stdin = stdinStream;
+      mockedSpawn.mockReturnValue(child as any);
+      return { child, stdinStream };
+    };
+
+    afterEach(() => { resetOutput(); });
+
+    it('is paged with what stdout.write printed, in order, and console.log is put back', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      Object.defineProperty(process.stdout, 'rows', { value: 10, configurable: true });
+      const { child, stdinStream } = pagerChild();
+      const logBefore = console.log;
+
+      const promise = withPager(() => {
+        process.stdout.write('first\n');
+        for (let i = 0; i < 20; i++) console.log(`logged ${i}`, { n: i });
+      });
+      await Promise.resolve();
+      child.emit('close', 0);
+      await promise;
+
+      expect(mockedSpawn).toHaveBeenCalled();
+      const paged = stdinStream.end.mock.calls[0][0] as string;
+      expect(paged.startsWith('first\nlogged 0 { n: 0 }\n')).toBe(true);
+      expect(paged).toContain('logged 19 { n: 19 }\n');
+      expect(console.log).toBe(logBefore);
+    });
+
+    it('a short console.log output is written directly, through stdout.write', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true });
+      const written: string[] = [];
+      process.stdout.write = ((chunk: string) => { written.push(chunk); return true; }) as typeof process.stdout.write;
+
+      await withPager(() => { console.log('one'); console.log('two'); });
+
+      expect(mockedSpawn).not.toHaveBeenCalled();
+      expect(written.join('')).toBe('one\ntwo\n');
+    });
+
+    it('console.log is put back when fn throws', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      const logBefore = console.log;
+      await expect(withPager(() => { throw new Error('boom'); })).rejects.toThrow('boom');
+      expect(console.log).toBe(logBefore);
+    });
+
+    it('JSON mode is never captured or paged', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      Object.defineProperty(process.stdout, 'rows', { value: 5, configurable: true });
+      configureOutput({ json: true, command: 'context' });
+      const written: string[] = [];
+      process.stdout.write = ((chunk: string) => { written.push(chunk); return true; }) as typeof process.stdout.write;
+      const logBefore = console.log;
+      let logDuring: typeof console.log | undefined;
+
+      await withPager(() => { logDuring = console.log; writeLines(20); });
+
+      expect(mockedSpawn).not.toHaveBeenCalled();
+      expect(logDuring).toBe(logBefore);
+      expect(written.join('')).toContain('line 19');
+    });
   });
 });
