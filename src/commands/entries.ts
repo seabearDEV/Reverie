@@ -1150,6 +1150,16 @@ function showPostlessHandoff(scope: Scope | undefined, mode: 'text' | 'plain' | 
   return true;
 }
 
+/**
+ * #305 F24: `key` as the store `store` lists it, after a read found the entry
+ * there: on a disk that folds names `ARCH.API` opens `arch.api.json`, and
+ * the answer is labelled, tagged and keyed `arch.api`, as a listing shows
+ * it. Asked of the store's last scan in this process.
+ */
+function storedName(key: string, store: 'project' | 'global'): string {
+  return storedSpellingOf(store, key) ?? key;
+}
+
 export async function getEntry(key?: string, options: GetOptions = {}): Promise<void> {
   debug('getEntry called', { key, options });
 
@@ -1223,7 +1233,10 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
           return;
         }
       }
-      setResult({ [key]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json', lookupScope) });
+      // #305 F24: under the key as the store lists it. Loaded here: the
+      // name's resolution may not have scanned the store that held it.
+      loadData(found.store);
+      setResult({ [storedName(key, found.store)]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json', lookupScope) });
     }
     return;
   }
@@ -1316,7 +1329,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     if (options.plain) {
       console.log(decryptedDisplay);
     } else {
-      displayEntries({ [key]: decryptedDisplay }, aliasMap, !!options.source);
+      displayEntries({ [storedName(key, found.store)]: decryptedDisplay }, aliasMap, !!options.source);
     }
     showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text', lookupScope);
     return;
@@ -1357,11 +1370,14 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     return;
   }
 
-  displayEntries({ [key]: displayValue }, aliasMap, !!options.source);
+  // #305 F24: the label, its alias and its staleness under the key as the
+  // store lists it: on a disk that folds names `ARCH.API` reads `arch.api`.
+  const shown = storedName(key, found.store);
+  displayEntries({ [shown]: displayValue }, aliasMap, !!options.source);
 
   // Staleness warning for CLI users
   const meta = options.global ? loadMeta('global') : loadMetaMerged();
-  const staleTag = getStalenessTag(key, meta);
+  const staleTag = getStalenessTag(shown, meta);
   if (staleTag) {
     printWarning(`Entry not updated recently${staleTag}`);
   }

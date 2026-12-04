@@ -859,7 +859,10 @@ server.tool(
           display = value;
         }
         const getMeta = lookupScope === 'auto' ? loadMetaMerged() : loadMeta(lookupScope);
-        const staleTag = getStalenessTag(resolvedKey, getMeta);
+        // #305 F24: labelled and tagged under the key as the store lists it
+        // (`arch.api` for `ARCH.API` on a disk that folds names), as `get`.
+        const shown = storedSpellingOf(found.store, resolvedKey) ?? resolvedKey;
+        const staleTag = getStalenessTag(shown, getMeta);
         // #189 slice 4: the post, then its replies — those of the store that
         // holds the entry (threadView.ts), or for the handoff key those of
         // the store its notes are written to (#215 step 2). After the post's
@@ -872,7 +875,7 @@ server.tool(
         // #227: a thread due for a fold says so under it, with what to call.
         if (threadFoldDue(resolvedKey, thread.replies, lookupScope)) replyLines.push(foldDueNote(resolvedKey, threadStore, 'mcp'));
         // #305 F54: a value's further lines indented, so none reads as a reply or a warning.
-        const response = textResponse(`${resolvedKey}: ${typeof display === 'string' ? indentValue(display) : display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
+        const response = textResponse(`${shown}: ${typeof display === 'string' ? indentValue(display) : display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
         return response;
       }
