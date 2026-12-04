@@ -237,6 +237,49 @@ describe('lintEntries — keys that cannot both be stored (#216)', () => {
     configureOutput({ json: false, command: 'lint' });
   });
 
+  // #305 F73: a disk that keeps both (Linux) stores keys a disk that folds
+  // names (APFS) reads as one, by Unicode form or by a letter such as a long
+  // s. Import refused such a pair; lint reported only case pairs.
+  describe('a pair a disk that folds names reads as one, case aside (#305 F73)', () => {
+    const LONG_S = String.fromCodePoint(0x17f);
+    const NFC = `caf${String.fromCodePoint(0xe9)}`;
+
+    it('is reported as a pair that cannot both be stored, and fails the command', () => {
+      mockGetEntriesFlat.mockReturnValue({ 'k.sx': 'one', [`k.${LONG_S}x`]: 'two', [`n.${NFC}`]: 'nfc', [`n.${NFC.normalize('NFD')}`]: 'nfd', 'arch.api': 'x' });
+      lintEntries();
+      const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+      expect(out).toContain('2 pairs of keys cannot both be stored');
+      expect(out).toContain(`'k.sx' and 'k.${LONG_S}x'`);
+      expect(out).toContain(`On a disk that folds names (APFS) each pair is one file. Rename or remove one key of each pair.`);
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('beside a case pair: both listed, one fix that names both disks', () => {
+      mockGetEntriesFlat.mockReturnValue({ 'arch.authFlow': 'alice', 'arch.authflow': 'bob', 'k.sx': 'one', [`k.${LONG_S}x`]: 'two' });
+      lintEntries();
+      const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+      expect(out).toContain('2 pairs of keys cannot both be stored');
+      expect(out).toContain("'arch.authFlow' and 'arch.authflow'");
+      expect(out).toContain(`'k.sx' and 'k.${LONG_S}x'`);
+      expect(out).toContain('(default macOS, Windows)');
+      expect(out).toContain('(APFS)');
+      expect(out).toContain('Rename or remove one key of each pair.');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('JSON: in caseCollisions, marked form, and the envelope fails with INVALID_INPUT', () => {
+      mockGetEntriesFlat.mockReturnValue({ 'k.sx': 'one', [`k.${LONG_S}x`]: 'two' });
+      configureOutput({ json: true, command: 'lint' });
+      lintEntries({ json: true });
+      const env = buildEnvelope();
+      expect(env.ok).toBe(false);
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toContain(`'k.sx' and 'k.${LONG_S}x'`);
+      expect((env.result as { caseCollisions: unknown[] }).caseCollisions).toEqual([{ keys: ['k.sx', `k.${LONG_S}x`], form: true }]);
+      configureOutput({ json: false, command: 'lint' });
+    });
+  });
+
   it('a store with no such pair is unaffected', () => {
     mockGetEntriesFlat.mockReturnValue({ 'arch.api': 'x', 'arch.api2': 'y', 'archive.old': 'z' });
     process.exitCode = 0;

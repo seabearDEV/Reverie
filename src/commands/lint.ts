@@ -13,7 +13,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
 import { describeUnreadable, displayPath, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
-import { entriesUnderEntries, findCollidingPairs, storedKeysOf } from '../utils/keyCollision';
+import { entriesUnderEntries, findCollidingPairs, findFormPairs, storedKeysOf } from '../utils/keyCollision';
 import fs from 'fs';
 import path from 'path';
 
@@ -141,6 +141,10 @@ export function checkSeedQuality(flat: Record<string, string>, storeOf: (key: st
 }
 
 const CASE_COLLISION_FIX = 'On a case-insensitive filesystem (default macOS, Windows) each pair is one file. Rename or remove one key of each pair.';
+/** #305 F73: for pairs a disk that folds names reads as one, case aside (findFormPairs). */
+const FORM_PAIR_FIX = 'On a disk that folds names (APFS) each pair is one file. Rename or remove one key of each pair.';
+const CASE_AND_FORM_PAIR_FIX = 'On a case-insensitive filesystem (default macOS, Windows) each pair that differs by case is one file, '
+  + 'and on a disk that folds names (APFS) each other pair is too. Rename or remove one key of each pair.';
 
 function caseCollisionHeadline(n: number): string {
   return `${n} pair${n === 1 ? '' : 's'} of keys cannot both be stored`;
@@ -409,7 +413,13 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // broken store, not advice, and fails the command. Checked per store: the
   // default view merges the project store over the global one, and a key in
   // each is two files in two directories.
-  const caseCollisions = findCollidingPairs(caseCheckedKeys(flat, options.global));
+  const caseCheckKeys = caseCheckedKeys(flat, options.global);
+  const caseCollisions = findCollidingPairs(caseCheckKeys);
+  // #305 F73: and keys a disk that folds names (APFS) reads as one by
+  // Unicode form or by a letter (a long s, a ligature), case aside — import
+  // refuses such a pair. Only a disk that keeps both (Linux) can store one.
+  // Reported, and failing the command, as a case pair.
+  const formPairs = findFormPairs(caseCheckKeys);
 
   // #267: an entry with entries stored under it. The store shows the entry
   // and hides the rest, and writes used to delete the hidden files. A broken
@@ -420,8 +430,10 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // one — a merge of two spellings, where the case check above sees one key.
   // The project store's, when lint looks at it. Reported as a case pair.
   const trackedPairs = options.global || !findProjectFile() ? [] : projectTrackedPairs();
-  const allCasePairs = [...caseCollisions, ...trackedPairs];
-  const caseFix = trackedPairs.length > 0 ? `${CASE_COLLISION_FIX} ${TRACKED_PAIR_FIX}` : CASE_COLLISION_FIX;
+  const allCasePairs = [...caseCollisions, ...formPairs, ...trackedPairs];
+  const pairFix = formPairs.length === 0 ? CASE_COLLISION_FIX
+    : caseCollisions.length + trackedPairs.length === 0 ? FORM_PAIR_FIX : CASE_AND_FORM_PAIR_FIX;
+  const caseFix = trackedPairs.length > 0 ? `${pairFix} ${TRACKED_PAIR_FIX}` : pairFix;
 
   // #305 L42 (#300): an alias named after an entry, in either store — a
   // merge, a hand edit or 1.3.0 put it there; #279 refuses to write one. The
@@ -449,7 +461,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
         fix: resolutionHint(f),
       }));
     }
-    if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
+    if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...formPairs.map(keys => ({ keys, form: true })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
     if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, d) }));
