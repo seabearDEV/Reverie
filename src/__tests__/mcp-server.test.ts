@@ -840,6 +840,36 @@ describe('MCP Server Tools', () => {
       expect(mockExecSync).not.toHaveBeenCalled();
     });
 
+    // #305 F97: the preview was a live read made before the gate's walk,
+    // and the run executes the walk's record. Here every read of cfg.v
+    // answers otherwise than the one before it, as a store written between
+    // two reads would.
+    it('what a run shows, and what its confirm_token approves, is what it runs (#305 F97)', async () => {
+      let reads = 0;
+      Object.assign(mockData, { cmd: 'echo ${cfg.v}', cfg: {} });
+      Object.defineProperty(mockData.cfg, 'v', { get: () => (reads++ % 2 === 0 ? 'one' : 'changed'), enumerable: true, configurable: true });
+      mockExecSync.mockReturnValue('out\n');
+      const shownIn = (text: string) => /^\$ (.*)$/m.exec(text)?.[1];
+
+      const run = await toolHandlers['reverie_run']({ key: 'cmd' });
+      expect(mockExecSync).toHaveBeenCalledTimes(1);
+      expect(shownIn(run.content[0].text)).toBe(mockExecSync.mock.calls[0][0]);
+
+      // Gated: the token approves the command its prompt showed. The next
+      // call reads the other value, so it runs nothing and asks again,
+      // showing that. It ran the other value under the first prompt's token.
+      mockConfirmKeys.cmd = true;
+      mockExecSync.mockClear();
+      const ask = await toolHandlers['reverie_run']({ key: 'cmd' });
+      const approved = shownIn(ask.content[0].text);
+      const token = /confirm_token: "([0-9a-f]+)"/.exec(ask.content[0].text)?.[1];
+      expect(token).toBeDefined();
+      const second = await toolHandlers['reverie_run']({ key: 'cmd', confirm_token: token });
+      expect(mockExecSync).not.toHaveBeenCalled();
+      expect(second.content[0].text).toContain("The command for 'cmd' changed after that confirm_token was issued, so it was not run.");
+      expect(shownIn(second.content[0].text)).not.toBe(approved);
+    });
+
     it('returns error when value is encrypted', async () => {
       const encrypted = encryptValue('echo secret', 'pass');
       Object.assign(mockData, { cmd: encrypted });

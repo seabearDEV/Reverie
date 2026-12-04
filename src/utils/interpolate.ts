@@ -66,7 +66,7 @@ export interface ReferenceTrace {
   /**
    * #305 F61: every lookup the walk made, by the store of the entry holding
    * the reference and the name as written (lookUp). The exec pass reads only
-   * these.
+   * these; the run's preview reads them first (runPreview, #305 F97).
    */
   lookups: Map<string, Lookup>;
 }
@@ -694,12 +694,30 @@ export function interpolate(
 }
 
 /**
- * The safe (non-exec) pass over a value stored in `from`: what `run` shows
- * for it — the `--dry` text, the confirm prompt, the JSON preview. `$(key)`
- * stays literal.
+ * The safe (non-exec) pass over a value stored in `from`, read live: what a
+ * tree or a search listing shows for it. `$(key)` stays literal. A run shows
+ * runPreview's instead.
  */
 export function interpolateFrom(value: string, from: EntryStore): string {
   return interpolate(value, MAX_DEPTH, new Set<string>(), new Map<string, string>(), false, undefined, false, undefined, from);
+}
+
+/**
+ * #305 F97: what a run shows for each value it runs — the `$` line, `--dry`,
+ * the confirm prompt, the JSON preview, the command an MCP confirm_token
+ * approves: the safe pass (`$(key)` stays literal) over the gate's walk of
+ * the run (collectRunReferences), so what is shown is what runs. It was a
+ * live read made before the walk, and could show other text than ran.
+ *
+ * Every lookup the walk made is read from it. A reference the walk did not
+ * reach (it stopped inside a `$(…)`, which this pass does not enter) is
+ * looked up live, into a copy of the walk's lookups: the run never reads
+ * one, as the exec pass refuses a lookup the walk did not make, so the
+ * walk's own record is never written here. One preview per run.
+ */
+export function runPreview(trace: ReferenceTrace): (value: string, from: EntryStore) => string {
+  const scratch: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0, lookups: new Map(trace.lookups) };
+  return (value, from) => interpolate(value, MAX_DEPTH, new Set<string>(), new Map<string, string>(), false, scratch, false, undefined, from);
 }
 
 /**
@@ -740,7 +758,8 @@ export function collectReferences(value: string, from: EntryStore = 'project'): 
  * The walk stops at the first error, as exec does, and says so in
  * `incomplete`: the trace then holds only what came before. The gate unions
  * the keys, and fails closed on walkUnchecked. Its lookups are what the run
- * then executes from (interpolateExec, #305 F61).
+ * then executes from (interpolateExec, #305 F61) and what it shows
+ * (runPreview, #305 F97).
  */
 export function collectRunReferences(values: readonly { value: string; from: EntryStore }[], shareCache: boolean): ReferenceTrace {
   const trace: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0, lookups: new Map() };

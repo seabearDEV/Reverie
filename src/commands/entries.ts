@@ -24,7 +24,7 @@ import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
 import { isEncrypted, encryptValue, decryptValue } from '../utils/crypto';
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, UNRESOLVED_WARNING_CODE, CYCLE_WARNING_CODE, cycleWarning, StrictInterpolationError, type UnresolvedOnRead, type EntryStore } from '../utils/interpolate';
+import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, UNRESOLVED_WARNING_CODE, CYCLE_WARNING_CODE, cycleWarning, StrictInterpolationError, type UnresolvedOnRead, type EntryStore } from '../utils/interpolate';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult, failJson, addWarning, recordErrorCode, type ErrorCode } from '../utils/output';
 import { markValueStored } from '../utils/writeAmp';
@@ -174,10 +174,9 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         [...gateAlso, ...chain.gateNames], globalAliasesUnread);
     }
 
-    const commands: string[] = [];
     // SECURITY: raw (pre-interpolation) segments are retained so the actual
     // execution can resolve `$(key)` exec refs separately from the safe display
-    // value. `commands` (below) is built with the non-exec interpolation pass
+    // value. The preview (below) is built with the non-exec interpolation pass
     // and drives all preview/dry/confirm output; exec refs only run at the
     // execution moment via interpolateExec.
     //
@@ -193,7 +192,6 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     for (const keyGroup of keys) {
       // Split on : for composition (e.g. "cd:reverie" → "cd /path")
       const segments = keyGroup.replace(/:$/, '').split(':');
-      const resolvedSegments: string[] = [];
       const rawSegments: { value: string; from: EntryStore }[] = [];
 
       for (const segment of segments) {
@@ -248,28 +246,12 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         }
 
         // Retain the raw value for exec-time resolution; the displayed/preview
-        // value uses the SAFE (non-exec) interpolation pass.
+        // value uses the SAFE (non-exec) interpolation pass, below.
         rawSegments.push({ value, from });
-        try {
-          value = interpolateFrom(value, from);
-        } catch (err) {
-          // #215: a `${key}` that names an unreadable entry. The outer catch
-          // reports it as STORE_UNREADABLE and marks the file as shown;
-          // printError here would call it RUNTIME and name the file twice.
-          if (err instanceof StoreUnreadableError) throw err;
-          printError(err instanceof Error ? err.message : String(err));
-          process.exitCode = 1;
-          return;
-        }
-
-        resolvedSegments.push(value);
       }
 
-      commands.push(resolvedSegments.join(' '));
       rawCommands.push(rawSegments);
     }
-
-    const value = commands.join(' && ');
 
     // #158: the confirm gate must cover every key run touches, not just the
     // top-level segments. A hostile non-gated entry that references a
@@ -279,6 +261,25 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // own store (#280), in the order exec runs them, with one exec cache for
     // the run as exec has (#289).
     const trace = collectRunReferences(rawCommands.flat(), true);
+
+    // #305 F97: the preview reads the walk's record, which the run executes
+    // from: what is shown is what runs. It was read live, segment by
+    // segment, before the walk (and before a later segment's --decrypt
+    // prompt), so an interpolation error in a segment now comes after the
+    // other segments' lookups.
+    let value: string;
+    try {
+      const preview = runPreview(trace);
+      value = rawCommands.map(group => group.map(seg => preview(seg.value, seg.from)).join(' ')).join(' && ');
+    } catch (err) {
+      // #215: a `${key}` that names an unreadable entry. The outer catch
+      // reports it as STORE_UNREADABLE and marks the file as shown;
+      // printError here would call it RUNTIME and name the file twice.
+      if (err instanceof StoreUnreadableError) throw err;
+      printError(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+      return;
+    }
     const confirmKeys = new Set<string>([...gateNames, ...trace.keys]);
     // #289: fail closed when the walk stopped past a command exec would run:
     // what follows was not checked. The reason goes in the refusal.

@@ -2109,6 +2109,25 @@ describe('Commands', () => {
 
       expect(execSync).toHaveBeenCalledWith('echo hello', expect.anything());
     });
+
+    // #305 F97: the `$` line was read live, segment by segment, before the
+    // gate's walk, and the run executes the walk's record: an entry changed
+    // while --decrypt prompted showed one command and ran another.
+    it('the $ line shows what runs when an entry changes during the --decrypt prompt (#305 F97)', async () => {
+      storeState.entries = { commands: { first: 'echo ${cfg.v}', secret: encryptValue('echo two', 'mypass') }, cfg: { v: 'one' } };
+      (askPassword as Mock).mockImplementationOnce(() => {
+        storeState.entries = { commands: { first: 'echo ${cfg.v}', secret: encryptValue('echo two', 'mypass') }, cfg: { v: 'changed' } };
+        clearStoreCaches();
+        return Promise.resolve('mypass');
+      });
+
+      await runCommand(['commands.first', 'commands.secret'], { yes: true, decrypt: true });
+
+      const shown = (console.log as Mock).mock.calls.map(c => stripAnsi(String(c[0]))).filter(l => l.startsWith('$ '));
+      const ran = (execSync as Mock).mock.calls.map(c => String(c[0]));
+      expect(ran).toEqual(['echo changed && echo two']);
+      expect(shown).toEqual(['$ echo changed && echo two']);
+    });
   });
 
   describe('searchEntries with encrypted values', () => {

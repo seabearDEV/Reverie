@@ -72,7 +72,7 @@ import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
 import { indentValue } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
+import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
 import { logToolCall, computeStats, classifyOp, getTelemetryPath, getMissPathsPath, TelemetryExtras, MissWindowTracker, appendMissPath, getSessionId, extractNamespace, keyIsEntryKey } from "./utils/telemetry";
 import { getProjectId } from "./utils/projectId";
@@ -1352,20 +1352,6 @@ function runGated(
   gateNames: string[],
   opts: { dry?: boolean | undefined; force?: boolean | undefined; confirm_token?: string | undefined; aliasesUnread?: UnreadableFile | undefined },
 ) {
-  // Safe (non-exec) display command for dry output and the confirm prompt.
-  // SECURITY: building the preview must not execute `$(key)` exec refs, so
-  // the safe pass (display) and exec pass (interpolateExec) run separately.
-  // #280: each value in its own store, in every pass.
-  let command: string;
-  try {
-    command = runs.map((r) => interpolateFrom(r.value, r.from)).join(' && ');
-  } catch (err) {
-    // #215: a `${key}` naming an unreadable entry is not an interpolation
-    // error. Let the wrapper render it, with its code.
-    if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
-    return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
   // The caller's gateNames are the top-level/chain keys, each as typed and
   // as its alias resolves (#279). #158: a confirm-gated command pulled in
   // transitively via ${key}/$(key) must also force the gate — enumerate the
@@ -1373,6 +1359,23 @@ function runGated(
   // single-key and chain callsites are covered. #289: walked as exec runs
   // them — in order, each value with its own exec cache, as below.
   const trace = collectRunReferences(runs, false);
+
+  // Safe (non-exec) display command for dry output and the confirm prompt.
+  // SECURITY: building the preview must not execute `$(key)` exec refs, so
+  // the safe pass (display) and exec pass (interpolateExec) run separately.
+  // #280: each value in its own store, in every pass. #305 F97: read from
+  // the walk, as the run is, so the text shown and the token's fingerprint
+  // are of what runs. It was a live read made before the walk.
+  let command: string;
+  try {
+    const preview = runPreview(trace);
+    command = runs.map((r) => preview(r.value, r.from)).join(' && ');
+  } catch (err) {
+    // #215: a `${key}` naming an unreadable entry is not an interpolation
+    // error. Let the wrapper render it, with its code.
+    if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
+    return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);
+  }
   let needsConfirm = gateNames.some((k) => hasConfirm(k)) || [...trace.keys].some((k) => hasConfirm(k));
   // #289: fail closed when the walk stopped past a command exec would run:
   // what follows was not checked. The preview says so.
