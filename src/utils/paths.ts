@@ -460,8 +460,12 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       }
       const legacyCandidate = path.join(resolved, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
-        return { path: reverieCandidate, diagnostic };
+        // #305 F11: a migration another process wins throws here; the
+        // second look below finds its store.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+          return { path: reverieCandidate, diagnostic };
+        } catch { /* the second look */ }
       }
       const fileCandidate = path.join(resolved, LEGACY_PROJECT_FILE_NAME);
       if (fs.existsSync(fileCandidate)) {
@@ -514,8 +518,12 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
         if (declinedByWalk(legacyCandidate, dir, diagnostic)) return { path: null, diagnostic };
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
-        return { path: reverieCandidate, diagnostic };
+        // #305 F11: as findProjectStoreDir's walk, a migration another
+        // process wins goes on to the second look below.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
+          return { path: reverieCandidate, diagnostic };
+        } catch { /* the second look */ }
       }
 
       const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
@@ -706,9 +714,13 @@ export function findProjectStoreDir(): string | null {
       }
       const legacyCandidate = path.join(resolved, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
-        projectStoreDirCache = reverieCandidate;
-        return reverieCandidate;
+        // #305 F11: a migration another process wins throws here; the
+        // second look below finds its store.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+          projectStoreDirCache = reverieCandidate;
+          return reverieCandidate;
+        } catch { /* the second look */ }
       }
       // #305 F11: look once more, as in resolveProjectFile.
       if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {

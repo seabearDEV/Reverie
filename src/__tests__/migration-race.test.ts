@@ -216,3 +216,59 @@ describe('RVR_PROJECT naming a directory whose legacy store another process migr
     });
   }
 });
+
+// #305 F11 (the review of #339): a migration that loses the race throws, out
+// of the lookup, before the second look: `ENOENT … rename '.codexcli' ->
+// '.reverie'` (the other process renamed it first) or "Both … exist" (its
+// `.reverie/` is already in place). RVR_PROJECT's containing-directory
+// branches and the full lookup's walk let it out, and the command failed
+// RUNTIME. "The other process" here renames first, inside this rename.
+describe('a migration another process wins first (#305 F11)', () => {
+  afterEach(() => { delete process.env.RVR_PROJECT; });
+
+  function otherRenamesFirst(): () => boolean {
+    const real = fs.renameSync.bind(fs);
+    let fired = false;
+    vi.spyOn(fsNs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (!fired && String(from) === legacyDir && String(to) === reverie) {
+        fired = true;
+        real(from, to);
+      }
+      real(from, to);
+    }) as typeof fs.renameSync);
+    return () => fired;
+  }
+
+  /** The other process's rename lands after this lookup saw `.codexcli/`, before the migration looks at `.reverie/`: "Both … exist". */
+  function otherLandsFirst(): () => boolean {
+    const real = fs.existsSync.bind(fs);
+    let sawLegacy = false;
+    let fired = false;
+    vi.spyOn(fsNs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+      if (sawLegacy && !fired && String(p) === reverie) {
+        fired = true;
+        fs.renameSync(legacyDir, reverie);
+      }
+      const found = real(p);
+      if (found && String(p) === legacyDir) sawLegacy = true;
+      return found;
+    }) as typeof fs.existsSync);
+    return () => fired;
+  }
+
+  for (const [race, arm] of [['renames it first (ENOENT)', otherRenamesFirst], ['puts .reverie/ in place first (Both … exist)', otherLandsFirst]] as const) {
+    for (const how of ['walk', 'RVR_PROJECT=<p>', 'RVR_PROJECT=<p>/.codexcli'] as const) {
+      for (const [name, find] of [['findProjectFile', findProjectFile], ['findProjectStoreDir', findProjectStoreDir]] as const) {
+        it(`the other ${race}: ${how}, ${name}: finds the store it put in place`, () => {
+          writeLegacyDir();
+          if (how === 'walk') setProjectRootOverride(proj);
+          else process.env.RVR_PROJECT = how === 'RVR_PROJECT=<p>' ? proj : legacyDir;
+          const fired = arm();
+          expect(find()).toBe(reverie);
+          expect(fired()).toBe(true);
+          expect(fs.existsSync(path.join(reverie, 'x'))).toBe(true);
+        });
+      }
+    }
+  }
+});
