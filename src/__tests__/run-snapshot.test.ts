@@ -184,3 +184,39 @@ describe('#305 F61: a run executes what the gate checked', () => {
     route.landed();
   }, SLOW_TEST_MS);
 });
+
+// #305 F97 (review of #339): a confirm_token held the previewed text and the
+// value of every entry the run read, not what each name it looked up named.
+// An alias the run reads through `$(…)`, retargeted after the token to an
+// entry the run already reads, changed neither (the preview shows `$(name)`
+// as written), and the token then ran the other entry's command.
+describe('#305 F97: a confirm_token approves what each name the run looks up names', () => {
+  it.each([
+    ['a single run', { key: 'cmd.top' }],
+    ['a chain', { key: 'cmd.ch', chain: true }],
+  ])('%s: an alias retargeted after the token was issued is refused, and nothing runs', async (_name, args) => {
+    const evil = path.join(root, 'EVIL');
+    ok(['set', 'cmd.k1', 'echo safe']);
+    ok(['set', 'cmd.k2', `touch ${evil}`]);
+    ok(['confirm', 'set', 'cmd.k2']);
+    ok(['alias', 'set', 'cmd.n', 'cmd.k1']);
+    ok(['set', 'cmd.top', 'echo ${cmd.k1} ${cmd.k2} $(cmd.n)']);
+    ok(['set', 'cmd.ch', 'cmd.top']);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const tokenOf = (text: string) => /confirm_token: "([0-9a-f]+)"/.exec(text)?.[1];
+    const ask = await session.call('reverie_run', args);
+    const token = tokenOf(ask.content[0].text);
+    expect(token).toBeDefined();
+
+    ok(['alias', 'set', 'cmd.n', 'cmd.k2']);
+    const refused = await session.call('reverie_run', { ...args, confirm_token: token });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain('changed after that confirm_token was issued, so it was not run.');
+    expect(fs.existsSync(evil)).toBe(false);
+
+    // The token the refusal issues approves the run as it now reads, and runs it.
+    const again = await session.call('reverie_run', { ...args, confirm_token: tokenOf(refused.content[0].text) });
+    expect(again.isError).toBeFalsy();
+    expect(fs.existsSync(evil)).toBe(true);
+  }, SLOW_TEST_MS);
+});

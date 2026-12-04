@@ -236,9 +236,9 @@ interface RunValue {
 }
 
 /**
- * #243: what a confirm_token approves — the previewed command, and the stored
+ * #243: what a confirm_token approves — the previewed command, the stored
  * value of every entry the run reaches through `${key}` or `$(key)` (aliases
- * resolved). A `$(key)` shows in the preview as written, so the preview text
+ * resolved), and what each name the run looks up names (#305 F97). A `$(key)` shows in the preview as written, so the preview text
  * alone would not change when the command it names does. The token is
  * redeemed only while this is unchanged. #280: entries as the run reads
  * them, each in its store — the value in the store a reference resolves in,
@@ -248,8 +248,16 @@ function runFingerprint(command: string, runs: RunValue[], trace: ReferenceTrace
   // The gate's walk (#289: in order, each value with its own exec cache), the
   // one the run executes from (#305 F61): a second walk could read another
   // store state than the one that runs.
-  const values = [...trace.reads].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return crypto.createHash('sha256').update(JSON.stringify([command, runs.map((r) => [r.from, r.value]), values])).digest('hex');
+  const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : a > b ? 1 : 0);
+  const values = [...trace.reads].sort(byKey);
+  // #305 F97: and what each name it looked up named — the key, the store and
+  // the value, or why the lookup failed. An alias retargeted to an entry the
+  // run already reads changes no value read and, through a `$(name)` the
+  // preview shows as written, no text; it changes what runs.
+  const names = [...trace.lookups].sort(byKey).map(([at, found]) => ('error' in found
+    ? [at, 'error', found.error instanceof Error ? found.error.message : String(found.error)]
+    : [at, found.named.key, found.store, found.value ?? null]));
+  return crypto.createHash('sha256').update(JSON.stringify([command, runs.map((r) => [r.from, r.value]), values, names])).digest('hex');
 }
 
 // --- Miss-path tracker for observed exploration cost ---
