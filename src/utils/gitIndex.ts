@@ -54,6 +54,11 @@ function inGitWorkTree(dir: string): boolean {
   }
 }
 
+/** Whether `dir` is in a git work tree as far as the filesystem says: where git is asked at all. */
+export function inWorkTree(dir: string): boolean {
+  return inGitWorkTree(dir);
+}
+
 /** Where git is started from: home, or the root of the store's filesystem. Copied from trackedKeys.ts. */
 function spawnDir(dir: string): string {
   const home = os.homedir();

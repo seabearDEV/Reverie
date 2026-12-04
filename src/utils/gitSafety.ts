@@ -14,9 +14,10 @@
  *   starts that remote's transport, which the config names
  *   (`core.sshCommand`, `remote.<name>.uploadpack`). `ls-files` reads trees
  *   to expand a sparse index; `cat-file blob` reads a stage's blob.
- * - `GIT_ALLOW_PROTOCOL=none`: every transport is refused, for git before
- *   2.44, which knows no `GIT_NO_LAZY_FETCH`. The commands Reverie runs
- *   never need one.
+ * - `GIT_ALLOW_PROTOCOL=none`: every transport is refused (git 2.6.1 and
+ *   later), which also stops the `git fetch` a lazy fetch starts, for git
+ *   before 2.44, which knows no `GIT_NO_LAZY_FETCH`. The commands Reverie
+ *   runs never need a transport.
  */
 
 /** Options for every git command, before its subcommand. */

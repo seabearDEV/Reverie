@@ -393,6 +393,25 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(still.stderr).toContain('requires confirmation');
   });
 
+  it('in a work tree where git does not answer for the store, nothing is rebuilt from the markers', () => {
+    merge(
+      () => put('arch.store', 'base value', T0),
+      () => put('arch.store', 'feature value', T0 + HOUR),
+      () => put('arch.store', 'main value', T0 + 2 * HOUR),
+    );
+    // A store shaped like a bare repository: git, asked from it, refuses (safe.bareRepository=explicit).
+    putRaw('HEAD', 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(store(), 'objects'));
+    fs.mkdirSync(path.join(store(), 'refs'));
+    const before = read('arch.store.json');
+    const j = json(['resolve', 'arch.store']);
+    expect(j.ok).toBe(false);
+    expect(j.error!.code).toBe('STORE_UNREADABLE');
+    expect(j.error!.message).toContain('git did not list the store\'s unmerged files');
+    expect(json(['resolve', 'arch.store', '--keep', 'ours']).ok).toBe(false);
+    expect(read('arch.store.json')).toBe(before);
+  });
+
   it('once added, an entry\'s sides are the markers\', and the text says so', () => {
     merge(
       () => put('arch.store', 'base value', T0),
