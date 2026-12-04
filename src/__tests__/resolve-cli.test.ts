@@ -492,7 +492,19 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
     expect(j.error!.message).toContain('git has no unmerged stages for it');
-    expect(j.error!.message).toContain('Which side to keep is the user\'s call: take each from git\'s history');
+    // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128:
+    // no git command to name, the way out by hand.
+    expect(j.error!.message).toContain('The repository has no commit yet, so git has no history of it either. Which side to keep is the user\'s call: '
+      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set u <value>\`.`);
+    expect(j.error!.message).not.toContain('`git ');
+    // After one, the history it names, the log running as printed.
+    put('first', 'f', T0);
+    git(['add', '.reverie/first.json']);
+    git(['commit', '-qm', 'first']);
+    const later = json(['resolve', 'u']).error!.message;
+    expect(later).toContain('Which side to keep is the user\'s call: take each from git\'s history');
+    const log = /`(git -C \S+ log [^`]+)`/.exec(later)![1];
+    expect(spawnSync('sh', ['-c', log], { cwd: proj, env: env() }).status).toBe(0);
   });
 
   it('a store reached through a symbolic link into a work tree is in it: the markers are not read (#338 D1)', () => {

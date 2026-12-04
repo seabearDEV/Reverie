@@ -32,7 +32,7 @@ import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
 import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
-import { gitBlob, gitUnmergedFiles, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
+import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import {
   StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, resolutionHint, shellWord,
   type UnreadableFile,
@@ -230,7 +230,17 @@ const IN_PROGRESS = { MERGE_HEAD: 'a merge', REBASE_HEAD: 'a rebase', CHERRY_PIC
 
 function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): ResolveRefusal {
   const p = file.path;
+  // #305 F72: where git has nothing to name, the way out by hand, by kind.
+  const kind = file.kind === 'aliases' || file.kind === 'confirm' ? file.kind : 'entry';
+  const lead = kind === 'entry' ? 'Which side to keep is the user\'s call' : kind === 'aliases' ? 'Which aliases to keep is the user\'s call' : 'No flag either side has may be dropped';
   if (why === 'unlisted') {
+    const unlisted = `Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
+      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `;
+    // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128.
+    if (!hasCommit(path.dirname(p))) {
+      return new ResolveRefusal(`${unlisted}The repository has no commit yet, so git has no history of it either. `
+        + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
+    }
     // Each command runs in the store directory, its path relative to it:
     // `<commit>:<path>` is read from the repository's root, and a store
     // reached through a link is in git only from inside it (#338 E1, E3).
@@ -241,16 +251,11 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
     const log = head !== undefined
       ? `\`${git} log --oneline HEAD ${head} -- ${name}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
       : `\`${git} log --oneline HEAD -- ${name}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
-    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
-      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
-      + `Which side to keep is the user's call: take each from git's history, never from the markers. `
+    return new ResolveRefusal(`${unlisted}Which side to keep is the user's call: take each from git's history, never from the markers. `
       + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
     'STORE_UNREADABLE', file);
   }
   if (why === 'markers') {
-    // #305 F72: no git work tree, so no `git checkout` to name: the way out by hand, by kind.
-    const kind = file.kind === 'aliases' || file.kind === 'confirm' ? file.kind : 'entry';
-    const lead = kind === 'entry' ? 'Which side to keep is the user\'s call' : kind === 'aliases' ? 'Which aliases to keep is the user\'s call' : 'No flag either side has may be dropped';
     return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
       + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
   }

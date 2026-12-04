@@ -164,6 +164,15 @@ export function inProgressHead(dir: string): 'MERGE_HEAD' | 'REBASE_HEAD' | 'CHE
   return (['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD'] as const).find(ref => git(dir, ['rev-parse', '-q', '--verify', ref]) !== undefined);
 }
 
+/**
+ * Whether the repository `dir` is in has a commit: false before the first
+ * one, when HEAD names none (#305 F94: `log HEAD` exits 128 there), and when
+ * git cannot say.
+ */
+export function hasCommit(dir: string): boolean {
+  return git(dir, ['rev-parse', '-q', '--verify', 'HEAD']) !== undefined;
+}
+
 /** A blob's bytes as text, or undefined when git cannot give them. */
 export function gitBlob(dir: string, id: string): string | undefined {
   if (!/^[0-9a-f]{40,64}$/.test(id)) return undefined;
