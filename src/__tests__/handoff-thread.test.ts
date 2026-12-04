@@ -349,6 +349,31 @@ describe('the banner leads with the newest of the post and the notes', () => {
     });
   });
 
+  it('a leading note or post that holds ciphertext is [encrypted], the note keeping where it came from (#305 F58, F82)', async () => {
+    const from = '[the side `rvr resolve` did not keep: theirs (feature)]';
+    put(projectReplies(), HK, `encrypted::v1:not-really\n${from}`, Date.now() - 5 * MINUTE);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4))
+      .toEqual([`→ Handoff from previous session (5m ago, by ${WHO}):`, '  [encrypted]', `  ${from}`, '']);
+    expect(json(['context']).result?.handoff).toEqual({ value: `[encrypted]\n${from}`, ageDays: 0, stale: false, by: WHO });
+    const s = await server();
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 5))
+      .toEqual([`→ Handoff from previous session (5m ago, by ${WHO}):`, '  [encrypted]', `  ${from}`]);
+
+    // F82: an encrypted post that leads, the note an earlier line as before.
+    const pw = path.join(root, 'pw');
+    fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
+    ok(['set', HK, 'the secret', '-e', '--password-file', pw]);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 5)).toEqual([
+      '→ Handoff from previous session (just now):',
+      '  [encrypted]',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      `  - 5m ago by ${WHO}: [encrypted]`,
+      '',
+    ]);
+    expect((json(['context']).result?.handoff as { value: string }).value).toBe('[encrypted]');
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 4)).toEqual(['→ Handoff from previous session (just now):', '  [encrypted]']);
+  });
+
   it('a post the banner does not show stays an entry line, with its thread\'s count (review N4: nothing hidden)', () => {
     putPost('the old post', Date.now() - 10 * DAY);
     put(projectReplies(), HK, 'a new note', Date.now() - MINUTE);

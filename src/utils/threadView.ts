@@ -11,10 +11,11 @@
  *   post's thread.
  * - Reply text is printed as stored. It is never interpolated, and no escape
  *   in it is interpreted: `run` cannot reach it, and a reference in it
- *   resolves to nothing.
+ *   resolves to nothing. Ciphertext is masked (shownReplyText).
  * - A reply file that cannot be read is reported and left out. It never
  *   blocks the post, and the count is of the replies shown.
  */
+import { isEncrypted } from './crypto';
 import { readThread, repliesPhrase, type Reply } from './replies';
 import { replyStoreDir } from './replyStoreDirs';
 import { debug } from './debug';
@@ -49,6 +50,18 @@ export function threadFor(id: 'project' | 'global', key: string): ThreadView {
   }
 }
 
+/**
+ * A reply's text as a read shows it (#305 F58): when it is ciphertext (a
+ * `resolve` note for an encrypted side not kept), its first line is
+ * `[encrypted]`, the placeholder an export writes, and the lines after it,
+ * where the note came from, stay. Any other text is shown as stored.
+ */
+export function shownReplyText(text: string): string {
+  if (!isEncrypted(text)) return text;
+  const end = text.search(/\r\n|\r|\n/);
+  return end === -1 ? '[encrypted]' : `[encrypted]${text.slice(end)}`;
+}
+
 /** `2026-08-28 14:03Z`: a reply's time, to the minute, in UTC. */
 function replyTime(created: number): string {
   const iso = new Date(created).toISOString();
@@ -67,7 +80,7 @@ export function threadLines(replies: readonly Reply[]): string[] {
   if (replies.length === 0) return [];
   const lines = [`Replies (${replies.length}):`];
   for (const r of replies) {
-    const [first, ...rest] = r.text.split(/\r\n|\r|\n/);
+    const [first, ...rest] = shownReplyText(r.text).split(/\r\n|\r|\n/);
     const what = r.commit !== undefined ? `${r.type} ${r.commit}` : r.type;
     lines.push(`- ${replyTime(r.created)} ${r.by} (${what}):${first === '' ? '' : ` ${first}`}`);
     for (const line of rest) lines.push(line === '' ? '' : `  ${line}`);
@@ -92,7 +105,7 @@ export function threadJson(replies: readonly Reply[]): ReplyJson[] {
     type: r.type,
     by: r.by,
     created: new Date(r.created).toISOString(),
-    text: r.text,
+    text: shownReplyText(r.text),
     ...(r.agent !== undefined && { agent: r.agent }),
     ...(r.commit !== undefined && { commit: r.commit }),
   }));

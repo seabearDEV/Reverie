@@ -9,7 +9,7 @@ import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
 import { handoffStoreOf, isHandoffKey } from '../reply';
-import { threadFor } from '../utils/threadView';
+import { shownReplyText, threadFor } from '../utils/threadView';
 import { foldReplyKey, formatReplyTag, isFoldDue, type FrontPageThread, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
 import { loadMissPaths } from '../utils/telemetry';
@@ -463,6 +463,8 @@ function handoffBannerOf(flat: Record<string, string>, meta: Record<string, numb
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
     gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
+    // #305 F58, F82: a leading note or post that holds ciphertext, masked as `get` masks it.
+    show: shownReplyText,
     getHint,
     postKey,
   });

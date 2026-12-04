@@ -156,7 +156,10 @@ describe('data export', () => {
     expect(listed(repliesOf(dst))).toEqual([]);
     ok(['data', 'export', 'entries', '-o', out('imp-x.json'), '--include-encrypted']);
     ok(['data', 'import', 'entries', out('imp-x.json'), '-f'], dst);
-    expect(ok(['get', 'arch.db'], dst)).toContain(CIPHER);
+    // The store holds the ciphertext; `get` masks it (#305 F58).
+    const stored = listed(repliesOf(dst)).map(n => (JSON.parse(fs.readFileSync(path.join(repliesOf(dst), n), 'utf8')) as { reply: string }).reply);
+    expect(stored).toContain(CIPHER);
+    expect(ok(['get', 'arch.db'], dst)).not.toContain(CIPHER);
   });
 });
 

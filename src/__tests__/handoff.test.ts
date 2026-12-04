@@ -309,6 +309,18 @@ describe('buildHandoffBanner with handoff notes', () => {
     });
   });
 
+  it('show: the leading text as the banner shows it, in its lines and value; an earlier line is the gist of the stored text (#305 F58)', () => {
+    const seen: string[] = [];
+    const b = buildHandoffBanner({}, {}, now, {
+      notes: [note('secret\nwhere from', 0), note('older', HOUR)],
+      show: t => t.replace('secret', '[masked]'),
+      gist: t => { seen.push(t); return t; },
+    });
+    expect(b!.lines.slice(0, 3)).toEqual(['→ Handoff from previous session (just now, by ada-e814):', '  [masked]', '  where from']);
+    expect(b!.value).toBe('[masked]\nwhere from');
+    expect(seen).toEqual(['older']);
+  });
+
   it('notes in any order; equal times keep the order given', () => {
     const t = now - HOUR;
     const b = buildHandoffBanner({}, {}, now, { notes: [{ text: 'a', created: t, by: 'x-0001' }, { text: 'b', created: t, by: 'y-0002' }] });

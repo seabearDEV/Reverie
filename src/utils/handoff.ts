@@ -102,6 +102,12 @@ export interface HandoffBannerOptions {
   notes?: readonly HandoffNote[] | undefined;
   /** One line of a handoff that does not lead. Defaults to its first line. */
   gist?: ((text: string) => string) | undefined;
+  /**
+   * The leading handoff's text as the banner shows it, in its lines and
+   * `value` (#305 F58, F82: ciphertext masked). Defaults to the text as
+   * stored. A handoff that does not lead is `gist`'s, from the stored text.
+   */
+  show?: ((text: string) => string) | undefined;
   /** How to open the whole thread, e.g. `rvr get context.next_session`. */
   getHint?: string | undefined;
   /**
@@ -180,8 +186,9 @@ export function buildHandoffBanner(
   // handoffs are common — agents write paragraphs, not one-liners. A note's
   // carriage return breaks a line, as in a thread (threadView.ts): on a
   // terminal it would put what follows at the start of the line.
-  const leadLines = lead === undefined ? []
-    : [header, ...(lead.from === 'note' ? lead.text.split(/\r\n|\r|\n/) : lead.text.split('\n')).map(l => `  ${l}`)];
+  const leadText = lead === undefined ? undefined : (opts.show ?? (t => t))(lead.text);
+  const leadLines = lead === undefined || leadText === undefined ? []
+    : [header, ...(lead.from === 'note' ? leadText.split(/\r\n|\r|\n/) : leadText.split('\n')).map(l => `  ${l}`)];
 
   const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
   const others: HandoffEarlier[] = [...(post ? [post] : []), ...notes]
@@ -204,7 +211,7 @@ export function buildHandoffBanner(
     lines: [...leadLines, ...earlierLines],
     isStale,
     ageDays,
-    value: lead?.text,
+    value: leadText,
     by,
     earlier,
     earlierMore,
