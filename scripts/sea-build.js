@@ -79,6 +79,32 @@ function runBun(args) {
   }
 }
 
+// The binary carries the runtime of the bun that compiles it. Before 1.4.3,
+// once anything had read process.stdout, Bun's console.log dropped what a
+// full pipe refused: a reader that fell behind got the first 64 KiB of
+// `rvr get -p` or `rvr context`, and exit 0 (#305 L64; fixed upstream by
+// oven-sh/bun#43868). So an older bun does not build a release binary.
+const MIN_BUN = [1, 4, 3];
+function bunVersion() {
+  for (const bin of ['bun', path.join(os.homedir(), '.bun/bin/bun')]) {
+    try {
+      return execFileSync(bin, ['--version'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  }
+  return null; // runBun reports a missing bun
+}
+const bunAt = bunVersion();
+if (bunAt) {
+  const have = bunAt.split(/[.+-]/).slice(0, 3).map(Number);
+  const diff = MIN_BUN.map((n, i) => have[i] - n).find(d => d !== 0) ?? 0;
+  if (!(diff >= 0)) { // NaN, from a version that does not parse, refuses too
+    console.error(`Error: bun ${bunAt} is older than ${MIN_BUN.join('.')}, which a release binary needs (#305 L64). Upgrade bun: bun upgrade.`);
+    process.exit(1);
+  }
+}
+
 fs.mkdirSync(DIST, { recursive: true });
 
 console.log(`\n=== bun build --compile (target: ${target}) ===`);
