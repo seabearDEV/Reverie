@@ -44,17 +44,25 @@ export async function withPager<T = void>(fn: () => T | Promise<T>): Promise<T |
     console.log = (...args: unknown[]): void => { chunks.push(formatConsoleLine(args)); };
   }
 
+  const captured = (): string => chunks
+    .map(c => (typeof c === 'string' ? c : Buffer.from(c).toString()))
+    .join('');
+
   try {
     result = await fn();
+  } catch (err) {
+    // #305 F85: what the command printed before it threw is written as it
+    // is, unpaged, before the error goes on. It was dropped.
+    const printed = captured();
+    if (printed !== '') originalWrite.call(process.stdout, printed);
+    throw err;
   } finally {
     // Always restore original write
     process.stdout.write = originalWrite;
     console.log = originalLog;
   }
 
-  const buffer = chunks
-    .map(c => (typeof c === 'string' ? c : Buffer.from(c).toString()))
-    .join('');
+  const buffer = captured();
 
   // Count newlines to decide whether to page
   let lineCount = 0;

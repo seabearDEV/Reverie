@@ -240,6 +240,33 @@ describe('withPager', () => {
       expect(console.log).toBe(logBefore);
     });
 
+    // #305 F85: a command that threw after printing lost what it printed.
+    it('what fn printed before it threw is written, unpaged, then the error goes on', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      Object.defineProperty(process.stdout, 'rows', { value: 10, configurable: true });
+      const written: string[] = [];
+      process.stdout.write = ((chunk: string) => { written.push(chunk); return true; }) as typeof process.stdout.write;
+      const logBefore = console.log;
+
+      await expect(withPager(() => {
+        process.stdout.write('first\n');
+        for (let i = 0; i < 20; i++) console.log(`logged ${i}`);
+        throw new Error('late');
+      })).rejects.toThrow('late');
+
+      expect(mockedSpawn).not.toHaveBeenCalled();
+      expect(written.join('')).toBe('first\n' + Array.from({ length: 20 }, (_, i) => `logged ${i}\n`).join(''));
+      expect(console.log).toBe(logBefore);
+    });
+
+    it('a throw before anything was printed writes nothing', async () => {
+      Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+      const written: string[] = [];
+      process.stdout.write = ((chunk: string) => { written.push(chunk); return true; }) as typeof process.stdout.write;
+      await expect(withPager(() => { throw new Error('early'); })).rejects.toThrow('early');
+      expect(written).toEqual([]);
+    });
+
     it('JSON mode is never captured or paged', async () => {
       Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
       Object.defineProperty(process.stdout, 'rows', { value: 5, configurable: true });
