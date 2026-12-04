@@ -661,7 +661,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     byCode.get(issue.code)!.push(issue);
   }
 
-  console.log(color.bold(`\n${seedIssues.length} seed-quality warnings (consider rewriting):\n`));
+  // #305 F109: one warning is a warning.
+  console.log(color.bold(`\n${seedIssues.length} seed-quality warning${seedIssues.length === 1 ? '' : 's'} (consider rewriting):\n`));
   const codeLabels: Record<SeedIssueCode, string> = {
     'too-short': 'Short + no project-specific signal',
     'low-amp-phrase': 'Matches low-amplification phrase pattern',

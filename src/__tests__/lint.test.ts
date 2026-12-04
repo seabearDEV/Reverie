@@ -127,10 +127,20 @@ describe('lintEntries', () => {
     mockGetEntriesFlat.mockReturnValue({ 'arch.overview': 'This is the architecture.' });
     lintEntries({ seedQuality: true });
     const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
-    expect(out).toContain('1 seed-quality warnings');
+    // #305 F109: and one warning is counted as one.
+    expect(out).toContain('1 seed-quality warning (consider rewriting):');
+    expect(out).not.toContain('warnings (consider');
     expect(out).toContain('[gray]\nAn entry should carry what a model could not infer: paths, identifiers, decisions.[/gray]');
     expect(out).toContain('[gray]Warnings are soft — some entries are necessarily low-amplification and that\'s fine.[/gray]');
     expect(out).not.toContain('seedDensity');
+  });
+
+  // #305 F109: more than one, the plural.
+  it('--seed-quality counts two warnings in the plural', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'arch.overview': 'This is the architecture.', 'arch.notes': 'This is the architecture.' });
+    lintEntries({ seedQuality: true });
+    const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).toContain('2 seed-quality warnings (consider rewriting):');
   });
 
   // #305 F71: "1 entries outside", "(1 entries)".
