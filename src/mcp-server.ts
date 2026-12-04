@@ -713,6 +713,26 @@ server.tool(
   }
 );
 
+/**
+ * A listing's `key: value` lines, the values read with the read rule:
+ * interpolated, never executed; a reference that does not resolve keeps the
+ * value as written and is named after the lines, past ten counted. A `:?` or
+ * a cycle throws, failing the listing. `indent` starts each line and its
+ * value's further lines.
+ */
+function listedValueLines(flat: Record<string, CodexValue>, from: EntryStore, indent = ''): string[] {
+  const unresolved: [string, UnresolvedOnRead][] = [];
+  const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, from);
+  const lines = Object.entries(interpFlat).map(([k, v]) => {
+    const strVal = typeof v === 'string' ? v : JSON.stringify(v);
+    return `${indent}${k}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal, indent)}`;
+  });
+  // #202: name what came back as written; past ten, count the rest.
+  for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
+  if (unresolved.length > 10) lines.push(`warning: ${unresolvedOverflowNote(unresolved.length - 10)}.`);
+  return lines;
+}
+
 // --- reverie_get ---
 server.tool(
   "reverie_get",
@@ -762,8 +782,8 @@ server.tool(
               const flat = flattenObject(sData, '', depth);
               const showValues = values ?? false;
               if (showValues) {
-                const lines = Object.entries(flat).map(([k, v]) => `  ${k}: ${isEncrypted(v) ? '[encrypted]' : indentValue(v, '  ')}`);
-                sections.push(lines.join("\n"));
+                // #305 F91: read as the subtree listing reads them, from the section's store.
+                sections.push(listedValueLines(flat, s, '  ').join("\n"));
               } else {
                 sections.push(Object.keys(flat).map(k => `  ${k}`).join("\n"));
               }
@@ -787,8 +807,9 @@ server.tool(
           } else {
             const flat = flattenObject(data, '', depth);
             if (showValues) {
-              const lines = Object.entries(flat).map(([k, v]) => `${k}: ${isEncrypted(v) ? '[encrypted]' : indentValue(v)}`);
-              sections.push(lines.join("\n"));
+              // #305 F91: read as the subtree listing reads them. They were
+              // printed as stored. #280: from the store listed.
+              sections.push(listedValueLines(flat, listingScope === 'project' ? 'project' : 'global').join("\n"));
             } else {
               sections.push(Object.keys(flat).join("\n"));
             }
@@ -887,16 +908,7 @@ server.tool(
       }
       const flat = flattenObject(value, resolvedKey, depth);
       if (showSubtreeValues) {
-        const unresolved: [string, UnresolvedOnRead][] = [];
-        const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, found.store);
-        const lines = Object.entries(interpFlat).map(([k, v]) => {
-          const strVal = typeof v === 'string' ? v : JSON.stringify(v);
-          return `${k}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal)}`;
-        });
-        // #202: name what came back as written; past ten, count the rest.
-        for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
-        if (unresolved.length > 10) lines.push(`warning: ${unresolvedOverflowNote(unresolved.length - 10)}.`);
-        return textResponse(lines.join("\n") + overNote);
+        return textResponse(listedValueLines(flat, found.store).join("\n") + overNote);
       }
       return textResponse(Object.keys(flat).join("\n") + overNote);
     } catch (err) {
