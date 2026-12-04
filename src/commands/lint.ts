@@ -667,7 +667,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       console.log(`      ${color.gray(issue.message)}`);
     }
   }
-  console.log(color.gray('\nSee conventions.seedDensity for the principle. Warnings are soft — some'));
-  console.log(color.gray('entries are necessarily low-amplification and that\'s fine.'));
+  // #305 F33: the principle itself; conventions.seedDensity is in Reverie's own store only.
+  console.log(color.gray('\nAn entry should carry what a model could not infer: paths, identifiers, decisions.'));
+  console.log(color.gray('Warnings are soft — some entries are necessarily low-amplification and that\'s fine.'));
   console.log('');
 }

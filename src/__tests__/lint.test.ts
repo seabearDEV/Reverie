@@ -38,6 +38,7 @@ vi.mock('../formatting', () => ({
     yellow: (s: string) => `[yellow]${s}[/yellow]`,
     bold: (s: string) => `[bold]${s}[/bold]`,
     red: (s: string) => `[red]${s}[/red]`,
+    cyan: (s: string) => `[cyan]${s}[/cyan]`,
   },
 }));
 
@@ -95,6 +96,18 @@ describe('lintEntries', () => {
     const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
     expect(out).toContain('.reverie/ stores have no custom namespaces; these are warnings only.');
     expect(out).not.toContain('.codexcli.json');
+  });
+
+  // #305 F33: --seed-quality said "See conventions.seedDensity for the
+  // principle", an entry of Reverie's own store that no other store has.
+  it('--seed-quality states the principle instead of pointing at an entry', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'arch.overview': 'This is the architecture.' });
+    lintEntries({ seedQuality: true });
+    const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).toContain('1 seed-quality warnings');
+    expect(out).toContain('[gray]\nAn entry should carry what a model could not infer: paths, identifiers, decisions.[/gray]');
+    expect(out).toContain('[gray]Warnings are soft — some entries are necessarily low-amplification and that\'s fine.[/gray]');
+    expect(out).not.toContain('seedDensity');
   });
 
   // #305 F71: "1 entries outside", "(1 entries)".

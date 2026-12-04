@@ -176,11 +176,13 @@ describe('value-stored mark', () => {
 });
 
 describe('formatWriteAmpWarning', () => {
-  it('renders count, time, and the seedDensity pointer', () => {
+  it('renders count, time, and the principle itself', () => {
     const msg = formatWriteAmpWarning({ count: 3, firstWriteMsAgo: 12 * 60 * 1000 });
     expect(msg).toContain('3 times');
     expect(msg).toContain('12m');
-    expect(msg).toContain('conventions.seedDensity');
+    // #305 F33: stated, not pointed at — conventions.seedDensity is in Reverie's own store only.
+    expect(msg).toContain('An entry should carry what a model could not infer (paths, identifiers, decisions), not working notes.');
+    expect(msg).not.toContain('seedDensity');
   });
 
   it('renders sub-minute durations as seconds', () => {

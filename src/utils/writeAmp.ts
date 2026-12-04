@@ -132,10 +132,14 @@ export function recordWrite(sessionId: string, key: string, now = Date.now(), st
  * Render the warning string for the response body. Format:
  *
  *   "this key has been written 3 times in this session (first write: 12m ago)
- *    — consider whether the entry has stabilized. See conventions.seedDensity."
+ *    — consider whether the entry has stabilized. An entry should carry what
+ *    a model could not infer (paths, identifiers, decisions), not working notes."
+ *
+ * The principle is stated, not pointed at (#305 F33): `conventions.seedDensity`
+ * is an entry of Reverie's own store, and no other store has it.
  */
 export function formatWriteAmpWarning(result: WriteAmpResult): string {
-  return `this key has been written ${result.count} times in this session (first write: ${formatMsAgo(result.firstWriteMsAgo)} ago) — consider whether the entry has stabilized. See conventions.seedDensity.`;
+  return `this key has been written ${result.count} times in this session (first write: ${formatMsAgo(result.firstWriteMsAgo)} ago) — consider whether the entry has stabilized. An entry should carry what a model could not infer (paths, identifiers, decisions), not working notes.`;
 }
 
 function formatMsAgo(ms: number): string {
