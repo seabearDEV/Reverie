@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong, spelledName } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -2153,7 +2153,9 @@ function migrateFileToDirectoryLocked(
   try {
     for (const [key, value] of Object.entries(flat)) {
       if (!isValidEntryKey(key)) {
-        debug(`Skipping entry with invalid key during migration: ${JSON.stringify(key)}`);
+        // #305 F107: a legacy file's key, spelled as F83 spells a name, in any output mode.
+        const spelled = spelledName(key);
+        debug(`Skipping entry with invalid key during migration: ${spelled === key ? `'${key}'` : spelled}`);
         continue;
       }
       const updated = meta[key];

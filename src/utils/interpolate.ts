@@ -6,7 +6,7 @@ import { flattenObject } from './objectPath';
 import { isEncrypted } from './crypto';
 import { StoreUnreadableError } from './unreadable';
 import { CodexValue } from '../types';
-import { printableName } from './keyCollision';
+import { printableName, shownText } from './keyCollision';
 
 /**
  * #305 F107: a reference name, taken from a stored value, as a message
@@ -393,8 +393,9 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
     if (modifier === ':?') {
       // Strict: the user opted in to fail-loud by writing `:?`. If we
       // returned the raw template here, the loudness would be silent.
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- empty string should also use generic message
-      throw new StrictInterpolationError(modValue || `${quotedRef(name)} is required but not set`);
+      // An empty message takes the generic one. #305 F107: a message is
+      // stored text, spelled when it would hide some.
+      throw new StrictInterpolationError(modValue ? shownText(modValue) : `${quotedRef(name)} is required but not set`);
     }
     throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} not found`, ref, 'missing');
   }

@@ -433,6 +433,29 @@ describe('migrateFileToDirectory', () => {
     const backupContent = fs.readFileSync(oldFile + '.backup', 'utf8');
     expect(backupContent).toContain('"entries"');
   });
+
+  // #305 F107: a legacy file's key that the migration skips, named in the
+  // DEBUG line spelled as F83 spells a name. JSON.stringify left a C1
+  // character raw.
+  it('names a skipped key in its DEBUG line spelled', () => {
+    const oldFile = path.join(tmpRoot, '.codexcli.json');
+    const newDir = path.join(tmpRoot, '.reverie');
+    const ch = (code: number) => String.fromCharCode(code);
+    fs.writeFileSync(oldFile, JSON.stringify({ entries: { [`x${ch(0x9b)}2J`]: 'v', [`y${ch(27)}`]: 'v', ok: 'v' } }));
+    const was = process.env.DEBUG;
+    process.env.DEBUG = 'true';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(migrateFileToDirectory(oldFile, newDir).entryCount).toBe(1);
+      const out = log.mock.calls.map(c => String(c[0])).join('\n');
+      expect(out).toContain("Skipping entry with invalid key during migration: $'x\\xc2\\x9b2J'");
+      expect(out).toContain("Skipping entry with invalid key during migration: $'y\\x1b'");
+      expect([...out].filter(c => c.charCodeAt(0) >= 0x80 && c.charCodeAt(0) <= 0x9f)).toEqual([]);
+    } finally {
+      log.mockRestore();
+      if (was === undefined) delete process.env.DEBUG; else process.env.DEBUG = was;
+    }
+  });
 });
 
 // ── Helper functions ───────────────────────────────────────────────────

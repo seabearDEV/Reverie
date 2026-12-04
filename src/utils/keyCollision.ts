@@ -168,6 +168,16 @@ function hidesText(line: string): boolean {
   return HIDDEN_CODE_POINT.test(line);
 }
 
+/**
+ * #305 F107: stored text that a message quotes whole, a `${x:?message}`'s
+ * message: spelled `$'…'` as shownCommand spells a line, when it holds a
+ * control, bidi or invisible character (hidesText). Printed raw, it made
+ * lines and terminal escapes of its own. JSON output keeps it as stored.
+ */
+export function shownText(text: string): string {
+  return isJsonMode() || !hidesText(text) ? text : shellSpelling(text) ?? text;
+}
+
 /** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */
 export function quotedName(name: string): string {
   const printed = printableName(name);

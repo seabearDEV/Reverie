@@ -392,3 +392,53 @@ describe('a reference name from a stored value is spelled (#305 F107)', () => {
     }
   }, SLOW_TEST_MS);
 });
+
+// #305 F107: a `${x:?message}`'s message is stored text, and run's and get's
+// error, and lint's "Interpolation would fail" line, printed it raw. One that
+// holds a control, bidi or invisible character is spelled `$'…'`, as a
+// run's `$` line is (F103); a plain one prints as it did; `--json` raw.
+describe("a `${x:?message}`'s stored message is spelled (#305 F107)", () => {
+  const RLO = ch(0x202e);
+  const write = (key: string, value: string) => { fs.writeFileSync(path.join(storeDir(), `${key}.json`), JSON.stringify({ value })); };
+  const lineWith = (out: string, text: string) => out.split(NL).find(l => l.includes(text)) ?? '';
+
+  beforeEach(() => {
+    write('cmd.q', `echo \${need:?bad${ESC}[2Jmsg}`);
+    write('k.b', `\${need:?ok${RLO}txt}`);
+    write('k.plain', '${need:?set NEED first}');
+    write('arch.x', `The build reads src/index.ts first: \${need:?bad${ESC}[2Jmsg}`);
+  });
+
+  it('run and get; a plain message as before; --json keeps it', () => {
+    const run = rvr(['run', 'cmd.q', '--yes']);
+    expect(run.status).toBe(1);
+    expect(lineWith(run.stderr, 'bad')).toMatch(/ \$'bad\\x1b\[2Jmsg'$/);
+    expect(rawControls(run.stderr)).toEqual([]);
+    const get = rvr(['get', 'k.b']);
+    expect(get.status).toBe(1);
+    expect(lineWith(get.stderr, 'ok')).toMatch(/ \$'ok\\xe2\\x80\\xaetxt'$/);
+    expect(get.stderr).not.toContain(RLO);
+    expect(lineWith(rvr(['get', 'k.plain']).stderr, 'NEED')).toMatch(/ set NEED first$/);
+    expect(json(['run', 'cmd.q', '--yes']).error?.message).toBe(`bad${ESC}[2Jmsg`);
+    expect(json(['get', 'k.b']).error?.message).toBe(`ok${RLO}txt`);
+  }, SLOW_TEST_MS);
+
+  it("lint --seed-quality's interpolation landmine; --json keeps it", () => {
+    const lint = rvr(['lint', '--seed-quality']);
+    expect(lineWith(lint.stdout, 'would fail').trim()).toBe("Interpolation would fail: $'bad\\x1b[2Jmsg'. Backslash-escape the syntax or rewrite in prose.");
+    expect(rawControls(lint.stdout + lint.stderr)).toEqual([]);
+    expect(JSON.stringify(json(['lint', '--seed-quality']).result)).toContain(JSON.stringify(`Interpolation would fail: bad${ESC}[2Jmsg.`).slice(1, -1));
+  }, SLOW_TEST_MS);
+
+  it('over MCP: reverie_run and reverie_get', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join(NL);
+    const run = await text('reverie_run', { key: 'cmd.q', force: true });
+    expect(run).toContain("$'bad\\x1b[2Jmsg'");
+    expect(rawControls(run)).toEqual([]);
+    const get = await text('reverie_get', { key: 'k.b' });
+    expect(get).toContain("$'ok\\xe2\\x80\\xaetxt'");
+    expect(get).not.toContain(RLO);
+  }, SLOW_TEST_MS);
+});
+
