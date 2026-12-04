@@ -162,6 +162,7 @@ describe('one name resolver', () => {
       'commands/context.ts: opts.aliases ×2',                 // the bootstrap's alias block, handed in
       'commands/context.ts: payload.aliases ×2',              // the same, rendered
       'commands/context.ts: result.aliases',                  // the --json result
+      'commands/data-management.ts: changes.aliases ×4',      // import: the preview's change list for the file's alias section (#305 F27), no lookup
       'commands/data-management.ts: current.aliases',         // import: the merge base under the lock
       'commands/data-management.ts: envelopePayload.aliases', // import: the file's section
       'commands/data-management.ts: validData.aliases',       // import: the file's section
