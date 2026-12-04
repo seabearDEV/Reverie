@@ -17,7 +17,7 @@ import { KeyCollisionError } from './keyCollision';
 import { loadConfig } from '../config';
 import { color } from '../formatting';
 import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, takeWriteRefused, unreadableWarning, unreadableWarningBlock, withoutShown } from './unreadable';
-import { isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted } from './output';
+import { isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted, type ErrorCode } from './output';
 
 // ── Shared constants (used by both MCP and CLI wrappers) ─────────────
 
@@ -169,6 +169,19 @@ export interface CliToolContext {
 }
 
 /**
+ * The code a command's uncaught throw is reported with: the class of what
+ * it threw, else RUNTIME. The wrapper's, and (#305 F5) index.ts's for a throw
+ * before the wrapper was reached.
+ */
+export function thrownErrorCode(err: unknown): ErrorCode {
+  return err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
+    : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
+    : isStoreIoError(err) ? 'IO'
+    : err instanceof KeyCollisionError ? err.code
+    : 'RUNTIME';
+}
+
+/**
  * Centralized CLI instrumentation wrapper.
  * Mirrors the MCP server's tool wrapper (mcp-server.ts:150-290).
  * Automatically captures before/after values, computes metrics, and logs
@@ -299,11 +312,7 @@ export async function withCliInstrumentation<T>(
   } catch (err) {
     success = false;
     errorMsg = String(err);
-    thrownCode = err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
-      : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
-      : isStoreIoError(err) ? 'IO'
-      : err instanceof KeyCollisionError ? err.code
-      : 'RUNTIME';
+    thrownCode = thrownErrorCode(err);
     if (err instanceof ProjectResolutionError) {
       refusedReason = 'project_unresolved';
     } else if (err instanceof StoreUnreadableError) {
@@ -318,12 +327,7 @@ export async function withCliInstrumentation<T>(
     // catch internally via handleError; this covers direct-call handlers
     // like the inline alias/confirm actions.)
     if (jsonMode) {
-      const code = err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
-        : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
-        : isStoreIoError(err) ? 'IO'
-        : err instanceof KeyCollisionError ? err.code
-        : 'RUNTIME';
-      failJson(code, err instanceof Error ? err.message : String(err));
+      failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
     } else if (err instanceof StoreUnreadableError || err instanceof ProjectResolutionError || isStoreIoError(err) || err instanceof KeyCollisionError) {
       // An expected, self-explaining failure: its message, not a stack trace
       // (#249: confirm and alias set/remove reach here outside a project;

@@ -14,9 +14,9 @@ import { getDataDirectory } from './utils/paths';
 import { getBinaryName } from './utils/binaryName';
 import fs from 'fs';
 import { DEFAULT_LLM_INSTRUCTIONS, CLI_LLM_INSTRUCTIONS, getEffectiveInstructions } from './llm-instructions';
-import { withCliInstrumentation } from './utils/instrumentation';
+import { withCliInstrumentation, thrownErrorCode } from './utils/instrumentation';
 import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin';
-import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning } from './utils/output';
+import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning, failJson } from './utils/output';
 import { enterSourceOutput } from './utils/sourceOutput';
 
 // Early-exit handler for shell tab-completion (must run before Commander parses args).
@@ -1152,7 +1152,16 @@ void (async () => {
     // below — the instrumented wrapper emits the envelope for data commands;
     // this fallback covers the few non-instrumented commands (info, manifest,
     // etc.) so JSON mode always produces exactly one envelope.
-    await reverie.parseAsync(process.argv);
+    try {
+      await reverie.parseAsync(process.argv);
+    } catch (err) {
+      // #305 F5: a throw before the instrumented call was reached (a name
+      // looked up on a store that cannot be listed), or in a command that
+      // has none (info). JSON mode still answers one envelope, with the code
+      // the wrapper gives such a throw. Text mode keeps the stack trace.
+      if (!isJsonMode() || alreadyEmitted()) throw err;
+      failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
+    }
     if (isJsonMode() && !alreadyEmitted()) {
       emitEnvelope();
     }
