@@ -2503,6 +2503,19 @@ export async function startMcpServer(): Promise<void> {
     });
   }
 
+  // #305 F104: stdout is the JSON-RPC stream, written by the transport
+  // alone (process.stdout.write). A console line from code a tool shares
+  // with the CLI (setAlias's "Alias 'x' added successfully.", a DEBUG=true
+  // line) was a line in it that is not JSON. Those go to stderr, which a
+  // client logs. Under Bun these methods do not go through
+  // process.stdout.write, so each is replaced, not the stream.
+  const toStderr = (...args: unknown[]): void => { console.error(...args); };
+  console.log = toStderr;
+  console.info = toStderr;
+  console.debug = toStderr;
+  console.dir = toStderr;
+  console.table = toStderr;
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
