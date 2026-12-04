@@ -205,11 +205,15 @@ describe('PATHOLOGICAL_OVERFLOW_NOTICE', () => {
     expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('warning');
   });
 
-  it('names the pinned namespaces a store uses in place of the default list (#305 F89)', () => {
-    const tail = (pinned?: string[]) => pathologicalOverflowNotice('p', 'c', pinned).replace(/^.* or audit /, '');
-    expect(tail()).toBe('project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]');
-    expect(tail(['api'])).toBe('api.* and context.next_session for over-long entries.]');
-    expect(tail(['api', 'guides'])).toBe('api.*, guides.*, and context.next_session for over-long entries.]');
+  it('names what is still on the page; only default namespaces read as before; none leaves the handoff (#305 F89)', () => {
+    const tail = (left?: string[]) => pathologicalOverflowNotice('p', 'c', left).replace(/^.* or audit /, '');
+    const asBefore = 'project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]';
+    expect(tail()).toBe(asBefore);
+    expect(tail(['project.*'])).toBe(asBefore);
+    expect(tail(['commands.*', 'deps.*', 'project.*', 'conventions.*'])).toBe(asBefore);
+    expect(tail([])).toBe('context.next_session for over-long entries.]');
+    expect(tail(['api.*'])).toBe('api.* and context.next_session for over-long entries.]');
+    expect(tail(['project.*', 'notes.*', 'top'])).toBe('project.*, notes.*, top, and context.next_session for over-long entries.]');
   });
 });
 
@@ -425,7 +429,7 @@ describe('contextNotices names the surface\'s commands', () => {
     const { contextNotices, MCP_HINTS, cliHints } = await import('../commands/context');
     const payload = {
       demoted: [], shed: [{ label: 'files.*', keys: ['files.a'], bytes: 300 }], pathologicalOverflow: true,
-      pinnedNamespaces: ['project', 'commands', 'conventions'],
+      order: ['project.name'],
     } as unknown as Parameters<typeof contextNotices>[0];
     expect(contextNotices(payload, MCP_HINTS)).toEqual([
       '[trimmed: files.* (1 entry, 300B) — fetch via reverie_get <key> or reverie_context tier:"full"]',

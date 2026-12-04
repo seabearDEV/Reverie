@@ -155,14 +155,17 @@ export function formatShedNotice(
  * the situation explicitly rather than silently truncating a never-shed
  * namespace (per #100 design pathological-case requirement).
  *
- * `pinned`: the namespaces a store pins in place of the default set
- * (`system.bootstrap.pinned`), to audit in place of the default list
- * (#305 F89). Undefined for the default set, which reads as it always has.
+ * `left`: what is still on the page after shedding, one `ns.*` (or a key
+ * with no namespace) each, in page order, to audit (#305 F89, owner
+ * 2026-12-04): none leaves `context.next_session` alone. Undefined, or only
+ * namespaces the default list names, reads as it always has.
  */
-export function pathologicalOverflowNotice(page: string, configSet: string, pinned?: readonly string[]): string {
-  const audit = pinned === undefined || pinned.length === 0
+export function pathologicalOverflowNotice(page: string, configSet: string, left?: readonly string[]): string {
+  const asBefore = left === undefined || (left.length > 0 && left.every(n => NEVER_SHED_PREFIXES.includes(n.slice(0, -1))));
+  const audit = asBefore
     ? 'project.*, conventions.*, commands.*, deps.*, and context.next_session'
-    : `${pinned.map(n => `${n}.*`).join(', ')}${pinned.length > 1 ? ',' : ''} and context.next_session`;
+    : left.length === 0 ? 'context.next_session'
+    : `${left.join(', ')}${left.length > 1 ? ',' : ''} and context.next_session`;
   return `[warning: ${page} still exceeds budget after shedding all sheddable namespaces. ` +
     `Increase bootstrap_max_response_bytes (${configSet}) or audit ${audit} for over-long entries.]`;
 }

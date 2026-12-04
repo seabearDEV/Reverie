@@ -170,6 +170,27 @@ describe('showContext shed integration (#100)', () => {
     expect(output).not.toContain('reverie_');
   });
 
+  it('the overflow notice names what is still on the page (#305 F89)', () => {
+    mockLoadConfig.mockReturnValue({ bootstrap_max_response_bytes: 50 } as ReturnType<typeof loadConfig>);
+    const audit = (flat: Record<string, string>): string => {
+      logged = [];
+      mockGetEntriesFlat.mockReturnValue(flat);
+      showContext({ plain: true });
+      const warning = logged.find(l => l.startsWith('[warning: rvr context output still exceeds budget'));
+      return warning!.replace(/^.* or audit /, '');
+    };
+    // Only the default list's namespaces left: as before, byte for byte.
+    expect(audit({ 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
+      .toBe('project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]');
+    // Another namespace left: what is on the page, in page order.
+    expect(audit({ 'notes.big': 'x'.repeat(500), 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
+      .toBe('notes.*, project.*, and context.next_session for over-long entries.]');
+    expect(audit({ 'api.spec': 'x'.repeat(500), 'arch.shed': 'x'.repeat(100) }))
+      .toBe('api.* and context.next_session for over-long entries.]');
+    // Nothing left: the handoff.
+    expect(audit({ 'arch.shed': 'x'.repeat(100) })).toBe('context.next_session for over-long entries.]');
+  });
+
   it('--json output includes pathologicalOverflow flag when triggered', () => {
     mockLoadConfig.mockReturnValue({ bootstrap_max_response_bytes: 50 } as ReturnType<typeof loadConfig>);
     mockGetEntriesFlat.mockReturnValue({

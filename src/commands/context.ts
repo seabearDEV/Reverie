@@ -662,10 +662,11 @@ export function contextNotices(payload: ContextPayload, hints: SurfaceHints): st
   // #305: each surface names its own commands.
   if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed, hints.get, hints.fetchFull));
   if (payload.pathologicalOverflow) {
-    // #305 F89: a store that pins other namespaces is told to audit those.
-    const pinsDefault = payload.pinnedNamespaces.length === DEFAULT_PINNED_NAMESPACES.length
-      && DEFAULT_PINNED_NAMESPACES.every(n => payload.pinnedNamespaces.includes(n));
-    notices.push(pathologicalOverflowNotice(hints.page, hints.configSet, pinsDefault ? undefined : payload.pinnedNamespaces));
+    // #305 F89: name what is still on the page, the namespaces of its entries
+    // in page order; the handoff post is named at the end either way.
+    const left = [...new Set(payload.order.filter(k => k.toLowerCase() !== HANDOFF_KEY)
+      .map(k => (k.includes('.') ? `${k.slice(0, k.indexOf('.'))}.*` : k)))];
+    notices.push(pathologicalOverflowNotice(hints.page, hints.configSet, left));
   }
   return notices;
 }
