@@ -897,6 +897,31 @@ describe('the global store', () => {
     expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);
   });
 
+  // #305 F110: outside a work tree, where the markers give no two entries,
+  // resolve has no sides to show and refuses: the warning names the way out
+  // that works instead. In a work tree resolve reads git's stages, not them.
+  it('an entry whose markers give no two valid sides: outside a work tree the warning names no resolve', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    const broken = '{\n<<<<<<< HEAD\n  "value": ,\n=======\n  "value": "theirs v"\n>>>>>>> feat\n}\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), broken);
+    const outside = json(['get', '-G', 'gk']).error!.message;
+    expect(outside).toContain(`Its conflict markers do not give two valid store files. Which side to keep is the user's call: keep it with the version control `
+      + `that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
+      + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`);
+    expect(outside).not.toContain(`${BIN} resolve`);
+    expect(json(['resolve', '-G', 'gk']).error!.message).toContain('its conflict markers do not give two valid store files');
+    // In a work tree: markers broken by hand, git's stages two entries. resolve shows both sides, and the warning says so.
+    merge(() => put('k', 'base', T0), () => put('k', 'feature', T0 + HOUR), () => put('k', 'main', T0 + 2 * HOUR));
+    const raw = read('k.json');
+    const broken2 = raw.replace(/^(<{7} .*\n).*\n/m, '$1  "value": ,\n');
+    expect(broken2).not.toBe(raw);
+    putRaw('k.json', broken2);
+    expect(json(['get', 'k']).error!.message).toContain(`\`${BIN} resolve k\` shows both sides, and \`--keep ours\``);
+    const shown = json(['resolve', 'k']);
+    expect(shown.ok).toBe(true);
+  });
+
   // #305 F53: the fix the bootstrap states once for its list says the same.
   it('context -G, in no git work tree: the fix keeps no side and names no git add; with the project\'s conflict, it says which holds where', () => {
     const g = path.join(dataDir, 'store');

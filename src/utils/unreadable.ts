@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
 import { inWorkTree, workTreeTop } from './gitIndex';
+import { splitConflict } from './conflictSides';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -188,6 +189,11 @@ function conflictHint(f: UnreadableFile): string {
   const add = `\`${gitCommand('add', [f.path])}\``;
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
+    // #305 F110: outside a git work tree `resolve` reads the sides from the markers alone. Where they give
+    // no two entries it refuses (it has no sides to show): the way out that works. In a work tree it reads git's stages.
+    if (outside && !markerSidesAreEntries(f.path)) {
+      return `Its conflict markers do not give two valid store files. Which side to keep is the user's call: ${outsideWorkTreeWayOut('entry', key, global, p)}.`;
+    }
     if (outside) {
       return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
         + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
@@ -235,6 +241,31 @@ export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', ke
 export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases' | 'reply', key: string | undefined, global: boolean, p: string): string {
   return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${shellWord(p)}\` (or \`--theirs\`), `
     + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
+}
+
+/**
+ * Whether the conflict markers in the entry file at `file` split into two
+ * sides that each read as an entry (the test resolve's own parse makes).
+ * True when the file cannot be read, so the hint is as before.
+ */
+function markerSidesAreEntries(file: string): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return true;
+  }
+  const sides = splitConflict(raw);
+  if (sides === undefined) return false;
+  const isEntry = (text: string): boolean => {
+    try {
+      const v: unknown = JSON.parse(text);
+      return typeof v === 'object' && v !== null && 'value' in v;
+    } catch {
+      return false;
+    }
+  };
+  return isEntry(sides.ours) && isEntry(sides.theirs);
 }
 
 function gitConflictHint(file: string): string {
