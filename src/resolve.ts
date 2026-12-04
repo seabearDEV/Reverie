@@ -29,7 +29,7 @@ import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
-import { assertKeyWritable } from './utils/keyCollision';
+import { assertKeyWritable, quotedName } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
@@ -331,7 +331,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     throw new ResolveRefusal(`'${name}' has no conflict markers left: git still lists ${displayRel(path.join(dir, onDisk))} as unmerged. `
       + `If it holds what you want, mark it resolved: \`${gitCommand('add', [path.join(dir, onDisk)])}\`.`, 'INVALID_INPUT');
   }
-  throw new ResolveRefusal(exists ? `'${name}' has no merge conflict to resolve.` : `Entry '${name}' not found, and no conflicted file has that name.`,
+  throw new ResolveRefusal(exists ? `${quotedName(name)} has no merge conflict to resolve.` : `Entry ${quotedName(name)} not found, and no conflicted file has that name.`,
     exists ? 'INVALID_INPUT' : 'NOT_FOUND');
 }
 

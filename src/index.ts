@@ -6,7 +6,7 @@ import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, 
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { handleError } from './storage';
 import { color } from './formatting';
-import { printableName } from './utils/keyCollision';
+import { printableName, quotedName } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -433,7 +433,7 @@ reverie
           // #260: the default scope removes the project's alias only.
           const global = globalAliasLeft(key, scope);
           if (!removed) {
-            printError(global === undefined ? `Alias '${key}' not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND',
+            printError(global === undefined ? `Alias ${quotedName(key)} not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND',
               global === undefined ? undefined : { name: key, scope: 'global', target: global });
             return undefined;
           }
@@ -529,7 +529,7 @@ aliasCommand
         // #260: the default scope removes the project's alias only.
         const global = globalAliasLeft(name, scope);
         if (!removed) {
-          printError(global === undefined ? `Alias '${name}' not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND',
+          printError(global === undefined ? `Alias ${quotedName(name)} not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND',
             global === undefined ? undefined : { name, scope: 'global', target: global });
           return undefined;
         }

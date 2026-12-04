@@ -565,7 +565,7 @@ export function confirmTargetProblem(
   // stored key lands here, and it names an entry all the same.
   const lower = key.toLowerCase();
   if (storedKeys(scope).some(k => k.toLowerCase() === lower)) return null;
-  return { code: 'NOT_FOUND', message: `Entry '${key}' not found. Cannot update confirm on a non-existent entry.` };
+  return { code: 'NOT_FOUND', message: `Entry ${quotedName(key)} not found. Cannot update confirm on a non-existent entry.` };
 }
 
 /** What `confirm set` and the flag-only `set --confirm` report, in JSON. */
@@ -623,7 +623,7 @@ export function flagEntry(key: string, scope?: Scope): { message: string; warnin
     return undefined;
   }
   if (set === false) {
-    printError(`Entry '${key}' not found. Cannot update confirm on a non-existent entry.`, 'NOT_FOUND');
+    printError(`Entry ${quotedName(key)} not found. Cannot update confirm on a non-existent entry.`, 'NOT_FOUND');
     return undefined;
   }
   const named = set.key === key ? `Entry '${key}'` : `Entry '${set.key}' (as typed: '${key}')`;
@@ -836,7 +836,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
       const existing = getValue(key, scope);
       if (existing === undefined) {
         assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-        printError(`Entry '${key}' not found. Cannot set alias on a non-existent entry.`, 'NOT_FOUND');
+        printError(`Entry ${quotedName(key)} not found. Cannot set alias on a non-existent entry.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
       }
@@ -1406,7 +1406,7 @@ export async function editEntry(key: string, options: { decrypt?: boolean, globa
 
     if (value === undefined) {
       assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-      printError(`Entry '${key}' not found.`, 'NOT_FOUND');
+      printError(`Entry ${quotedName(key)} not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
     }

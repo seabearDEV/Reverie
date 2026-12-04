@@ -48,7 +48,8 @@ let session: McpSession | undefined;
 
 function env(color = false): NodeJS.ProcessEnv {
   const e: Record<string, string | undefined> = { ...process.env, HOME: home, RVR_DATA_DIR: dataDir };
-  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'NO_COLOR', 'FORCE_COLOR']) delete e[name];
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'NO_COLOR', 'FORCE_COLOR', 'VISUAL']) delete e[name];
+  e.EDITOR = 'true';   // `edit` reaches its lookup
   if (color) e.FORCE_COLOR = '1';
   else e.NO_COLOR = '1';
   return e as NodeJS.ProcessEnv;
@@ -238,5 +239,70 @@ describe("the context page's aliases (#305 F83)", () => {
     const out = rvr(['context', '--plain']).stdout;
     expect(aliasSection(out)).toBe(`Aliases:\n  t -> ${ESCAPED_SPELLED}\n`);
     expect(out).not.toContain('ame -> commands.x');
+  }, SLOW_TEST_MS);
+});
+
+// #305 F83: the rest of F83's class. A typed name in the alias commands'
+// "Alias '<name>' not found.", the not-found lines of confirm, edit and
+// reply; an alias target in the global-alias refusals and notes and in
+// the refusal to write an entry under an alias's name.
+describe("the rest of F83's class (#305 F83)", () => {
+  it('typed names: the alias commands, confirm, edit and reply; --json keeps the name', () => {
+    const rows: [string[], string][] = [
+      [['rm', '-a', TYPED], `Alias ${TYPED_SPELLED} not found.`],
+      [['alias', 'remove', TYPED], `Alias ${TYPED_SPELLED} not found.`],
+      [['alias', 'rename', TYPED, 'al.x'], `Alias ${TYPED_SPELLED} not found.`],
+      [['confirm', 'set', TYPED], `Entry ${TYPED_SPELLED} not found. Cannot update confirm on a non-existent entry.`],
+      [['edit', TYPED], `Entry ${TYPED_SPELLED} not found.`],
+      [['reply', TYPED, 'hello'], `Entry ${TYPED_SPELLED} not found. A reply goes to an existing entry: write the entry first.`],
+    ];
+    for (const [args, line] of rows) {
+      const r = rvr(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stdout + r.stderr, args.join(' ')).toContain(line);
+      expect(rawControls(r.stdout + r.stderr), args.join(' ')).toEqual([]);
+    }
+    expect(json(['alias', 'remove', TYPED]).error?.message).toBe(`Alias '${TYPED}' not found.`);
+    expect(json(['reply', TYPED, 'hello']).error?.message).toBe(`Entry '${TYPED}' not found. A reply goes to an existing entry: write the entry first.`);
+  }, SLOW_TEST_MS);
+
+  it('alias targets: the global-alias refusals and notes, and the refusal to write under an alias name', () => {
+    expect(rvr(['set', '-G', 'g.x', 'v']).status).toBe(0);
+    expect(rvr(['set', 'commands.w', 'v']).status).toBe(0);
+    // Before the global map names `t`: with -G, a global alias `t` would be followed.
+    const under = rvr(['set', '-G', 't', 'v']);
+    expect(under.stderr).toContain(`Refusing to write 't': it is the name of the project alias 't' (-> ${ESCAPED_SPELLED}), and an alias is looked up before an entry`);
+    expect(rawControls(under.stdout + under.stderr)).toEqual([]);
+    // The global aliases, as a store shared between machines may hold them.
+    fs.writeFileSync(path.join(dataDir, 'store', '_aliases.json'), JSON.stringify({ ga: FORGED, t: 'commands.x', src: 'commands.w' }));
+    const rows: [string[], string][] = [
+      [['alias', 'remove', 'ga'], `Alias 'ga' is a global alias (-> ${FORGED_SPELLED}), not one of this project's, so nothing was removed.`],
+      [['alias', 'rename', 'ga', 'al.y'], `Alias 'ga' is a global alias (-> ${FORGED_SPELLED}), not one of this project's, so nothing was renamed.`],
+      [['rm', 'commands.w', '--force'], `The global alias 'src' still points at 'commands.w'. In this project the project's alias 'src' (-> ${FORGED_SPELLED}) is read instead`],
+      [['rename', 'commands.x', 'commands.y'], `The global alias 't' still points at 'commands.x'. In this project the project's alias 't' (-> ${ESCAPED_SPELLED}) is read instead`],
+    ];
+    for (const [args, line] of rows) {
+      const r = rvr(args);
+      expect(r.stdout + r.stderr, args.join(' ')).toContain(line);
+      expect(rawControls(r.stdout + r.stderr), args.join(' ')).toEqual([]);
+    }
+  }, SLOW_TEST_MS);
+
+  it('over MCP: the alias removals and rename, reply, and the global-alias refusal', async () => {
+    expect(rvr(['set', '-G', 'g.x', 'v']).status).toBe(0);
+    fs.writeFileSync(path.join(dataDir, 'store', '_aliases.json'), JSON.stringify({ ga: FORGED }));
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const rows: [string, Record<string, unknown>, string][] = [
+      ['reverie_remove', { key: TYPED, is_alias: true }, `Alias ${TYPED_SPELLED} not found.`],
+      ['reverie_alias_remove', { alias: TYPED }, `Alias ${TYPED_SPELLED} not found.`],
+      ['reverie_rename', { oldKey: TYPED, newKey: 'al.x', is_alias: true }, `Alias ${TYPED_SPELLED} not found.`],
+      ['reverie_reply', { key: TYPED, text: 'hello' }, `Entry ${TYPED_SPELLED} not found.`],
+      ['reverie_alias_remove', { alias: 'ga' }, `Alias 'ga' is a global alias (-> ${FORGED_SPELLED})`],
+    ];
+    for (const [tool, args, line] of rows) {
+      const out = (await session.call(tool, args)).content.map(c => c.text).join(NL);
+      expect(out, tool).toContain(line);
+      expect(rawControls(out), tool).toEqual([]);
+    }
   }, SLOW_TEST_MS);
 });

@@ -27,7 +27,7 @@ import type { CodexValue } from './types';
 import { type Scope, type LockedStore, updateUnderBothLocks } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
-import { KeyCollisionError, assertKeysWritable, quotedName, renameDestinationProblem } from './utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
 import { StoreUnreadableError, shellWord } from './utils/unreadable';
 import { getBinaryName } from './utils/binaryName';
@@ -308,17 +308,17 @@ export function renameNotes(result: RenameResult): string[] {
   // #305 L33: a rename with scope "project" leaves them as one without a scope does.
   const asked = result.requested === 'project' ? 'a rename with scope: "project"' : 'a rename without a scope';
   const notes = result.globalAliasesLeft.map(({ alias, target, shadowedBy, reaches }) => {
-    const head = `The global alias '${alias}' still points at '${target}'`;
+    const head = `The global alias '${alias}' still points at ${quotedName(target)}`;
     if (shadowedBy !== undefined) {
-      return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${asked} re-points only this project's aliases.`;
+      return `${head}. In this project the project's alias '${alias}' (-> ${printableName(shadowedBy)}) is read instead; ${asked} re-points only this project's aliases.`;
     }
     if (result.sourceStore === 'global') {
       return `${head}, which stays in the global store: ${asked} copies a global entry into the project and re-points only this project's aliases.`;
     }
     if (reaches !== undefined) {
-      return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${asked} re-points only this project's aliases.`;
+      return `${head}, and in this project it now reaches the global ${reaches} ${quotedName(target)}: ${asked} re-points only this project's aliases.`;
     }
-    return `${head}: ${asked} re-points only this project's aliases (in another project '${target}' may be that project's own entry).`;
+    return `${head}: ${asked} re-points only this project's aliases (in another project ${quotedName(target)} may be that project's own entry).`;
   });
   return notes;
 }

@@ -7,7 +7,7 @@ import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
 import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
-import { printableName } from '../utils/keyCollision';
+import { printableName, quotedName } from '../utils/keyCollision';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
 export function printSuccess(message: string): void {
@@ -119,13 +119,13 @@ export function displayAliases(aliases: Record<string, string>, options?: { tree
   if (name) {
     const aliasValue = aliases[name];
     if (!aliasValue) {
-      printError(`Alias '${name}' not found`, 'NOT_FOUND');
+      printError(`Alias ${quotedName(name)} not found`, 'NOT_FOUND');
       return;
     }
     if (tree) {
       displayTree({ [name]: aliasValue });
     } else {
-      console.log(`${color.cyan(name)}: ${colorizePathByLevels(aliasValue)}`);
+      console.log(`${color.cyan(name)}: ${colorizePathByLevels(options?.plain ? aliasValue : printableName(aliasValue))}`);
     }
     return;
   }

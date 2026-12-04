@@ -186,7 +186,7 @@ function describeCollision(c: KeyCollision): string {
   if (c.kind === 'aliasName') {
     // #305 L43 (#300): the mirror of 'alias' — an entry written under the
     // name of an alias that stands in front of it.
-    return `Refusing to write ${key}: it is the name of the ${c.store ?? 'project'} alias ${key} (-> ${c.existing[0]}), `
+    return `Refusing to write ${key}: it is the name of the ${c.store ?? 'project'} alias ${key} (-> ${printableName(c.existing[0])}), `
       + `and an alias is looked up before an entry, so the entry would be hidden behind it. `
       + `Remove that alias first, or pick another key.`;
   }

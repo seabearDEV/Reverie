@@ -953,7 +953,7 @@ server.tool(
         // wrong answer about a file that could not be read.
         assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases']);
         if (!aliasListed(key, scope)) {
-          return errorResponse(`Alias '${key}' not found.`, 'NOT_FOUND');
+          return errorResponse(`Alias ${quotedName(key)} not found.`, 'NOT_FOUND');
         }
         // #260: without a scope, the project's alias only — as reverie_alias_remove.
         return aliasRemovalResponse(key, scope, removeAlias(key, scope));
@@ -1316,7 +1316,7 @@ server.tool(
 function aliasRemovalResponse(name: string, scope: Scope, removed: boolean) {
   const global = globalAliasLeft(name, scope);
   if (!removed) {
-    if (global === undefined) return errorResponse(`Alias '${name}' not found.`, 'NOT_FOUND');
+    if (global === undefined) return errorResponse(`Alias ${quotedName(name)} not found.`, 'NOT_FOUND');
     return globalAliasErrorResponse(globalAliasRemovalMessage(name, global, false, 'scope: "global"'), { name, scope: 'global', target: global });
   }
   return textResponse(global === undefined ? `Alias removed: ${name}` : `Alias removed: ${name}\nnote: ${globalAliasRemovalMessage(name, global, true, 'scope: "global"')}`);

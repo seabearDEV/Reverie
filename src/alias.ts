@@ -2,6 +2,7 @@ import { debug } from './utils/debug';
 import { Scope, loadAliasMap, saveAliasMap, updateAliasMap, updateStore, loadAliasMapMerged, hasProjectStore, loadEntries } from './store';
 import { assertAliasNamesFree, assertNoAliasHides, aliasesOverEntries, entryKeysIn, otherStoreEntryKeys, type AliasOverEntry, type StoreAliases } from './utils/aliasNames';
 import { isValidEntryKey } from './utils/directoryStore';
+import { printableName, quotedName } from './utils/keyCollision';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
 import { StoreUnreadableError, assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
 import { flattenObject, storedKindAt } from './utils/objectPath';
@@ -141,8 +142,8 @@ export function globalAliasLeft(name: string, scope?: Scope): string | undefined
 /** What a default-scope alias removal says about a global alias of the name: refused when only the global store has it, a note when both do. `how`: the scope option on this surface. */
 export function globalAliasRemovalMessage(name: string, target: string, removed: boolean, how: string): string {
   return removed
-    ? `A global alias '${name}' (-> ${target}) still resolves here. To remove it too, pass ${how}.`
-    : `Alias '${name}' is a global alias (-> ${target}), not one of this project's, so nothing was removed. To remove it, pass ${how}.`;
+    ? `A global alias '${name}' (-> ${printableName(target)}) still resolves here. To remove it too, pass ${how}.`
+    : `Alias '${name}' is a global alias (-> ${printableName(target)}), not one of this project's, so nothing was removed. To remove it, pass ${how}.`;
 }
 
 /**
@@ -184,9 +185,9 @@ export function renameAliasAnswer(oldName: string, newName: string, scope: Scope
     return { message: `Alias '${newName}' already exists.`, code: 'INVALID_INPUT' };
   }
   const global = globalAliasLeft(oldName, scope);
-  if (global === undefined) return { message: `Alias '${oldName}' not found.`, code: 'NOT_FOUND' };
+  if (global === undefined) return { message: `Alias ${quotedName(oldName)} not found.`, code: 'NOT_FOUND' };
   return {
-    message: `Alias '${oldName}' is a global alias (-> ${global}), not one of this project's, so nothing was renamed. To rename it, pass ${how}.`,
+    message: `Alias '${oldName}' is a global alias (-> ${printableName(global)}), not one of this project's, so nothing was renamed. To rename it, pass ${how}.`,
     code: 'NOT_FOUND',
     alias: { name: oldName, scope: 'global', target: global },
   };
@@ -253,11 +254,11 @@ export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'proje
   return left.map(({ alias, target, shadowedBy, reaches }) => {
     const only = `${asked} removes only this project's aliases`;
     const remedy = `To remove it too: ${removeAlias(alias)}.`;
-    const head = `The global alias '${alias}' still points at '${target}'`;
-    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${only}. ${remedy}`;
-    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${only}. ${remedy}`;
+    const head = `The global alias '${alias}' still points at ${quotedName(target)}`;
+    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${printableName(shadowedBy)}) is read instead; ${only}. ${remedy}`;
+    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} ${quotedName(target)}: ${only}. ${remedy}`;
     // As the rename note says it: the alias may still mean something elsewhere.
-    return `${head}: ${only} (in another project '${target}' may be that project's own entry). ${remedy}`;
+    return `${head}: ${only} (in another project ${quotedName(target)} may be that project's own entry). ${remedy}`;
   });
 }
 

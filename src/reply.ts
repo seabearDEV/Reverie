@@ -20,7 +20,7 @@ import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { HANDOFF_KEY } from './utils/handoff';
-import { storedKeysOf, storedSpellingOf } from './utils/keyCollision';
+import { quotedName, storedKeysOf, storedSpellingOf } from './utils/keyCollision';
 import { StoreUnreadableError, displayPath, listUnreadableFiles } from './utils/unreadable';
 import { isSystemError, toStoreWriteError } from './utils/storeWriteError';
 import {
@@ -166,7 +166,7 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   if (found === undefined) {
     if (!handoff) {
       assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
-      throw new ReplyRefusal(`Entry '${req.key}' not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
+      throw new ReplyRefusal(`Entry ${quotedName(req.key)} not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
     }
     store = writeScope;
   } else {
