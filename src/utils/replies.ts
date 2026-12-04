@@ -598,6 +598,39 @@ export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' 
     .sort();
 }
 
+/**
+ * The replies among `incoming` (an import's, #305 F59) that a newer one
+ * would retire, as a write retires them: a `verified` reply whose thread
+ * holds a newer `verified` one (verifiedRetiredBy), and a handoff note whose
+ * writer has a newer note on the handoff thread (notesRetiredBy, which
+ * `reply` asks only there; never for `unknown`). Newer in the store at
+ * `dir` or among `incoming`, in the order replies sort. Names only; no file
+ * is read.
+ */
+export function supersededOnArrival(dir: string | undefined, incoming: readonly { name: string; parts: ReplyName }[]): string[] {
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const groupOf = (p: ReplyName): string | undefined => {
+    const k = foldReplyKey(p.key);
+    if (p.type === 'verified') return `v\0${k}`;
+    return p.type === 'note' && k === handoff && p.by !== UNKNOWN_COMMITTER ? `n\0${k}\0${p.by}` : undefined;
+  };
+  const newest = new Map<string, { name: string; created: number }>();
+  for (const { name, parts } of [...(dir === undefined ? [] : replyNamesIn(dir)), ...incoming]) {
+    const g = groupOf(parts);
+    if (g === undefined) continue;
+    const at = { name, created: parts.created };
+    const held = newest.get(g);
+    if (held === undefined || byTime(held, at) < 0) newest.set(g, at);
+  }
+  return incoming
+    .filter(({ name, parts }) => {
+      const g = groupOf(parts);
+      return g !== undefined && newest.get(g)?.name !== name;
+    })
+    .map(({ name }) => name)
+    .sort();
+}
+
 /** One reply file a rename moves: its name now, and its name in the new thread. */
 export interface ReplyMove {
   name: string;

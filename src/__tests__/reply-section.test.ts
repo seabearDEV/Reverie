@@ -26,6 +26,8 @@ import {
   repliesGoingWithReplace,
   notAddedNotes,
   repliesToAdd,
+  repliesArriving,
+  retiredByImport,
 } from '../utils/replySection';
 
 const T0 = Date.UTC(2026, 11, 2, 12, 0, 0, 123);   // 20261202T120000123Z
@@ -267,7 +269,85 @@ describe('previewReplyLines', () => {
     const add = [nameFor('arch.api'), nameFor('arch.api'), nameFor('arch.db')];
     expect(previewReplyLines(add, [nameFor('old.k')])).toEqual({
       remove: ['  [remove] old.k: 1 reply (the entry goes)'],
+      retire: [],
       add: ['  [add]    arch.api: 2 replies', '  [add]    arch.db: 1 reply'],
     });
+  });
+
+  it('says what an import retires (#305 F59)', () => {
+    expect(previewReplyLines([], [], [nameFor('arch.api'), nameFor('arch.api'), nameFor('context.next_session')]).retire).toEqual([
+      '  [retire] arch.api: 2 replies (an imported one supersedes them)',
+      '  [retire] context.next_session: 1 reply (an imported one supersedes it)',
+    ]);
+  });
+});
+
+// #305 F59: an import never brings back a reply a newer one supersedes, and
+// the replies it writes retire what they supersede, as a write does.
+describe('superseded replies on import (#305 F59)', () => {
+  const HK = 'context.next_session';
+  const HOUR = 3_600_000;
+  /** A reply file in `dir`'s _replies/ at T0 + `hours`; returns its name. */
+  const at = (dir: string, key: string, hours: number, type: ReplyFile['type'], by = WHO): string => {
+    fs.mkdirSync(path.join(dir, REPLIES_DIR), { recursive: true });
+    const n = nameFor(key, { created: T0 + hours * HOUR, type, by });
+    fs.writeFileSync(path.join(dir, REPLIES_DIR, n), JSON.stringify(fileFor({ type }, { created: T0 + hours * HOUR, by })));
+    return n;
+  };
+  /** The same reply, as an import brings it. */
+  const brought = (key: string, hours: number, type: ReplyFile['type'], by = WHO) => {
+    const name = nameFor(key, { created: T0 + hours * HOUR, type, by });
+    return { name, key, file: fileFor({ type }, { created: T0 + hours * HOUR, by }) };
+  };
+
+  it('an incoming reply a newer one supersedes, stored or brought, is not written', () => {
+    at(store, 'arch.api', 2, 'verified', 'kory-3fa2');
+    at(store, HK, 2, 'note');
+    const old = [
+      brought('arch.api', 1, 'verified'),        // a newer verified is stored, by anyone
+      brought(HK, 1, 'note'),                     // the writer's newer handoff note is stored
+      brought('arch.db', 1, 'verified'),          // a newer one is brought with it
+    ];
+    const kept = [
+      brought('arch.db', 2, 'verified'),
+      brought(HK, 1, 'note', 'kory-3fa2'),        // another writer's note
+      brought(HK, 0, 'note', 'unknown'),          // unknown supersedes nothing and is superseded by nothing
+      brought(HK, -1, 'note', 'unknown'),
+      brought('arch.api', 0, 'note'),             // a note on another key never retires
+      brought('arch.api', 0, 'question'),
+    ];
+    const arriving = repliesArriving(store, [...old, ...kept]);
+    expect(arriving.superseded).toEqual(old.map(r => r.name).sort());
+    expect(arriving.write.map(r => r.name).sort()).toEqual(kept.map(r => r.name).sort());
+    // With no store, the replies brought are all there is.
+    expect(repliesArriving(undefined, [old[2], kept[0]]).superseded).toEqual([old[2].name]);
+  });
+
+  it('a reply it writes retires the stored ones it supersedes: verified by anyone, the writer\'s handoff notes only', () => {
+    const v = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
+    const n = at(store, HK, 1, 'note');
+    const keep = [at(store, HK, 1, 'note', 'kory-3fa2'), at(store, 'arch.db', 1, 'note'), at(store, HK, 1, 'note', 'unknown')];
+    const incoming = [brought('arch.api', 2, 'verified'), brought(HK, 2, 'note'), brought('arch.db', 2, 'note'), brought(HK, 2, 'note', 'unknown')];
+    expect(retiredByImport(store, incoming)).toEqual([v, n].sort());
+    const out = applyReplyImport(store, [], incoming);
+    expect(out.added).toEqual({ added: 4, present: 0, left: [] });
+    expect(out.retired).toEqual({ done: 2, left: [] });
+    expect(out.superseded).toBe(0);
+    expect(listed(store)).toEqual([...keep, ...incoming.map(r => r.name)].sort());
+  });
+
+  it('only a reply written retires: one the store has, or one it could not write, does not', () => {
+    const older = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
+    const had = at(store, 'arch.api', 2, 'verified');   // a leftover pair: the import does not tidy it
+    const out = applyReplyImport(store, [], [{ name: had, key: 'arch.api', file: fileFor({ type: 'verified' }, { created: T0 + 2 * HOUR }) }]);
+    expect(out.added).toEqual({ added: 0, present: 1, left: [] });
+    expect(out.retired.done).toBe(0);
+    expect(listed(store)).toEqual([older, had].sort());
+    // A replies directory that is a link takes nothing: the write is left, so nothing retires.
+    fs.symlinkSync(path.join(store, REPLIES_DIR), path.join(other, REPLIES_DIR));
+    const failed = applyReplyImport(other, [], [brought('arch.api', 3, 'verified')]);
+    expect(failed.added.left).toHaveLength(1);
+    expect(failed.retired.done).toBe(0);
+    expect(listed(store)).toEqual([older, had].sort());
   });
 });

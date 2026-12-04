@@ -54,7 +54,7 @@ import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, retiredLeftImportNote, retiredRepliesLine, unexportedRepliesNote, type ImportedReply,
 } from "./utils/replySection";
 import { exportedReplies, previewReplies, writtenReplyDir } from "./replyData";
 import { threadFor, threadLines } from "./utils/threadView";
@@ -1746,7 +1746,7 @@ server.tool(
         // relabels errors INVALID_INPUT: an unscoped preview outside a
         // project refuses (PROJECT_UNRESOLVED) as its apply does.
         const previewed = resolveScopeForWrite(scope);
-        let replyPreview: { add: string[]; remove: string[] } | undefined;
+        let replyPreview: ReturnType<typeof previewReplies>;
         // Validate the raw input the same way the apply path does, so a
         // preview never says "here's what would change" for an import
         // that the apply path would reject. Pre-fix, the preview silently
@@ -1862,7 +1862,7 @@ server.tool(
         }
 
         // #186 slice 10: only when the import touches a thread.
-        if (replyPreview) lines.push(`Replies (${merge ? "merge" : "replace"}):`, ...replyPreview.remove, ...replyPreview.add);
+        if (replyPreview) lines.push(`Replies (${merge ? "merge" : "replace"}):`, ...replyPreview.remove, ...replyPreview.retire, ...replyPreview.add);
 
         lines.push("\nThis is a preview. No data was modified.");
         return textResponse(lines.join("\n"));
@@ -1962,8 +1962,12 @@ server.tool(
       const replyNotes = [
         ...(replyOutcome.removed.done > 0 ? [`\n${removedRepliesLine(replyOutcome.removed.done)}.`] : []),
         ...replyOutcome.removed.left.map(l => `\nwarning: ${replyLeftNote(l)}`),
-        ...(replyOutcome.added.added + replyOutcome.added.present > 0 ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present)}.`] : []),
+        ...(replyOutcome.added.added + replyOutcome.added.present + replyOutcome.superseded > 0
+          ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present, replyOutcome.superseded)}.`] : []),
         ...notAddedNotes(replyOutcome.added.left).map(note => `\nwarning: ${note}`),
+        // #305 F59: the stored replies the imported ones supersede.
+        ...(replyOutcome.retired.done > 0 ? [`\n${retiredRepliesLine(replyOutcome.retired.done)}.`] : []),
+        ...replyOutcome.retired.left.map(l => `\nwarning: ${retiredLeftImportNote(l)}`),
       ].join('');
 
       const warningPrefix = envelopeWarnings.length > 0 ? envelopeWarnings.map(w => `⚠ ${w}\n`).join('') : '';

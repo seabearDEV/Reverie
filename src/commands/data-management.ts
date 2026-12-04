@@ -16,7 +16,7 @@ import { resetSections, type ResetSection } from '../utils/resetSections';
 import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, retiredLeftImportNote, retiredRepliesLine, unexportedRepliesNote, type ImportedReply,
 } from '../utils/replySection';
 import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
 import type { CodexData } from '../types';
@@ -497,8 +497,12 @@ export async function importData(type: string, file: string, options: ImportOpti
     if (entriesSection) printSuccess(`Entries ${options.merge ? 'merged' : 'imported'} successfully`);
     if (replyOutcome.removed.done > 0) printSuccess(removedRepliesLine(replyOutcome.removed.done));
     for (const l of replyOutcome.removed.left) printWarning(replyLeftNote(l));
-    if (replyOutcome.added.added + replyOutcome.added.present > 0) printSuccess(addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present));
+    const { added, present } = replyOutcome.added;
+    if (added + present + replyOutcome.superseded > 0) printSuccess(addedRepliesLine(added, present, replyOutcome.superseded));
     for (const note of notAddedNotes(replyOutcome.added.left)) printWarning(note);
+    // #305 F59: the stored replies the imported ones supersede.
+    if (replyOutcome.retired.done > 0) printSuccess(retiredRepliesLine(replyOutcome.retired.done));
+    for (const l of replyOutcome.retired.left) printWarning(retiredLeftImportNote(l));
     // #305 L20: the entries hidden under another entry that the replace deleted.
     if (hiddenRemoved.length > 0) {
       printWarning(`The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`);
@@ -512,7 +516,9 @@ export async function importData(type: string, file: string, options: ImportOpti
         mode: options.merge ? 'merge' : 'replace',
         sections: [entriesSection && 'entries', aliasesSection && 'aliases', confirmSection && 'confirm'].filter(Boolean),
         ...((entriesSection !== undefined || replies.length > 0) && {
-          replies: { added: replyOutcome.added.added, present: replyOutcome.added.present, removed: replyOutcome.removed.done },
+          replies: {
+            added, present, removed: replyOutcome.removed.done, superseded: replyOutcome.superseded, retired: replyOutcome.retired.done,
+          },
           hiddenRemoved,
         }),
       });
@@ -730,6 +736,7 @@ function showImportPreview(sections: {
   if (replies) {
     console.log(color.bold(`Replies (${merge ? 'merge' : 'replace'}):`));
     replies.remove.forEach(l => console.log(color.red(l)));
+    replies.retire.forEach(l => console.log(color.red(l)));
     replies.add.forEach(l => console.log(color.green(l)));
     hasChanges = true;
   }
