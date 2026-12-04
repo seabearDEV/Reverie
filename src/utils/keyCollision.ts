@@ -21,8 +21,26 @@
  */
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
+import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES } from './atomicWrite';
 
-export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName';
+export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName' | 'tooLong';
+
+/**
+ * #305 F12: the longest key a write stores, in UTF-8 bytes. Its file,
+ * `<key>.json`, is written through a temp file named `<key>.json` and
+ * TEMP_SUFFIX_BYTES more, and both must fit in NAME_MAX_BYTES on every
+ * filesystem. A longer key failed at the write, as IO; APFS counts
+ * characters, so a longer one in multi-byte characters stored there and
+ * could not be checked out on Linux. Not a rule of isValidEntryKey, the
+ * scan's filter too: a longer key already stored stays readable, removable
+ * and renameable.
+ */
+export const ENTRY_KEY_MAX_BYTES = NAME_MAX_BYTES - TEMP_SUFFIX_BYTES - '.json'.length;
+
+/** The refusal for a write of `key`, when it is longer than ENTRY_KEY_MAX_BYTES; else undefined. */
+export function keyTooLong(key: string): KeyCollisionError | undefined {
+  return Buffer.byteLength(key, 'utf8') > ENTRY_KEY_MAX_BYTES ? new KeyCollisionError({ kind: 'tooLong', key, existing: [] }) : undefined;
+}
 
 export interface KeyCollision {
   kind: KeyCollisionKind;
@@ -109,6 +127,10 @@ const NAMED_KEYS_CAP = 5;
 
 function describeCollision(c: KeyCollision): string {
   const key = `'${c.key}'`;
+  if (c.kind === 'tooLong') {
+    return `Refusing to write ${key}: it is ${Buffer.byteLength(c.key, 'utf8')} bytes in UTF-8, and a key may be at most ${ENTRY_KEY_MAX_BYTES}, `
+      + `so that its file name fits in ${NAME_MAX_BYTES} bytes on every filesystem. Pick a shorter key.`;
+  }
   if (c.kind === 'alias') {
     // #279: an alias is looked up before an entry, so it would stand in for
     // the entry under that name.

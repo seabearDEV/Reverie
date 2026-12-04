@@ -1,6 +1,12 @@
 import fs from 'fs';
 import crypto from 'crypto';
 
+/** Longest filename most filesystems accept, in bytes. */
+export const NAME_MAX_BYTES = 255;
+
+/** What atomicWriteFileSync adds to a name for its temp file: `.<16 hex>.tmp`. */
+export const TEMP_SUFFIX_BYTES = 21;
+
 /**
  * Write a file atomically by writing to a temporary file first,
  * then renaming into place. On POSIX systems, rename is atomic,

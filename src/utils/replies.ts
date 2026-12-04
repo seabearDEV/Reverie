@@ -29,7 +29,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { atomicWriteFileSync } from './atomicWrite';
+import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES, atomicWriteFileSync } from './atomicWrite';
 import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
 import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
@@ -45,12 +45,6 @@ export type ReplyType = typeof REPLY_TYPES[number];
 
 const TYPE_LETTER: Record<ReplyType, string> = { note: 'n', verified: 'v', changed: 'c', question: 'q' };
 const LETTER_TYPE: Record<string, ReplyType> = { n: 'note', v: 'verified', c: 'changed', q: 'question' };
-
-/** Longest filename most filesystems accept, in bytes. */
-const NAME_MAX_BYTES = 255;
-
-/** What atomicWriteFileSync adds to a name for its temp file: `.<16 hex>.tmp`. */
-const TEMP_SUFFIX_BYTES = 21;
 
 /**
  * A reply filename's bytes after its key, with the longest handle (16 + 5):

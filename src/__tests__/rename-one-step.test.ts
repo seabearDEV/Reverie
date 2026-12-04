@@ -425,7 +425,9 @@ describe('#259: undoing a write that failed part-way', () => {
     seed({ entries: { [stored]: 'echo ORIGINAL', other: 'o' }, confirm: { [stored]: true } });
     if (!opens(asked, stored)) return;   // this filesystem keeps them apart: nothing to undo into
     const file = path.join(tmp.root, 'import.json');
-    fs.writeFileSync(file, JSON.stringify({ [asked]: 'echo NEW', ['z'.repeat(240)]: 'v' }));
+    // The write after it fails; a key too long to write is refused up front now (#305 F12).
+    blockWrite('zz');
+    fs.writeFileSync(file, JSON.stringify({ [asked]: 'echo NEW', zz: 'v' }));
     await importData('entries', file, { force: true, global: true });
     expect(process.exitCode).toBe(1);
     const flat = flattenObject(onDisk().entries);
@@ -451,11 +453,13 @@ describe('#259: undoing a write that failed part-way', () => {
     // #305 F41: an import of both spellings is now refused before any write
     // (validateImportEntries), so it no longer reaches this undo. The
     // store's whole-store write is driven directly instead.
+    blockWrite('zz');
     expect(() => otherProcess().save({
-      entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', ['z'.repeat(240)]: 'v' },
+      entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', zz: 'v' },
       aliases: {}, confirm: {},
     })).toThrow();
-    const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_'));
+    // Entry files: zz.json is the directory the write met.
+    const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_') && fs.lstatSync(path.join(tmp.storeDir, f)).isFile());
     expect(files).toEqual(['other.json']);
     clearStoreCaches();
     expect(flattenObject(onDisk().entries)).toEqual({ other: 'o' });

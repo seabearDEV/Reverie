@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, keyTooLong } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -1260,6 +1260,12 @@ export function createDirectoryStore(
           current.wrapper.meta?.updated === newUpdated;
         if (!unchanged) toWrite.push([key, value, newUpdated]);
       }
+      // #305 F12: nor a key whose file name would not fit. A longer key
+      // already stored is not written unless it changes, so it stays.
+      for (const [key] of toWrite) {
+        const tooLong = keyTooLong(key);
+        if (tooLong) throw tooLong;
+      }
       const aliasPath = path.join(dir, ALIASES_FILE);
       const confirmPath = path.join(dir, CONFIRM_FILE);
       // #305 L16: `data reset` replaces a sidecar that cannot be read. It
@@ -1727,6 +1733,9 @@ export function createDirectoryStore(
     if (!isValidEntryKey(key)) {
       throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
     }
+    // #305 F12: a key whose file name would not fit, refused before anything is written.
+    const tooLong = keyTooLong(key);
+    if (tooLong) throw tooLong;
     const dir = getDirPath();
     assertNotTestCheckout(dir);
     ensureDir();

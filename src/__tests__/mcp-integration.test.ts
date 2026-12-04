@@ -400,7 +400,8 @@ describe('MCP Integration (real I/O)', () => {
       const long = `keep.${'q'.repeat(240)}`;
       const r = callMcpTool('reverie_rename', { oldKey: 'keep.k', newKey: long });
       expect(r.isError).toBe(true);
-      expect(text(r)).toBe(`'${long}' is too long for a file name on this filesystem; nothing was renamed.`);
+      // #305 F12: refused by the store before anything is written, as every write of such a key is.
+      expect(text(r)).toBe(`Refusing to write '${long}': it is 245 bytes in UTF-8, and a key may be at most 229, so that its file name fits in 255 bytes on every filesystem. Pick a shorter key.`);
       expect(fs.existsSync(storeFile('keep.k.json'))).toBe(true);
     });
 
