@@ -48,7 +48,7 @@ function formatBytes(n: number): string {
 import { getAuditPath } from '../utils/audit';
 import { getTelemetryPath, getMissPathsPath } from '../utils/telemetry';
 import { scanCodebase, ScaffoldEntry } from './scan';
-import { generateClaudeMd, generateAgentsMd } from './claude-md';
+import { generateClaudeMd, generateAgentsMd, previewInitFile } from './claude-md';
 
 /**
  * The scope -G / -P name. `-P` with no project refuses here, first — before
@@ -756,14 +756,17 @@ export function handleProjectFile(options: {
 
   // Create .reverie/ directory with empty sidecars if it doesn't exist
   if (!existed) {
-    if (!options.dryRun) {
+    if (options.dryRun) {
+      // #305 F32: not "Created": a dry run writes nothing.
+      console.log(`Would create: ${target}`);
+    } else {
       fs.mkdirSync(target, { recursive: true, mode: 0o700 });
       // Seed empty sidecars so the store has a consistent initial state
       fs.writeFileSync(path.join(target, '_aliases.json'), '{}\n', { mode: 0o600 });
       fs.writeFileSync(path.join(target, '_confirm.json'), '{}\n', { mode: 0o600 });
       clearProjectFileCache();
+      printSuccess(`Created: ${target}`);
     }
-    printSuccess(`Created: ${target}`);
   }
 
   // Scan codebase and populate entries (unless --no-scan)
@@ -814,10 +817,7 @@ export function handleProjectFile(options: {
   if (options.claude !== false) {
     if (options.dryRun) {
       const content = generateClaudeMd({ cwd, dryRun: true });
-      if (content) {
-        console.log(color.bold('\nWould create CLAUDE.md:'));
-        console.log(content);
-      }
+      if (content) previewInitFile(cwd, 'CLAUDE.md', content, options.force);
     } else {
       generateClaudeMd({ cwd, force: options.force });
     }
@@ -828,10 +828,7 @@ export function handleProjectFile(options: {
   if (options.agents !== false) {
     if (options.dryRun) {
       const content = generateAgentsMd({ cwd, dryRun: true });
-      if (content) {
-        console.log(color.bold('\nWould create AGENTS.md:'));
-        console.log(content);
-      }
+      if (content) previewInitFile(cwd, 'AGENTS.md', content, options.force);
     } else {
       generateAgentsMd({ cwd, force: options.force });
     }
