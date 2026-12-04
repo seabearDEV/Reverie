@@ -138,7 +138,7 @@ describe('sides that cannot be rebuilt', () => {
     expect(err).toBeInstanceOf(ResolveRefusal);
     expect((err as ResolveRefusal).code).toBe('STORE_UNREADABLE');
     expect((err as Error).message).toMatch(new RegExp('^Cannot rebuild both sides of (\\S+k\\.json): its conflict markers do not give two valid store files, '
-      + 'and git\'s index has no two sides of it\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
+      + 'and there is no git work tree to ask\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
   });
 });
@@ -390,6 +390,19 @@ describe('merging a conflicted sidecar', () => {
     const c = readConflict('_confirm', 'global') as SidecarConflict;
     expect(mergeSidecar(c, undefined)).toMatchObject({ kind: 'confirm', merged: { a: 'true', b: 'true', c: 'true' } });
     expect(onDisk().confirm).toEqual({ a: true, b: true, c: true });
+  });
+
+  it('outside git, from the markers: a flag line anywhere in the file stays flagged (#305 L65)', () => {
+    // The merged side's own marker-shaped lines put the flags under a nested
+    // object on both sides; the sides alone would keep only `__x`.
+    seed({ entries: { a: 'x', b: 'y', deploy: 'z' } });
+    fs.writeFileSync(file('_confirm.json'),
+      '{\n  "__x": {\n<<<<<<< HEAD\n  "a": true,\n  "b": true,\n  "deploy": true\n=======\n  "a": true,\n  "b":  true\n>>>>>>> feat\n  }\n}\n');
+    const c = readConflict('_confirm', 'global') as SidecarConflict;
+    expect(c.from).toBe('markers');
+    expect(Object.keys(c.ours)).toEqual(['__x']);
+    expect(Object.keys(mergeSidecar(c, undefined).merged)).toEqual(expect.arrayContaining(['a', 'b', 'deploy']));
+    expect(onDisk().confirm).toMatchObject({ a: true, b: true, deploy: true });
   });
 
   it('a sidecar merged again since it was read: refused', () => {

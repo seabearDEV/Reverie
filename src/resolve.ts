@@ -32,7 +32,7 @@ import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
 import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
-import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
+import { gitBlob, gitResolveUndoFiles, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import { StoreFileChangedError, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal } from './reply';
@@ -177,19 +177,19 @@ function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Re
 }
 
 /**
- * Both sides of a conflicted file, each checked by `parse`: git's index
- * (stages 2 and 3, and the base, stage 1) while git lists the file as
- * unmerged, else the file's conflict markers (#305 L65, L66). The index
- * first: the side a merge brought in is bytes its author chose, and lines in
- * it shaped like markers move lines from one side to the other, so the
- * markers say what each side holds only where git is not asked (no work
- * tree) or lists nothing for the file (it was added). In a work tree where
- * git does not answer (a store shaped like a bare repository fails under
- * safe.bareRepository), nothing is rebuilt: `noSides: 'git'`. `noSides`
- * names the source that did not give two valid files.
+ * Both sides of a conflicted file, each checked by `parse`, from git
+ * (#305 L65, L66): the stages of the unmerged file (2 and 3, and the base,
+ * stage 1), or, once `git add` took it as resolved, the stages it set aside
+ * (resolve-undo). The side a merge brought in is bytes its author chose, and
+ * lines in it shaped like markers move lines from one side to the other, so
+ * the file's markers are read only outside a git work tree, where there is
+ * no git to ask. In a work tree, nothing is rebuilt when git does not answer
+ * (`noSides: 'git'`: a store shaped like a bare repository fails under
+ * safe.bareRepository) or lists no stages for the file (`'unlisted'`).
+ * `noSides` names why there are no two valid sides.
  */
 function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw: string | undefined) => T | undefined, withBase = false):
-  { ours: T; theirs: T; base?: T; from: 'markers' | 'index'; labels: SideLabels } | { noSides: 'markers' | 'index' | 'git' } {
+  { ours: T; theirs: T; base?: T; from: 'markers' | 'index'; labels: SideLabels } | { noSides: NoSides } {
   const split = splitConflict(raw);
   const labels: SideLabels = {};
   if (split?.oursLabel !== undefined) labels.ours = split.oursLabel;
@@ -198,7 +198,14 @@ function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw
     (base !== undefined ? { ...sides, base } : sides);
   const unmerged = gitUnmergedFiles(dir);
   if (unmerged === undefined && inWorkTree(dir)) return { noSides: 'git' };
-  const s = unmergedNamed(unmerged, path.basename(filePath))?.[1];
+  const name = path.basename(filePath);
+  let s = unmergedNamed(unmerged, name)?.[1];
+  if (s === undefined && unmerged !== undefined) {
+    const undo = gitResolveUndoFiles(dir);
+    if (undo === undefined) return { noSides: 'git' };
+    s = unmergedNamed(undo, name)?.[1];
+    if (s === undefined) return { noSides: 'unlisted' };
+  }
   if (s !== undefined) {
     const ours = s[2] !== undefined ? parse(gitBlob(dir, s[2])) : undefined;
     const theirs = s[3] !== undefined ? parse(gitBlob(dir, s[3])) : undefined;
@@ -214,14 +221,23 @@ function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw
   return withBaseOf({ ours, theirs, from: 'markers' as const, labels }, base);
 }
 
-function noSidesRefusal(file: UnreadableFile, from: 'markers' | 'index' | 'git'): ResolveRefusal {
+/** Why `rebuildSides` gives no two sides. */
+type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
+
+function noSidesRefusal(file: UnreadableFile, why: NoSides): ResolveRefusal {
   const p = file.path;
-  const why = from === 'index'
-    ? 'git\'s index does not hold two valid store files for it'
-    : from === 'git'
+  if (why === 'unlisted') {
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no stages for it, `
+      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
+      + `\`git checkout -m -- ${displayRel(p)}\` brings the conflict back while git still can; otherwise edit the file, or take a side from git's history.`,
+    'STORE_UNREADABLE', file);
+  }
+  const reason = why === 'index'
+    ? 'git\'s stages for it are not two valid store files'
+    : why === 'git'
       ? 'it is in a git work tree, and git did not list the store\'s unmerged files'
-      : 'its conflict markers do not give two valid store files, and git\'s index has no two sides of it';
-  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${why}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
+      : 'its conflict markers do not give two valid store files, and there is no git work tree to ask';
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
     + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
 }
 

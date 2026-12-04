@@ -108,7 +108,21 @@ export interface UnmergedStages {
  * when nothing there is unmerged.
  */
 export function gitUnmergedFiles(dir: string): Map<string, UnmergedStages> | undefined {
-  const out = git(dir, ['ls-files', '-u', '-z', '--', '.']);
+  return stagesListed(git(dir, ['ls-files', '-u', '-z', '--', '.']));
+}
+
+/**
+ * The stages `git add` (or `commit -a`) set aside when it took an unmerged
+ * file in the store directory `dir` as resolved: git's resolve-undo record,
+ * the one `git checkout -m` restores a conflict from (#305 L66). By
+ * filename; undefined when git cannot say.
+ */
+export function gitResolveUndoFiles(dir: string): Map<string, UnmergedStages> | undefined {
+  return stagesListed(git(dir, ['ls-files', '--resolve-undo', '-z', '--', '.']));
+}
+
+/** `ls-files -u` or `--resolve-undo` output, by filename. */
+function stagesListed(out: Buffer | undefined): Map<string, UnmergedStages> | undefined {
   if (out === undefined) return undefined;
   const files = new Map<string, UnmergedStages>();
   // `<mode> <object> <stage>\t<path>`, NUL-terminated; paths relative to `dir`.

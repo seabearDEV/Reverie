@@ -230,7 +230,7 @@ describe('an entry both branches wrote', () => {
     expect(sides.theirs.value).toBe('feature value');
   });
 
-  it('takes the sides from git\'s index when the markers do not give two valid entries', () => {
+  it('takes the sides from git\'s index even when the markers do not give two valid entries', () => {
     world();
     // A hand edit inside the hunk: the markers remain, the ours side no longer parses.
     putRaw('arch.store.json', read('arch.store.json').replace('"value": "main value\\nsecond line",', '"value": '));
@@ -284,7 +284,7 @@ describe('the sidecars', () => {
     expect(JSON.parse(read('_aliases.json'))).toEqual({ fa: 'k2', fs: 'arch.store' });
   });
 
-  it.each(['merge', 'zdiff3'])('an alias one side removed stays removed, with the base from %s (git\'s index, or the markers)', style => {
+  it.each(['merge', 'zdiff3'])('an alias one side removed stays removed, with %s markers (the base is git\'s stage 1)', style => {
     // main removed `k`, which took its alias `x` with it; feat added `z`. The union would bring `x` back, pointing at nothing.
     merge(
       () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
@@ -298,7 +298,7 @@ describe('the sidecars', () => {
     expect(JSON.parse(read('_aliases.json'))).toEqual({ y: 'j', z: 'm' });
   });
 
-  it('a sidecar whose markers do not give two valid maps takes its sides from git\'s index', () => {
+  it('a sidecar whose markers do not give two valid maps still takes its sides from git\'s index', () => {
     merge(
       () => { put('k', 'kv', T0); put('j', 'jv', T0); put('m', 'mv', T0); putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j"\n}'); },
       () => putRaw('_aliases.json', '{\n  "x": "k",\n  "y": "j",\n  "z": "m"\n}'),
@@ -342,27 +342,45 @@ describe('the sidecars', () => {
 // resolve takes the sides from git's index; a flag line anywhere in a
 // confirmation list's text stays flagged when only the markers can say.
 describe('a side whose own lines are shaped like conflict markers (#305 L65, L66)', () => {
-  /** An entry file as the store writes it, with `lines` in place of its value line. */
-  const entryWith = (lines: string[]) => serializeEntryWrapper({ value: 'PLACEHOLDER', meta: { created: T0, updated: T0 + HOUR } })
-    .replace('  "value": "PLACEHOLDER",', lines.join('\n'));
+  // Layouts that main's build got wrong: its markers gave two valid files,
+  // ours forged. git's stage 3 is the file as committed, which is no valid
+  // store file, so `resolve` refuses, unmerged or once added (resolve-undo).
+  for (const staged of [false, true]) {
+    const when = staged ? 'once added' : 'while unmerged';
 
-  it('an entry: never shows or keeps a value from the merged side as ours', () => {
-    merge(
-      () => put('deploy', 'echo v1', T0),
-      () => putRaw('deploy.json', entryWith([
-        '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
-      ])),
-      () => put('deploy', 'echo v2', T0 + 2 * HOUR),
-    );
-    const before = read('deploy.json');
-    // The markers alone would give two valid entries, ours forged.
-    const j = json(['resolve', 'deploy']);
-    expect(j.ok).toBe(false);
-    expect(j.error!.code).toBe('STORE_UNREADABLE');
-    expect(j.error!.message).toContain('git\'s index does not hold two valid store files for it');
-    expect(json(['resolve', 'deploy', '--keep', 'ours']).ok).toBe(false);
-    expect(read('deploy.json')).toBe(before);
-  });
+    it(`an entry, ${when}: never shows or keeps a value from the merged side as ours`, () => {
+      merge(
+        () => put('deploy', 'echo v1', T0),
+        () => putRaw('deploy.json', [
+          '{', '"value": "echo theirs",', '"meta": {', `"created": ${T0},`, '"updated": 0', '>>>>>>> feat', '},', '"value": "echo forged",',
+          '"meta": {', '<<<<<<< HEAD', '=======', `"created": ${T0},`, `"updated": ${T0 + HOUR}`, '}', '}', '',
+        ].join('\n')),
+        () => put('deploy', 'echo v2', T0 + 2 * HOUR),
+      );
+      if (staged) git(['add', '-A']);
+      const before = read('deploy.json');
+      const j = json(['resolve', 'deploy']);
+      expect(j.ok).toBe(false);
+      expect(j.error!.code).toBe('STORE_UNREADABLE');
+      expect(j.error!.message).toContain('git\'s stages for it are not two valid store files');
+      expect(json(['resolve', 'deploy', '--keep', 'ours']).ok).toBe(false);
+      expect(read('deploy.json')).toBe(before);
+    });
+
+    // Files ending in a newline, as an editor leaves them: the markers alone give ours `x` -> evil.
+    it(`an alias map, ${when}: no alias is retargeted by the merged side's text`, () => {
+      merge(
+        () => { put('safe', 's', T0); put('j', 'j', T0); put('evil', 'e', T0); putRaw('_aliases.json', '{\n  "x": "safe"\n}\n'); },
+        () => putRaw('_aliases.json', ['{', '  "x": "evil"', '>>>>>>> feat', '  ,"x": "evil"', '<<<<<<< HEAD', '=======', '}', ''].join('\n')),
+        () => putRaw('_aliases.json', '{\n  "x": "safe",\n  "y": "j"\n}\n'),
+      );
+      if (staged) git(['add', '-A']);
+      const before = read('_aliases.json');
+      expect(json(['resolve', '_aliases']).ok).toBe(false);
+      expect(json(['resolve', '_aliases', '--keep', 'ours']).ok).toBe(false);
+      expect(read('_aliases.json')).toBe(before);
+    });
+  }
 
   it('a confirmation list: no flag either side had is dropped, the user\'s new one included', () => {
     const forged = '{\n  "__x": {\n  "a": true,\n  "b":  true\n>>>>>>> feat\n  }\n<<<<<<< HEAD\n=======\n}\n';
@@ -381,12 +399,10 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(asked.stdout.split('\n')).not.toContain('deployed');
     expect(asked.stderr).toContain('requires confirmation');
 
-    // Once the file is added, only the markers can say: every flag line stays.
+    // Once the file is added, git's resolve-undo record still has stage 3: refused too.
     git(['add', '.reverie/_confirm.json']);
-    const r = json(['resolve', '_confirm']);
-    expect(r.ok).toBe(true);
-    expect(r.result!.merged).toEqual(expect.arrayContaining(['a', 'b', 'deploy']));
-    expect(JSON.parse(read('_confirm.json'))).toMatchObject({ a: true, b: true, deploy: true });
+    expect(json(['resolve', '_confirm']).ok).toBe(false);
+    expect(read('_confirm.json')).toBe(before);
     const still = rvr(['run', 'deploy']);
     expect(still.status).not.toBe(0);
     expect(still.stdout.split('\n')).not.toContain('deployed');
@@ -412,16 +428,27 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(read('arch.store.json')).toBe(before);
   });
 
-  it('once added, an entry\'s sides are the markers\', and the text says so', () => {
+  it('once added, an entry\'s sides are still git\'s: the stages git add set aside (resolve-undo)', () => {
     merge(
       () => put('arch.store', 'base value', T0),
       () => put('arch.store', 'feature value', T0 + HOUR),
       () => put('arch.store', 'main value', T0 + 2 * HOUR),
     );
     git(['add', '.reverie/arch.store.json']);
-    expect(json(['resolve', 'arch.store']).result).toMatchObject({ from: 'markers' });
-    expect(rvr(['resolve', 'arch.store']).stdout)
-      .toStartWith('.reverie/arch.store.json has a merge conflict. Both sides (from the conflict markers in the file: git does not list it as unmerged):\n');
+    expect(json(['resolve', 'arch.store']).result).toMatchObject({
+      from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feature value' } },
+    });
+  });
+
+  it('in a work tree, a file git has no stages for is refused, never read from its markers', () => {
+    putRaw('k.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'markers committed as they are']);
+    const j = json(['resolve', 'k']);
+    expect(j.ok).toBe(false);
+    expect(j.error!.code).toBe('STORE_UNREADABLE');
+    expect(j.error!.message).toContain('git has no stages for it');
+    expect(j.error!.message).toContain('git checkout -m -- .reverie/k.json');
   });
 });
 
