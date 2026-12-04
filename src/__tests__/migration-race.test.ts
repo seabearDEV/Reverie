@@ -1,0 +1,127 @@
+// #305 F11: two processes migrating one legacy project store at once. The
+// one that loses the race looked for `.reverie/` before the other put it in
+// place, and for the legacy store after it was gone, so it ran with no
+// project: reads gave the global value and unscoped writes refused.
+//
+// In process and deterministic: "the other process" is a migration run from
+// inside fs.existsSync, the moment the walk's look at the store directory
+// misses. paths.ts imports the fs namespace, so a spy on it is what the walk
+// calls.
+
+import fs from 'fs';
+import * as fsNs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+  clearDataDirectoryCache,
+  findProjectFile,
+  findProjectStoreDir,
+  setProjectRootOverride,
+} from '../utils/paths';
+import { migrateFileToDirectory } from '../utils/directoryStore';
+import { getValue, setValue } from '../storage';
+import { clearStoreCaches } from '../store';
+
+const ENV = ['RVR_DATA_DIR', 'RVR_PROJECT', 'RVR_NO_PROJECT', 'RVR_PROJECT_DIR'] as const;
+const savedEnv: Record<string, string | undefined> = {};
+
+let root: string;
+let proj: string;
+let reverie: string;
+let legacyFile: string;
+let legacyDir: string;
+
+beforeEach(() => {
+  for (const name of ENV) savedEnv[name] = process.env[name];
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-migration-race-')));
+  proj = path.join(root, 'p');
+  fs.mkdirSync(proj);
+  fs.mkdirSync(path.join(root, 'data'));
+  process.env.RVR_DATA_DIR = path.join(root, 'data');
+  delete process.env.RVR_PROJECT;
+  delete process.env.RVR_NO_PROJECT;
+  delete process.env.RVR_PROJECT_DIR;
+  reverie = path.join(proj, '.reverie');
+  legacyFile = path.join(proj, '.codexcli.json');
+  legacyDir = path.join(proj, '.codexcli');
+  clearDataDirectoryCache();
+  clearStoreCaches();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  setProjectRootOverride(null);
+  for (const name of ENV) {
+    if (savedEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedEnv[name];
+  }
+  clearDataDirectoryCache();
+  clearStoreCaches();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function writeLegacyFile(): void {
+  fs.writeFileSync(legacyFile, JSON.stringify({ entries: { k: 'PROJECT' }, aliases: {}, confirm: {} }));
+}
+
+function writeLegacyDir(): void {
+  fs.mkdirSync(path.join(legacyDir, 'x'), { recursive: true });
+}
+
+/** The other process's migration, of whichever legacy store is there. */
+function migrate(): void {
+  if (fs.existsSync(legacyFile)) migrateFileToDirectory(legacyFile, reverie);
+  else fs.renameSync(legacyDir, reverie);
+}
+
+/** Runs `act` the first time a look at `target` misses, after the miss. Returns whether it ran. */
+function onFirstMiss(target: string, act: () => void): () => boolean {
+  const realExists = fs.existsSync.bind(fs);
+  let fired = false;
+  vi.spyOn(fsNs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+    const found = realExists(p);
+    if (!fired && !found && String(p) === target) {
+      fired = true;
+      act();
+    }
+    return found;
+  }) as typeof fs.existsSync);
+  return () => fired;
+}
+
+describe('a walk that misses .reverie/ while another process migrates the legacy store there (paths.ts)', () => {
+  for (const [legacy, write] of [['.codexcli.json', writeLegacyFile], ['.codexcli', writeLegacyDir]] as const) {
+    for (const [walk, find] of [['findProjectFile', findProjectFile], ['findProjectStoreDir', findProjectStoreDir]] as const) {
+      it(`${walk}, legacy ${legacy}: looks again before going up`, () => {
+        write();
+        setProjectRootOverride(proj);
+        const fired = onFirstMiss(reverie, migrate);
+        expect(find()).toBe(reverie);
+        expect(fired()).toBe(true);
+      });
+    }
+  }
+});
+
+describe('a store put in place between the directory lookup and the full one (store.ts)', () => {
+  beforeEach(() => {
+    writeLegacyFile();
+    setValue('k', 'GLOBAL', 'global');
+    setProjectRootOverride(proj);
+    clearStoreCaches();
+  });
+
+  it('the read uses the project the full lookup found', () => {
+    // The directory lookup has passed this level, found nothing above it,
+    // and the full lookup then finds the migrated store.
+    const fired = onFirstMiss(path.join(root, '.reverie'), migrate);
+    expect(getValue('k')).toBe('PROJECT');
+    expect(fired()).toBe(true);
+  });
+
+  it('not after an earlier directory lookup found none: the process stays without a project (#305 L48)', () => {
+    expect(findProjectStoreDir()).toBeNull();
+    migrate();
+    expect(getValue('k')).toBe('GLOBAL');
+  });
+});

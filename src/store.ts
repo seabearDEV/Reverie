@@ -12,6 +12,8 @@ import {
   findProjectFileWithDiagnostic,
   clearProjectFileCache,
   projectStoreInUse,
+  findProjectStoreDir,
+  projectStoreDirLookedUp,
 } from './utils/paths';
 
 export { findProjectFile, clearProjectFileCache } from './utils/paths';
@@ -239,14 +241,25 @@ function getProjectStore(): ScopedStore | null {
   // are auto-migrated to `.reverie/` inline by paths.ts walk-up resolution,
   // so by the time we get here, the only legacy form left is the pre-v1.10
   // single-file `.codexcli.json`.)
+  // #305 F11: whether the directory lookup below answers from an earlier one.
+  const lookedUpBefore = projectStoreDirLookedUp();
   // #305 L47: a store directory removed since it was found is no project store.
   let projectDir = projectStoreInUse();
 
   if (!projectDir) {
     const legacyPath = findProjectFile();
-    // findProjectFile may return either a file or a directory. We only want to
-    // trigger migration if it's specifically a legacy `.codexcli.json` file.
-    if (legacyPath && path.basename(legacyPath) === '.codexcli.json' && legacyPath !== legacyMigrationFailed) {
+    if (legacyPath && path.basename(legacyPath) === '.reverie' && !lookedUpBefore && findProjectStoreDir() === null) {
+      // #305 F11: the full lookup found a store directory the directory
+      // lookup just missed: another process migrating a legacy store put it
+      // in place between the two. Look again. Only when this call's own
+      // lookup found none: a store found earlier and removed since stays
+      // refused (L47), and a process that found none earlier does not move
+      // to a store that appeared later (L48).
+      clearProjectFileCache();
+      projectDir = projectStoreInUse();
+    } else if (legacyPath && path.basename(legacyPath) === '.codexcli.json' && legacyPath !== legacyMigrationFailed) {
+      // findProjectFile may return either a file or a directory. We only want to
+      // trigger migration if it's specifically a legacy `.codexcli.json` file.
       // Migrate directly to the canonical `.reverie/` layout (skipping the
       // intermediate `.codexcli/` directory format that v1.10–v1.0.0-beta.0 used).
       const newDir = path.join(path.dirname(legacyPath), '.reverie');

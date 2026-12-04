@@ -455,6 +455,13 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       if (fs.existsSync(fileCandidate)) {
         return { path: fileCandidate, diagnostic };
       }
+
+      // #305 F11: another process migrating the legacy store here can put
+      // `.reverie/` in place after the first look and take the legacy one
+      // away before the next; look once more before going up.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        return { path: reverieCandidate, diagnostic };
+      }
     }
 
     const parent = path.dirname(dir);
@@ -674,6 +681,12 @@ export function findProjectStoreDir(): string | null {
       } catch {
         // stat failed — ignore and keep walking
       }
+
+      // #305 F11: look once more, as in resolveProjectFile.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        projectStoreDirCache = reverieCandidate;
+        return reverieCandidate;
+      }
     }
 
     const parent = path.dirname(dir);
@@ -683,6 +696,14 @@ export function findProjectStoreDir(): string | null {
     }
     dir = parent;
   }
+}
+
+/**
+ * Whether findProjectStoreDir() has an answer kept from an earlier call (a
+ * store, or none): nothing has cleared it since.
+ */
+export function projectStoreDirLookedUp(): boolean {
+  return projectStoreDirCache !== null;
 }
 
 /**
