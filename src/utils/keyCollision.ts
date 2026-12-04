@@ -312,6 +312,25 @@ export function findFormPairs(keys: Iterable<string>): [string, string][] {
 }
 
 /**
+ * Keys in one list that cannot both be stored, as one sentence naming each
+ * pair after `lead` ("Import contains"): first those that differ only by
+ * case (findCollidingPairs), else those a disk that folds names reads as one
+ * (findFormPairs). Undefined when there are none. An import file checked
+ * against itself (#216, #305 L61, L63), and the leaves a copy writes (F37).
+ */
+export function pairsProblem(keys: Iterable<string>, lead: string): string | undefined {
+  const list = (pairs: [string, string][]): string => pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
+  const all = [...keys];
+  const pairs = findCollidingPairs(all);
+  if (pairs.length > 0) return `${lead} keys that differ only by case and cannot both be stored: ${list(pairs)}.`;
+  const formPairs = findFormPairs(all);
+  if (formPairs.length > 0) {
+    return `${lead} keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: ${list(formPairs)}.`;
+  }
+  return undefined;
+}
+
+/**
  * #267: entries stored under another entry. A key is an entry or a
  * namespace, never both, yet a hand edit or a git merge can leave
  * `ns.k.json` beside `ns.k.sub.json`. The tree the store hands its callers

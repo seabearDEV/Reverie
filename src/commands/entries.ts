@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -1651,6 +1651,14 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${JSON.stringify(destKey)}`);
       const leaves = Object.entries(flattenObject({ [sourceKey]: value }))
         .map(([flatKey, flatVal]): [string, string] => [destKey + flatKey.slice(sourceKey.length), String(flatVal)]);
+      // #305 F37: a source holding a pair (stored by an older build, on a
+      // disk that keeps both) would make a new one: refused, as import is.
+      const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${sourceKey}' to '${destKey}': the copy contains`);
+      if (pairs !== undefined) {
+        printError(pairs, 'INVALID_INPUT');
+        process.exitCode = 1;
+        return undefined;
+      }
       // #305 L43: no leaf lands under an alias's name, in either store.
       assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), effectiveScope);
       // #254: under the store lock, against the store as it stands there.

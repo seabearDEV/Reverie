@@ -1257,6 +1257,26 @@ describe('MCP Integration (real I/O)', () => {
         ['reverie_rename', { oldKey: 'r216a', newKey: 'r216b', is_alias: true }],
       ]);
     });
+
+    // #305 F37: a namespace holding a pair (an older build, a disk that keeps
+    // both) copied as a new pair. Needs such a disk: case and letters on a
+    // case-sensitive one, the Unicode form on ext4.
+    it.each([
+      ['case', 'Sx', 'sx'],
+      ['a long s', 'sx', `${String.fromCodePoint(0x17f)}x`],
+      ['Unicode form', `caf${String.fromCodePoint(0xe9)}`, `caf${String.fromCodePoint(0xe9)}`.normalize('NFD')],
+    ])('a copy of a namespace holding a pair by %s is INVALID_INPUT, nothing written (#305 F37)', (_name, a, b) => {
+      const probe = fs.mkdtempSync(path.join(tmpDir, 'pair-'));
+      fs.writeFileSync(path.join(probe, a), '');
+      if (fs.existsSync(path.join(probe, b))) return;
+      const storeDir = path.join(tmpDir, 'store');
+      for (const [leaf, value] of [[a, 'one'], [b, 'two']]) fs.writeFileSync(path.join(storeDir, `rows37.${leaf}.json`), JSON.stringify({ value }, null, 2));
+      const r = callMcpTool('reverie_copy', { source: 'rows37', dest: 'copied37', force: true });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/^Cannot copy 'rows37' to 'copied37': the copy contains keys that .* cannot both be stored: /);
+      expectInvalidInput([['reverie_copy', { source: 'rows37', dest: 'copied37', force: true }]]);
+      expect(fs.readdirSync(storeDir).filter(f => f.startsWith('copied37'))).toEqual([]);
+    });
   });
 
   // ── #206: a config call is not a lookup ──────────────────────────────

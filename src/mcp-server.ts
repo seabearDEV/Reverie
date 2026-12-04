@@ -66,7 +66,7 @@ import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
@@ -1079,6 +1079,9 @@ server.tool(
         if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${JSON.stringify(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
+        // #305 F37: a source holding a pair would make a new one: refused, as import is.
+        const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${resolvedSource}' to '${dest}': the copy contains`);
+        if (pairs !== undefined) return errorResponse(pairs, 'INVALID_INPUT');
         // #305 L43: no leaf lands under an alias's name, in either store.
         assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), writeScope);
         // #254: under the store lock, against the store as it stands there.

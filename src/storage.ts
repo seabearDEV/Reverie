@@ -1,6 +1,6 @@
 import { color } from './formatting';
 import { getNestedValue, setNestedValue, removeNestedValue, flattenObject, removeFlatKeysUnder } from './utils/objectPath';
-import { KeyCollisionError, assertKeyWritable, findCollidingPairs, findFormPairs, storedSpellingOf } from './utils/keyCollision';
+import { KeyCollisionError, assertKeyWritable, pairsProblem, storedSpellingOf } from './utils/keyCollision';
 import { LockTimeoutError } from './utils/fileLock';
 import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
@@ -652,20 +652,12 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
   }
   // #216: two keys in one file that differ only by case (or one the parent
   // of the other once case is ignored) are one file on a case-insensitive
-  // filesystem — the second would replace the first.
-  const pairs = findCollidingPairs(leafKeys);
-  if (pairs.length > 0) {
-    const list = pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
-    throw new Error(`Import contains keys that differ only by case and cannot both be stored: ${list}.`);
-  }
-  // #305 L61, L63: nor two that a disk that folds names (APFS) reads as one
-  // (another Unicode form, `ſ` for `s`, `ﬁ` for `fi`): a disk that keeps
-  // both would store two entries, and a checkout on APFS keeps one file.
-  const formPairs = findFormPairs(leafKeys);
-  if (formPairs.length > 0) {
-    const list = formPairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
-    throw new Error(`Import contains keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: ${list}.`);
-  }
+  // filesystem — the second would replace the first. #305 L61, L63: nor two
+  // that a disk that folds names (APFS) reads as one (another Unicode form,
+  // `ſ` for `s`, `ﬁ` for `fi`): a disk that keeps both would store two
+  // entries, and a checkout on APFS keeps one file.
+  const pairs = pairsProblem(leafKeys, 'Import contains');
+  if (pairs !== undefined) throw new Error(pairs);
 }
 
 /**

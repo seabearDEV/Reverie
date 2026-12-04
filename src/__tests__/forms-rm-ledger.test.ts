@@ -22,6 +22,8 @@ import { removeValue, setValue, setValueWithMeta, validateImportEntries } from '
 import * as keyCollision from '../utils/keyCollision';
 import { KeyCollisionError } from '../utils/keyCollision';
 import { StoreUnreadableError } from '../utils/unreadable';
+import { copyEntry } from '../commands/entries';
+import { takeErrorCode } from '../utils/output';
 import { useTempGlobalStore, onDisk, otherProcess, seed } from './helpers/interleave';
 
 const tmp = useTempGlobalStore();
@@ -273,5 +275,44 @@ describe('#305 F40 (#336 review F2): one fold index per write', () => {
       spy.mockRestore();
     }
     expect(Object.keys(flattenObject(onDisk().entries))).toHaveLength(301);
+  });
+});
+
+// #305 F37: copying a namespace that holds a pair (stored by an older build
+// on a disk that keeps both) made a new pair under the destination. The
+// leaves are checked among themselves first, as an import file is: refused,
+// nothing written. Each row needs a disk that keeps the pair: case and
+// letters on a case-sensitive one, the Unicode form on one that does not
+// normalize names (ext4).
+describe('#305 F37: a copy makes no new pair', () => {
+  const LONG_S = String.fromCodePoint(0x17f);
+
+  function keepsBoth(a: string, b: string): boolean {
+    const dir = fs.mkdtempSync(path.join(tmp.root, 'pair-'));
+    fs.writeFileSync(path.join(dir, a), '');
+    return !fs.existsSync(path.join(dir, b));
+  }
+
+  it.each([
+    ['case', 'Sx', 'sx', 'keys that differ only by case and cannot both be stored'],
+    ['a long s', 'sx', `${LONG_S}x`, 'keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored'],
+    ['Unicode form', NFC, NFD, 'keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored'],
+  ])('a namespace holding a pair by %s: refused, INVALID_INPUT, nothing written', async (_name, a, b, said) => {
+    if (!keepsBoth(`k.${a}.json`, `k.${b}.json`)) return;
+    seed({ entries: { k: { [a]: 'one', [b]: 'two' } } });
+    const before = flattenObject(onDisk().entries);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')); });
+    takeErrorCode();
+    const r = await copyEntry('k', 'n', true, true);
+    vi.restoreAllMocks();
+    expect(r).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(takeErrorCode()).toBe('INVALID_INPUT');
+    const [first, second] = [`n.${a}`, `n.${b}`].sort();
+    expect(errors.join('\n')).toContain(`Cannot copy 'k' to 'n': the copy contains ${said}: '${first}' and '${second}'.`);
+    expect(flattenObject(onDisk().entries)).toEqual(before);
+    expect(fs.readdirSync(tmp.storeDir).filter(f => f.startsWith('n.'))).toEqual([]);
   });
 });
