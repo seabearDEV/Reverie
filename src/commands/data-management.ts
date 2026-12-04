@@ -436,9 +436,9 @@ export async function importData(type: string, file: string, options: ImportOpti
     // backup throws, abort — a destructive import with no rollback point
     // is exactly the failure mode #74 was filed to prevent.
     if (!options.merge) {
-      // #305 S1: and an entry the apply would refuse (F8, F12), refused
-      // before the backup too; thrown as the apply throws it. Where no store
-      // resolves, the backup refuses as before.
+      // #305 S1, F105: and an alias or entry the apply would refuse (#279,
+      // F8, F12), refused before the backup too; thrown as the apply throws
+      // it. Where no store resolves, the backup refuses as before.
       const target = writtenStoreOf(scope);
       if (target !== undefined) {
         assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection }, {
@@ -448,6 +448,7 @@ export async function importData(type: string, file: string, options: ImportOpti
           stored: () => storedKeysOf(target),
           written: target,
           otherAliases: () => otherStoreAliases(target),
+          otherEntryKeys: () => otherStoreEntryKeys(target),
         });
       }
       try {

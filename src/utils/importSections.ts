@@ -181,9 +181,10 @@ export function assertImportedEntriesUnhidden(
 }
 
 /**
- * #305 S1: what the apply refuses of a replace's entries, asked of the
- * written store as it stands, before the replace's backup: a refused file
- * leaves no backup behind and rotates none out. In the apply's order: an
+ * #305 S1: what the apply refuses of a replace's entries and aliases,
+ * asked of the written store as it stands, before the replace's backup: a
+ * refused file leaves no backup behind and rotates none out. In the
+ * apply's order: an imported alias named after an entry (#279, F105), an
  * entry under an alias's name (F8), then a key whose file name would not
  * fit (F12). The write refuses that key only when it writes it, so a key
  * the store holds at the same value, with its timestamp, is not asked
@@ -200,8 +201,17 @@ export function assertReplaceStorable(
     stored: () => readonly string[];
     written: 'project' | 'global';
     otherAliases: () => StoreAliases | undefined;
+    otherEntryKeys: () => readonly string[];
   },
 ): void {
+  if (sections.aliases) {
+    assertImportedAliasesFree(sections, false, {
+      entries: current.entries,
+      aliases: current.aliases,
+      hidden: current.stored,
+      otherEntryKeys: current.otherEntryKeys,
+    });
+  }
   if (!sections.entries) return;
   assertImportedEntriesUnhidden(sections, false, {
     entries: current.entries,

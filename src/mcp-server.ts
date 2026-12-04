@@ -1975,6 +1975,7 @@ server.tool(
           stored: () => storedKeysOf(target),
           written: target,
           otherAliases: () => otherStoreAliases(target),
+          otherEntryKeys: () => otherStoreEntryKeys(target),
         });
         try {
           createAutoBackup('pre-import', target);

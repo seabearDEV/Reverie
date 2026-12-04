@@ -272,6 +272,35 @@ describe('data import', () => {
     expect(listed(backups)).not.toEqual(before);
   });
 
+  it('a replace refused for an alias named after an entry makes no backup and rotates none out, CLI and reverie_import (#305 F105)', async () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    ok(['set', '-G', 'g.e', 'echo g'], dst);
+    ok(['alias', 'set', '-G', 'gdeploy', 'g.e'], dst);
+    const named = /Refusing to add the alias '(arch\.api|g\.e)': an entry is stored under that key/;
+    const refused = [
+      ['aliases', { 'arch.api': 'arch.db' }],   // an entry of the store
+      ['all', { entries: { n: 'v' }, aliases: { 'g.e': 'n' } }],   // an entry of the other store
+      // #279's refusal before F8's, as the apply asks them.
+      ['all', { entries: { gdeploy: 'x' }, aliases: { 'g.e': 'gdeploy' } }],
+    ] as const;
+    const d = await server(dst);
+    for (const [type, body] of refused) {
+      fs.writeFileSync(out('bad-f105.json'), JSON.stringify(body));
+      const r = json(['data', 'import', type, out('bad-f105.json'), '-f'], dst);
+      expect(r.error?.code, type).toBe('INVALID_INPUT');
+      expect(r.error?.message, type).toMatch(named);
+      expect(listed(backups), `cli ${type}`).toEqual(before);
+      const m = await d.call('reverie_import', { data: body, type, merge: false });
+      expect(m.isError, type).toBe(true);
+      expect(text(m), type).toMatch(named);
+      expect(listed(backups), `mcp ${type}`).toEqual(before);
+    }
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;
