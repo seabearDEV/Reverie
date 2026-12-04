@@ -29,12 +29,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { atomicWriteFileSync } from './atomicWrite';
+import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES, atomicWriteFileSync } from './atomicWrite';
 import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
-import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
+import { assertNotTestCheckout, hasControlCharacter, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
-import { HANDOFF_KEY } from './handoff';
+import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
+import { foldForDisk, jsonName } from './keyCollision';
 
 /** The replies directory inside a store. */
 export const REPLIES_DIR = '_replies';
@@ -44,12 +45,6 @@ export type ReplyType = typeof REPLY_TYPES[number];
 
 const TYPE_LETTER: Record<ReplyType, string> = { note: 'n', verified: 'v', changed: 'c', question: 'q' };
 const LETTER_TYPE: Record<string, ReplyType> = { n: 'note', v: 'verified', c: 'changed', q: 'question' };
-
-/** Longest filename most filesystems accept, in bytes. */
-const NAME_MAX_BYTES = 255;
-
-/** What atomicWriteFileSync adds to a name for its temp file: `.<16 hex>.tmp`. */
-const TEMP_SUFFIX_BYTES = 21;
 
 /**
  * A reply filename's bytes after its key, with the longest handle (16 + 5):
@@ -77,9 +72,16 @@ const SUFFIX_RE = new RegExp(
   '^(\\d{8}T\\d{9}Z)-([nvcq])-(' + COMMITTER_HANDLE_RE.source.slice(1, -1) + ')-([0-9a-f]{6})\\.json$'
 );
 
-/** A key as replies compare it: NFC, lower case. */
+/**
+ * A key as replies compare it: as a disk that folds names does
+ * (foldForDisk), so the spellings one entry file is opened by share one
+ * thread. #305 F42: it was NFC and lower case only, so `ſ`/`s`, `µ`/`μ`
+ * and the like (L63's groups) were two threads of one file, and a clone
+ * of a tree holding both misfiled one key's replies under the other.
+ * foldForDisk splits nothing this joined, so no thread is orphaned.
+ */
 export function foldReplyKey(key: string): string {
-  return key.normalize('NFC').toLowerCase();
+  return foldForDisk(key);
 }
 
 export function isReplyType(t: unknown): t is ReplyType {
@@ -115,8 +117,8 @@ export interface ReplyName {
 
 /** The filename for a reply. Throws when the parts cannot make one. */
 export function replyFilename(r: ReplyName): string {
-  if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${JSON.stringify(r.key)}`);
-  if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${JSON.stringify(r.type)}`);
+  if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${jsonName(r.key)}`);
+  if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${jsonName(r.type)}`);
   if (!COMMITTER_HANDLE_RE.test(r.by)) throw new Error(`Invalid reply writer: ${JSON.stringify(r.by)}`);
   if (!/^[0-9a-f]{6}$/.test(r.id)) throw new Error(`Invalid reply id: ${JSON.stringify(r.id)}`);
   if (!Number.isInteger(r.created) || parseStamp(stamp(r.created)) !== r.created) {
@@ -124,7 +126,7 @@ export function replyFilename(r: ReplyName): string {
   }
   if (!keyTakesReplies(r.key)) {
     throw new Error(`The key is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, `
-      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${JSON.stringify(r.key)})`);
+      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${jsonName(r.key)})`);
   }
   return `${r.key}@${stamp(r.created)}-${TYPE_LETTER[r.type]}-${r.by}-${r.id}.json`;
 }
@@ -158,6 +160,8 @@ export interface ReplyFile {
     agent?: string;
     /** Only on `verified`. */
     commit?: string;
+    /** #305 F111: a note `resolve` saved, the side it did not keep. */
+    keptAside?: true;
   };
 }
 
@@ -179,9 +183,11 @@ export function parseReplyFile(raw: string): ReplyFile | null {
   if (m.agent !== undefined && typeof m.agent !== 'string') return null;
   if (m.commit !== undefined && (typeof m.commit !== 'string' || !COMMIT_RE.test(m.commit))) return null;
   if ((m.commit !== undefined) !== (p.type === 'verified')) return null;
+  if (m.keptAside !== undefined && m.keptAside !== true) return null;
   const file: ReplyFile = { reply: p.reply, type: p.type, meta: { created: m.created, by: m.by } };
   if (m.agent !== undefined) file.meta.agent = m.agent;
   if (m.commit !== undefined) file.meta.commit = m.commit;
+  if (m.keptAside === true) file.meta.keptAside = true;
   return file;
 }
 
@@ -203,6 +209,8 @@ export interface Reply {
   by: string;
   agent?: string;
   commit?: string;
+  /** #305 F111: see ReplyFile. */
+  keptAside?: true;
 }
 
 /**
@@ -253,6 +261,24 @@ function listNames(dir: string): { names: string[] } | { unreadable: UnreadableR
 }
 
 /**
+ * #305 F84: the files in `dir`'s `_replies/` named as replies to a key that
+ * holds a control character. parseReplyFilename takes no such key (#305
+ * F70), so no thread, cascade or reset reaches them: lint names them, for
+ * removal by hand.
+ */
+export function controlCharacterReplyFiles(dir: string): { path: string; key: string }[] {
+  const listed = listNames(dir);
+  if ('unreadable' in listed) return [];
+  const found: { path: string; key: string }[] = [];
+  for (const name of [...listed.names].sort()) {
+    const at = name.lastIndexOf('@');
+    const key = name.slice(0, Math.max(at, 0));
+    if (at > 0 && hasControlCharacter(key) && SUFFIX_RE.test(name.slice(at + 1))) found.push({ path: path.join(dir, REPLIES_DIR, name), key });
+  }
+  return found;
+}
+
+/**
  * Read one reply file whose name parsed: the reply, or why it is unreadable.
  * Undefined when the file is gone since the directory was listed — another
  * process removed its entry, moved it, or folded the thread: no reply is
@@ -281,6 +307,7 @@ function readReply(filePath: string, name: string, parts: ReplyName): Reply | Un
   };
   if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
   if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+  if (file.meta.keptAside === true) reply.keptAside = true;
   return reply;
 }
 
@@ -334,10 +361,11 @@ export function readThreads(dir: string, keys: Iterable<string>): Thread {
 }
 
 /** A reply as its file holds it. */
-export function replyFileOf(r: Pick<Reply, 'type' | 'text' | 'created' | 'by' | 'agent' | 'commit'>): ReplyFile {
+export function replyFileOf(r: Pick<Reply, 'type' | 'text' | 'created' | 'by' | 'agent' | 'commit' | 'keptAside'>): ReplyFile {
   const file: ReplyFile = { reply: r.text, type: r.type, meta: { created: r.created, by: r.by } };
   if (r.agent !== undefined) file.meta.agent = r.agent;
   if (r.commit !== undefined) file.meta.commit = r.commit;
+  if (r.keptAside === true) file.meta.keptAside = true;
   return file;
 }
 
@@ -375,6 +403,8 @@ export interface NewReply {
   agent?: string | undefined;
   /** Required on `verified`, refused on any other type. */
   commit?: string | undefined;
+  /** #305 F111: `resolve`'s note of the side it did not keep. */
+  keptAside?: true | undefined;
   /** Milliseconds; defaults to now. */
   now?: number;
 }
@@ -413,7 +443,7 @@ function ensureRepliesDir(dir: string): string {
  */
 export function writeReply(dir: string, input: NewReply): Reply {
   if (typeof input.text !== 'string' || !input.text.trim()) throw new Error('A reply needs text');
-  if (!isReplyType(input.type)) throw new Error(`Invalid reply type: ${JSON.stringify(input.type)}`);
+  if (!isReplyType(input.type)) throw new Error(`Invalid reply type: ${jsonName(input.type)}`);
   if (input.type === 'verified') {
     if (input.commit === undefined || !COMMIT_RE.test(input.commit)) {
       throw new Error('A verified reply names the commit it checked: 7 to 64 lower-case hex digits');
@@ -430,6 +460,7 @@ export function writeReply(dir: string, input: NewReply): Reply {
   const file: ReplyFile = { reply: input.text, type: input.type, meta: { created, by: input.by } };
   if (input.agent) file.meta.agent = input.agent;
   if (input.commit !== undefined) file.meta.commit = input.commit;
+  if (input.keptAside === true) file.meta.keptAside = true;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = crypto.randomBytes(3).toString('hex');
@@ -452,6 +483,7 @@ export function writeReply(dir: string, input: NewReply): Reply {
     };
     if (file.meta.agent !== undefined) reply.agent = file.meta.agent;
     if (file.meta.commit !== undefined) reply.commit = file.meta.commit;
+    if (file.meta.keptAside === true) reply.keptAside = true;
     return reply;
   }
   throw new Error('Could not find a free reply filename');
@@ -586,6 +618,46 @@ export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' 
   return replyNamesIn(dir)
     .filter(({ name, parts }) => parts.type === 'note' && parts.by === written.by && foldReplyKey(parts.key) === k
       && byTime({ created: parts.created, name }, written) < 0)
+    .map(({ name }) => name)
+    .sort();
+}
+
+/**
+ * The replies among `incoming` (an import's, #305 F59) that a newer one
+ * would retire, as a write retires them: a `verified` reply whose thread
+ * holds a newer `verified` one (verifiedRetiredBy), and a handoff note whose
+ * writer has a newer note on the handoff thread (notesRetiredBy, which
+ * `reply` asks only there; never for `unknown`). Newer in the store at
+ * `dir` or among `incoming`, in the order replies sort. Names only; no file
+ * is read. A reply dated more than HANDOFF_FUTURE_SKEW_MS after `now`
+ * supersedes nothing, and nothing supersedes it (#305 F59, F48): a clone can
+ * ship one, and a write, dated now, would never retire it.
+ */
+export function supersededOnArrival(
+  dir: string | undefined,
+  incoming: readonly { name: string; parts: ReplyName }[],
+  now: number = Date.now(),
+): string[] {
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const groupOf = (p: ReplyName): string | undefined => {
+    if (p.created - now > HANDOFF_FUTURE_SKEW_MS) return undefined;
+    const k = foldReplyKey(p.key);
+    if (p.type === 'verified') return `v\0${k}`;
+    return p.type === 'note' && k === handoff && p.by !== UNKNOWN_COMMITTER ? `n\0${k}\0${p.by}` : undefined;
+  };
+  const newest = new Map<string, { name: string; created: number }>();
+  for (const { name, parts } of [...(dir === undefined ? [] : replyNamesIn(dir)), ...incoming]) {
+    const g = groupOf(parts);
+    if (g === undefined) continue;
+    const at = { name, created: parts.created };
+    const held = newest.get(g);
+    if (held === undefined || byTime(held, at) < 0) newest.set(g, at);
+  }
+  return incoming
+    .filter(({ name, parts }) => {
+      const g = groupOf(parts);
+      return g !== undefined && newest.get(g)?.name !== name;
+    })
     .map(({ name }) => name)
     .sort();
 }

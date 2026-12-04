@@ -7,9 +7,10 @@ import { UnreadableFile, bootstrapListed, bootstrapUnreadableLines, displayPath,
 import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
+import { indentValue } from '../utils/wordWrap';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
 import { handoffStoreOf, isHandoffKey } from '../reply';
-import { threadFor } from '../utils/threadView';
+import { shownReplyText, threadFor } from '../utils/threadView';
 import { foldReplyKey, formatReplyTag, isFoldDue, type FrontPageThread, type ThreadSummary } from '../utils/replies';
 import { threadSummariesOf } from '../utils/replyIndexes';
 import { loadMissPaths } from '../utils/telemetry';
@@ -25,7 +26,7 @@ import { debug } from '../utils/debug';
 import {
   shedToFitBudget,
   formatShedNotice,
-  PATHOLOGICAL_OVERFLOW_NOTICE,
+  pathologicalOverflowNotice,
   DEFAULT_BOOTSTRAP_GIST_CHARS,
   indexEntryOf,
   formatIndexText,
@@ -40,6 +41,7 @@ import {
 } from '../utils/contextBudget';
 import { loadConfig, DEFAULT_BOOTSTRAP_MAX_RESPONSE_BYTES } from '../config';
 import { isJsonMode, setResult, addWarning, recordSignals } from '../utils/output';
+import { jsonName, spelledName } from '../utils/keyCollision';
 import { printError } from './helpers';
 
 // ── Tiers and pinning (#188) ─────────────────────────────────────────
@@ -88,7 +90,7 @@ export function resolvePinnedNamespaces(flat: Record<string, string>): PinnedRes
   if (!valid) {
     return {
       ...defaults,
-      warning: `${PINNED_CONFIG_KEY} is not a comma-separated namespace list (${JSON.stringify(raw)}); using the default pinned set (${DEFAULT_PINNED_NAMESPACES.join(', ')}).`,
+      warning: `${PINNED_CONFIG_KEY} is not a comma-separated namespace list (${jsonName(raw)}); using the default pinned set (${DEFAULT_PINNED_NAMESPACES.join(', ')}).`,
     };
   }
   const unique = [...new Set(names)];
@@ -141,15 +143,30 @@ export interface SurfaceHints {
   get: string;
   /** e.g. `use --tier full` / `pass tier:"full"` */
   full: string;
+  /** e.g. `use --tier standard` / `pass tier:"standard"` */
+  standard: string;
   /** What a `get` adds to read the global store: `-G` / `scope:"global"`. */
   global: string;
+  /** The whole page at full tier, for the trimmed notice: `rvr context --tier full` / `reverie_context tier:"full"`. */
+  fetchFull: string;
+  /** The page itself, for the overflow warning: `rvr context output` / `reverie_context payload`. */
+  page: string;
+  /** How to change a config value: `rvr config set` / `reverie_config_set`. */
+  configSet: string;
 }
 
 export function cliHints(): SurfaceHints {
-  return { get: `${getBinaryName()} get <key>`, full: 'use --tier full', global: '-G' };
+  const bin = getBinaryName();
+  return {
+    get: `${bin} get <key>`, full: 'use --tier full', standard: 'use --tier standard', global: '-G',
+    fetchFull: `${bin} context --tier full`, page: `${bin} context output`, configSet: `${bin} config set`,
+  };
 }
 
-export const MCP_HINTS: SurfaceHints = { get: 'reverie_get <key>', full: 'pass tier:"full"', global: 'scope:"global"' };
+export const MCP_HINTS: SurfaceHints = {
+  get: 'reverie_get <key>', full: 'pass tier:"full"', standard: 'pass tier:"standard"', global: 'scope:"global"',
+  fetchFull: 'reverie_context tier:"full"', page: 'reverie_context payload', configSet: 'reverie_config_set',
+};
 
 /** Footer note naming the gist width when the budget narrowed it (#211). */
 function gistNote(gistChars: number): string {
@@ -160,6 +177,7 @@ const GIST_NOTE_LONGEST = gistNote(80);
 // ── Bootstrap overhead estimate (shared by shed + size projection) ───
 // Non-entry bytes of a rendered bootstrap: handoff banner, aliases
 // section, tier footer, and a conservative allowance for the notice lines.
+// Tier `full` prints no footer and no notice, so it counts neither (#305 F57).
 // Uses Buffer.byteLength for accurate UTF-8 counts.
 
 export function estimateBootstrapOverheadBytes(
@@ -176,10 +194,12 @@ export function estimateBootstrapOverheadBytes(
   }
   if (Object.keys(aliases).length > 0) {
     bytes += Buffer.byteLength('\nAliases:\n', 'utf8');
+    // #305 F83: as the page prints it, a name holding a control character spelled `$'…'`.
     for (const [a, t] of Object.entries(aliases)) {
-      bytes += Buffer.byteLength(`  ${a} -> ${t}\n`, 'utf8');
+      bytes += Buffer.byteLength(`  ${spelledName(a)} -> ${spelledName(t)}\n`, 'utf8');
     }
   }
+  if (tier === 'full') return bytes;
   // Tier footer (present whenever tier !== 'full'); sized on its longest
   // form — indexed, with the #211 gist-width note — and the pre-shed entry
   // count as an upper bound.
@@ -202,6 +222,12 @@ export interface ComposeOptions {
   budgetBytes: number;
   gistChars: number;
   hints: SurfaceHints;
+  /**
+   * #305 F54: the page is text (MCP, the CLI without -p): a value's further
+   * lines print indented and a carriage return breaks a line (indentValue),
+   * and the budget sizes them so. -p and --json print values as stored.
+   */
+  textPage?: boolean | undefined;
   /** Surface-specific fixed bytes outside the shared estimate (MCP header line). */
   extraOverheadBytes?: number | undefined;
   /** Store files that exist but do not parse (#215). Rendered first, counted against the budget. */
@@ -307,7 +333,7 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
     if (!threadSummariesOf(id).has(foldReplyKey(HANDOFF_KEY))) return [];
     return threadFor(id, HANDOFF_KEY).replies
       .filter(r => r.type === 'note')
-      .map(r => ({ text: r.text, created: r.created, by: r.by }));
+      .map(r => ({ text: r.text, created: r.created, by: r.by, ...(r.keptAside === true && { keptAside: true as const }) }));
   } catch (err) {
     debug(`no handoff notes: ${String(err)}`);
     return [];
@@ -316,8 +342,9 @@ export function handoffNotes(scope: Scope | undefined): HandoffNote[] {
 
 /**
  * The open questions of a front page in `scope` (#226), in front-page order:
- * the committed questions of the keys it lists (`keys`), from their threads
- * as `threads` (threadLookup) finds them; and this machine's misses in the
+ * the committed questions of the keys it lists (`keys`), and of the handoff
+ * key when none of them folds to it (a handoff thread needs no post, #305
+ * F55), from their threads as `threads` (threadLookup) finds them; and this machine's misses in the
  * store the page reads — its project, or the global store alone (`-G`, or no
  * project) — that the store does not answer now: no entry at the key, none
  * under it, and no alias by that name, in the view a default read of that
@@ -333,9 +360,16 @@ export function openQuestionsFor(
   if (threads) {
     try {
       const listed: [string, ThreadSummary][] = [];
+      const handoff = foldReplyKey(HANDOFF_KEY);
+      let handoffListed = false;
       for (const k of keys) {
+        if (!handoffListed && foldReplyKey(k) === handoff) handoffListed = true;
         const t = threads(k);
         if (t && t.openQuestions > 0) listed.push([k, t]);
+      }
+      if (!handoffListed) {
+        const t = threads(HANDOFF_KEY);
+        if (t && t.openQuestions > 0) listed.push([HANDOFF_KEY, t]);
       }
       found.push(...replyQuestions(listed, now));
     } catch (err) {
@@ -418,13 +452,31 @@ export function handoffGetHint(hints: SurfaceHints, scope: Scope | undefined): s
   }
 }
 
-/** The handoff banner of a front page: the post and the notes, the others gisted as index lines are. */
+/**
+ * The key a front page reads the handoff post from (#305 F56): HANDOFF_KEY
+ * when an entry is stored so; else the one key that folds to it
+ * (`CONTEXT.NEXT_SESSION`), whose thread is the handoff thread already.
+ * Several such keys and none exact: none of them is the post, and each
+ * stays an entry line. Returns HANDOFF_KEY when there is no post.
+ */
+export function handoffPostKey(flat: Record<string, string>): string {
+  if (Object.hasOwn(flat, HANDOFF_KEY)) return HANDOFF_KEY;
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const spelled = Object.keys(flat).filter(k => foldReplyKey(k) === handoff);
+  return spelled.length === 1 ? spelled[0] : HANDOFF_KEY;
+}
+
+/** The handoff banner of a front page: the post (under `postKey`) and the notes, the others gisted as index lines are. */
 function handoffBannerOf(flat: Record<string, string>, meta: Record<string, number>, notes: readonly HandoffNote[] | undefined,
-  gistChars: number, getHint: string): HandoffBanner | undefined {
+  gistChars: number, getHint: string, postKey: string, textPage: boolean): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
     gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
+    // #305 F58, F82: a leading note or post that holds ciphertext, masked as `get` masks it.
+    show: shownReplyText,
     getHint,
+    postKey,
+    breakAtCr: textPage,
   });
 }
 
@@ -435,11 +487,12 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // when the banner shows it, so the content isn't duplicated: it leads, or
   // a newer note does and the post is one of the earlier lines. A post the
   // banner does not show stays an ordinary entry line, so nothing is hidden.
+  const postKey = handoffPostKey(flat);
   const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars,
-    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY));
+    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY), postKey, opts.textPage === true);
   const entries: Record<string, string> = { ...flat };
   const handoffValue = handoff?.value;
-  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
+  if (handoff?.showsPost) delete entries[postKey];
 
   const unreadable = opts.unreadable ?? [];
   const unreadableLines = bootstrapUnreadableLines(unreadable);
@@ -493,10 +546,12 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // priority order.
   if (opts.tier !== 'full') {
     const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
+    // Sized as printed (#305 F54): a text page indents a value's further lines.
+    const shown = (text: string): string => (opts.textPage === true ? indentValue(text) : text);
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
-      if (k in full) display[k] = full[k];
-      else if (k in index) display[k] = formatIndexText(index[k]);
+      if (Object.hasOwn(full, k)) display[k] = shown(full[k]);
+      else if (Object.hasOwn(index, k)) display[k] = shown(formatIndexText(index[k]));
     }
     const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
@@ -517,7 +572,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
 
     const demotion = demoteToFitBudget(
-      display, Object.keys(full), (k) => formatIndexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes);
+      display, Object.keys(full), (k) => shown(formatIndexText(indexOf(fullRaw[k]))), ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of demotion.demotedKeys) {
       index[k] = indexOf(fullRaw[k]);
       delete full[k];
@@ -527,7 +582,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     // Narrowed entries are written back into `index`: the lines and the JSON
     // index render from it, not from the sizing map.
     const shrink = shrinkIndexToFitBudget(
-      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars);
+      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars, shown);
     Object.assign(index, shrink.narrowed);
     gistChars = shrink.gistChars;
     if (gistChars !== opts.gistChars) {
@@ -539,9 +594,9 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       }));
     }
 
-    const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes);
+    const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of Object.keys(shrink.display)) {
-      if (!(k in drop.kept)) {
+      if (!Object.hasOwn(drop.kept, k)) {
         delete full[k];
         delete index[k];
       }
@@ -550,7 +605,8 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     pathologicalOverflow = drop.pathologicalOverflow;
   }
 
-  const order = Object.keys(entries).filter(k => k in full || k in index);
+  // Object.hasOwn throughout: a key may be named `toString` (context.prototypeKeys).
+  const order = Object.keys(entries).filter(k => Object.hasOwn(full, k) || Object.hasOwn(index, k));
   const replies: Record<string, FrontPageThread> = {};
   for (const k of order) if (Object.hasOwn(threads, k)) replies[k] = threads[k];
   const gistShrunk = gistChars !== opts.gistChars;
@@ -595,7 +651,7 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
   return payload.order.map(k => {
     const ageTag = getStalenessTag(k, meta);
     const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
-    return k in payload.full
+    return Object.hasOwn(payload.full, k)
       ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
       : { key: k, text: formatIndexText(payload.index[k]), ageTag, replyTag, kind: 'index' as const };
   });
@@ -605,8 +661,15 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
 export function contextNotices(payload: ContextPayload, hints: SurfaceHints): string[] {
   const notices: string[] = [];
   if (payload.demoted.length > 0) notices.push(formatDemoteNotice(payload.demoted, hints.get));
-  if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed));
-  if (payload.pathologicalOverflow) notices.push(PATHOLOGICAL_OVERFLOW_NOTICE);
+  // #305: each surface names its own commands.
+  if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed, hints.get, hints.fetchFull));
+  if (payload.pathologicalOverflow) {
+    // #305 F89: name what is still on the page, the namespaces of its entries
+    // in page order; the handoff post is named at the end either way.
+    const left = [...new Set(payload.order.filter(k => k.toLowerCase() !== HANDOFF_KEY)
+      .map(k => (k.includes('.') ? `${k.slice(0, k.indexOf('.'))}.*` : k)))];
+    notices.push(pathologicalOverflowNotice(hints.page, hints.configSet, left));
+  }
   return notices;
 }
 
@@ -615,11 +678,12 @@ export function formatContextFooter(payload: ContextPayload, hints: SurfaceHints
   if (payload.tier === 'full') return undefined;
   const nFull = Object.keys(payload.full).length;
   const nIndex = Object.keys(payload.index).length;
+  const entries = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
   if (nIndex === 0) {
-    return `[tier: ${payload.tier} (${nFull} entries) — ${hints.full} for complete context]`;
+    return `[tier: ${payload.tier} (${entries(nFull)}) — ${hints.full} for complete context]`;
   }
   const width = payload.gistShrunk ? gistNote(payload.gistChars) : '';
-  return `[tier: ${payload.tier} (${nFull + nIndex} entries: ${nFull} in full, ${nIndex} indexed${width}) — open an entry with ${hints.get}, or ${hints.full} for everything]`;
+  return `[tier: ${payload.tier} (${entries(nFull + nIndex)}: ${nFull} in full, ${nIndex} indexed${width}) — open an entry with ${hints.get}, or ${hints.full} for everything]`;
 }
 
 /** Per-call guardrail/telemetry signals for a composed payload (#100/#188). */
@@ -656,12 +720,16 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
       ageDays: payload.handoff.ageDays,
       stale: payload.handoff.isStale,
       ...(payload.handoff.by !== undefined && { by: payload.handoff.by }),
+      // #305 F48: every handoff is dated in the future, and the nearest leads; it has no age.
+      ...(payload.handoff.future && { future: true }),
       ...(payload.handoff.earlier.length > 0 && {
         earlier: payload.handoff.earlier.map(e => ({
           from: e.from,
           created: new Date(e.created).toISOString(),
           ...(e.by !== undefined && { by: e.by }),
           gist: e.gist,
+          // #305 F48: dated past the skew allowance, so it does not lead.
+          ...(e.future && { future: true }),
         })),
       }),
       ...(payload.handoff.earlierMore > 0 && { earlierMore: payload.handoff.earlierMore }),
@@ -733,14 +801,17 @@ export function computeContextSizes(
   tier: ContextTier,
   overheadBytes = 0,
   gistChars: number = resolveGistChars(),
+  tagOf: (k: string) => string = () => '',
 ): ContextSizeReport {
   const pinned = resolvePinnedNamespaces(flat);
   const { full, rest } = partitionByTier(flat, tier, pinned.prefixes);
   const byNs = new Map<string, { entries: number; bytes: number; shape: 'full' | 'index' }>();
   let totalBytes = 0;
   const add = (k: string, text: string, shape: 'full' | 'index'): void => {
-    // Byte cost as rendered in a bootstrap response: "key: text\n".
-    const bytes = Buffer.byteLength(`${k}: ${text}\n`, 'utf8');
+    // Byte cost as rendered in a bootstrap response: "key: text\n", the
+    // text page's (#305 F54: a value's further lines indented), with the
+    // tags the line prints after it (#305 F108).
+    const bytes = Buffer.byteLength(`${k}: ${indentValue(text)}${tagOf(k)}\n`, 'utf8');
     const ns = namespaceOf(k);
     const agg = byNs.get(ns) ?? { entries: 0, bytes: 0, shape };
     agg.entries += 1;
@@ -771,9 +842,11 @@ export function computeContextSizes(
 /**
  * Build the size report the way the real bootstrap accounts for itself:
  * handoff banner bytes move from the entry list to the overhead estimate
- * (mirroring the HANDOFF_KEY drop in composeContext), and `fitsBudget`
+ * (mirroring the post's drop in composeContext), and `fitsBudget`
  * answers "would a bootstrap at this tier demote, shorten gists, or shed?" — the same
- * `entries + fixed overhead <= budget` check the budget step runs.
+ * `entries + fixed overhead <= budget` check the budget step runs. At
+ * `full`, which bypasses the budget, the overhead is still the banner, the
+ * aliases and every question (#305 F57), and `fitsBudget` is true.
  */
 export function computeContextSizeReport(
   flat: Record<string, string>,
@@ -781,43 +854,98 @@ export function computeContextSizeReport(
   scope?: Scope,
   hints: SurfaceHints = cliHints(),
 ): ContextSizeReport {
-  if (tier === 'full') return computeContextSizes(flat, tier);
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
-  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope));
+  const postKey = handoffPostKey(flat);
+  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope), postKey, true);
   const aliases = loadAliases(scope);
   const entries = handoff?.showsPost ? { ...flat } : flat;
-  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
+  if (handoff?.showsPost) delete entries[postKey];
   const pinned = resolvePinnedNamespaces(entries);
   const { full, rest } = partitionByTier(entries, tier, pinned.prefixes);
   const entryCount = Object.keys(full).length + Object.keys(rest).length;
-  // The open questions as listed (#226): the bootstrap collapses them before
-  // anything else when it does not fit, so a page that EXCEEDs here may only
-  // lose its question list.
-  const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threadLookup(scope));
+  // The open questions as listed (#226), every one at full: the bootstrap
+  // collapses them before anything else when it does not fit, so a page
+  // that EXCEEDs here may only lose its question list.
+  const threads = threadLookup(scope);
+  const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threads);
   const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints)
-    + questionSectionBytes(questionSectionLines(questions));
-  const report = computeContextSizes(entries, tier, overhead);
+    + questionSectionBytes(tier === 'full' ? questionSectionLines(questions, questions.length) : questionSectionLines(questions));
+  // #305 F108: each line with the tags it prints, the age tag and the reply
+  // tag, at every tier, as composeContext sizes and prints them.
+  const tagOf = (k: string): string => {
+    const t = threads?.(k);
+    return getStalenessTag(k, meta) + (t ? formatReplyTag(isFoldDue(k, t, pinned.prefixes) ? { ...t, due: true } : t) : '');
+  };
+  const report = computeContextSizes(entries, tier, overhead, resolveGistChars(), tagOf);
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
+}
+
+/** "entry" for one, "entries" otherwise, padded so the table's columns stay aligned (#305 F71). */
+function entriesWord(n: number): string {
+  return (n === 1 ? 'entry' : 'entries').padEnd(7);
 }
 
 export function formatContextSizeReport(report: ContextSizeReport): string {
   const lines = [`Context size (tier: ${report.tier}):`];
   for (const n of report.namespaces) {
     const shape = n.shape === 'index' ? '  (index)' : '';
-    lines.push(`  ${n.ns.padEnd(14)} ${String(n.entries).padStart(4)} entries  ${String(n.bytes).padStart(8)}B${shape}`);
+    lines.push(`  ${n.ns.padEnd(14)} ${String(n.entries).padStart(4)} ${entriesWord(n.entries)}  ${String(n.bytes).padStart(8)}B${shape}`);
   }
-  lines.push(`  ${'total'.padEnd(14)} ${String(report.totalEntries).padStart(4)} entries  ${String(report.totalBytes).padStart(8)}B`);
+  lines.push(`  ${'total'.padEnd(14)} ${String(report.totalEntries).padStart(4)} ${entriesWord(report.totalEntries)}  ${String(report.totalBytes).padStart(8)}B`);
   if (report.tier !== 'full') {
     lines.push(`Pinned (rendered in full): ${report.pinned.join(', ')}`);
   }
   lines.push(report.tier === 'full'
-    ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget)`
+    ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget) — entries + ~${report.overheadBytes}B overhead`
     : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit'
       : report.questions !== undefined
         // The section collapses first when that makes it shorter (review of #332, R4).
         ? 'EXCEED the budget; a bootstrap at this tier will collapse its open questions to one line, demote, shorten gists, or shed'
         : 'EXCEED the budget; a bootstrap at this tier will demote, shorten gists, or shed'}`);
   return lines.join('\n');
+}
+
+// ── A front page with nothing to list (#305 F55, F63) ────────────────
+
+/**
+ * What a front page that lists nothing says instead of "No entries stored"
+ * when the store does hold something: the handoff thread with no post,
+ * which `get` opens (a reply other than a note or a question, a question at
+ * `essential` or past its age); and at `essential`, entries none of which is
+ * in a pinned namespace. One line per fact; empty when neither holds, and
+ * the caller says "No entries stored". No line holds an MCP miss phrase:
+ * the store is not empty. Never fails the bootstrap.
+ */
+export function emptyPageLines(flat: Record<string, string>, tier: ContextTier, scope: Scope | undefined, hints: SurfaceHints): string[] {
+  const lines: string[] = [];
+  const thread = handoffThreadLine(scope, hints);
+  if (thread !== undefined) lines.push(thread);
+  if (tier === 'essential') {
+    const pinned = resolvePinnedNamespaces(flat);
+    const keys = Object.keys(flat);
+    if (keys.length > 0 && !keys.some(k => pinned.prefixes.some(p => k.startsWith(p)))) {
+      const others = keys.length === 1 ? '1 other entry' : `${keys.length} other entries`;
+      lines.push(`No pinned entries (${pinned.namespaces.join(', ')}); ${others}: ${hints.standard} to list ${keys.length === 1 ? 'it' : 'them'}.`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The line naming the handoff thread when the page shows no banner (#305
+ * F55): `context.next_session has no post, and 1 reply: open it with …`.
+ * Undefined when the thread has no reply. Never fails the bootstrap.
+ */
+export function handoffThreadLine(scope: Scope | undefined, hints: SurfaceHints): string | undefined {
+  try {
+    const t = threadSummariesOf(handoffStoreOf(scope)).get(foldReplyKey(HANDOFF_KEY));
+    if (t === undefined || t.count === 0) return undefined;
+    const replies = t.count === 1 ? '1 reply: open it' : `${t.count} replies: open them`;
+    return `${HANDOFF_KEY} has no post, and ${replies} with ${handoffGetHint(hints, scope)}.`;
+  } catch (err) {
+    debug(`no handoff thread line: ${String(err)}`);
+    return undefined;
+  }
 }
 
 // ── What a merge left in the store (#305 L42, L44) ───────────────────
@@ -903,6 +1031,7 @@ export function showContext(options: ContextOptions = {}): void {
     budgetBytes: resolveBootstrapBudget(),
     gistChars: resolveGistChars(),
     hints,
+    textPage: !options.plain && !isJsonMode(),
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
     threads,
@@ -911,10 +1040,13 @@ export function showContext(options: ContextOptions = {}): void {
     questions: tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(flat), threads),
   });
 
-  if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
-    && payload.questionLines.length === 0) {
+  // #305 F75: a page the budget emptied is no empty store: its notices and footer say what was shed.
+  const nothingListed = !payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0
+    && payload.unreadable.length === 0 && payload.questionLines.length === 0;
+  if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
     if (!options.plain) {
-      console.log(color.gray(`No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
+      const lines = emptyPageLines(flat, tier, scope, hints);
+      console.log(color.gray(lines.length > 0 ? lines.join('\n') : `No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
     }
     return;
   }
@@ -984,7 +1116,7 @@ export function showContext(options: ContextOptions = {}): void {
     if (options.plain) {
       console.log(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
     } else {
-      console.log(`${color.cyan(line.key)}: ${line.text}${line.ageTag ? color.yellow(line.ageTag) : ''}${line.replyTag ? color.gray(line.replyTag) : ''}`);
+      console.log(`${color.cyan(line.key)}: ${indentValue(line.text)}${line.ageTag ? color.yellow(line.ageTag) : ''}${line.replyTag ? color.gray(line.replyTag) : ''}`);
     }
   }
 
@@ -995,11 +1127,13 @@ export function showContext(options: ContextOptions = {}): void {
     } else {
       console.log('Aliases:');
     }
+    // #305 F83: a name holding a control character spelled `$'…'`, --plain
+    // included: raw, it printed lines and terminal escapes of its own.
     for (const [a, t] of Object.entries(aliases)) {
       if (options.plain) {
-        console.log(`  ${a} -> ${t}`);
+        console.log(`  ${spelledName(a)} -> ${spelledName(t)}`);
       } else {
-        console.log(`  ${color.green(a)} ${color.gray('->')} ${color.yellow(t)}`);
+        console.log(`  ${color.green(spelledName(a))} ${color.gray('->')} ${color.yellow(spelledName(t))}`);
       }
     }
   }
@@ -1020,6 +1154,13 @@ export function showContext(options: ContextOptions = {}): void {
     for (const n of notices) {
       console.log(options.plain ? n : color.yellow(n));
     }
+  }
+
+  // #305 F75: a page the budget emptied still names the handoff thread with no post (F55).
+  const thread = nothingListed ? handoffThreadLine(scope, hints) : undefined;
+  if (thread !== undefined) {
+    console.log('');
+    console.log(options.plain ? thread : color.gray(thread));
   }
 
   const footer = formatContextFooter(payload, hints);

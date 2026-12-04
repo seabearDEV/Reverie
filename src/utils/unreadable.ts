@@ -14,6 +14,8 @@
 import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
+import { inWorkTree, workTreeTop } from './gitIndex';
+import { splitConflict } from './conflictSides';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -73,6 +75,62 @@ export function displayPath(p: string): string {
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
 }
 
+/**
+ * A key or a path as one word of a command the user pastes (#305 F23): as
+ * it is when every character is plain, else in POSIX single quotes, so a
+ * key such as `a b;echo x` is one argument and runs nothing.
+ */
+export function shellWord(s: string): string {
+  // #305 R2: a leading `=` is zsh's `=command` expansion.
+  return /^[\p{L}\p{M}\p{N}@%+=:,./_-]+$/u.test(s) && !s.startsWith('=') ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * `<cmd> <key><rest><opts>` as a command that runs (#305 R2): a key that
+ * starts with `-` would be read as an option, so it goes after `--`, the
+ * options before it. `opts` are options (` --keep ours`), `rest` the words
+ * after the key (` <value>`).
+ */
+export function keyCommand(cmd: string, key: string, opts = '', rest = ''): string {
+  return key.startsWith('-') ? `${cmd}${opts} -- ${shellWord(key)}${rest}` : `${cmd} ${shellWord(key)}${rest}${opts}`;
+}
+
+/**
+ * `git <verb> <files>` for the user to paste (#305 F23, F51), each path one
+ * word. From a working directory outside the work tree the files are in
+ * (a project named by RVR_PROJECT or reached through a link, a global
+ * store in a repository of its own), git would refuse their paths:
+ * `git -C <dir> <verb> ./<name>` instead, the form #338 uses, its paths
+ * relative to the first file's directory. `verb` may carry options
+ * (`checkout --ours --`).
+ */
+export function gitCommand(verb: string, files: string[]): string {
+  const dir = path.dirname(files[0]);
+  if (cwdOutsideWorkTree(dir)) {
+    return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => shellWord(`./${path.relative(dir, f)}`)).join(' ')}`;
+  }
+  // #305 R2: a path git would read as an option, from inside the store directory, as `./-…`.
+  return `git ${verb} ${files.map(f => shellWord(displayPath(f).startsWith('-') ? `./${displayPath(f)}` : displayPath(f))).join(' ')}`;
+}
+
+/**
+ * Whether git started in the working directory finds another work tree than
+ * the one `dir` is in: the cwd is outside it, or in a repository nested in it
+ * (a submodule, a clone under `vendor/`; #305 R1), and git there would refuse
+ * the store's paths. False when `dir` is in none.
+ */
+function cwdOutsideWorkTree(dir: string): boolean {
+  const top = workTreeTop(dir);
+  if (top === undefined) return false;
+  let cwd: string;
+  try {
+    cwd = fs.realpathSync(process.cwd());
+  } catch {
+    return false;
+  }
+  return workTreeTop(cwd) !== top;
+}
+
 function subject(f: UnreadableFile): string {
   if (f.kind === 'entry') return `entry '${f.key ?? path.basename(f.path, '.json')}'`;
   if (f.kind === 'reply') return f.key !== undefined ? `a reply to '${f.key}'` : 'the replies directory';
@@ -115,33 +173,135 @@ export function resolutionHint(f: UnreadableFile): string {
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
-/** A conflict `resolve` settles: an entry or a sidecar. A reply file never conflicts unless edited by hand: git's whole-file way. */
+/**
+ * A conflict `resolve` settles: an entry or a sidecar. A reply file never
+ * conflicts unless edited by hand: git's whole-file way. Outside a git work
+ * tree there is no `git add` to name, and `resolve` keeps no side of an
+ * entry or an alias map, whose sides only the markers give there (#305
+ * F53, F72).
+ */
 function conflictHint(f: UnreadableFile): string {
   const p = displayPath(f.path);
   const bin = getBinaryName();
-  const g = inGlobalStore(f) ? ' -G' : '';
+  const global = inGlobalStore(f);
+  const g = global ? ' -G' : '';
+  const outside = !inWorkTree(path.dirname(f.path));
+  const add = `\`${gitCommand('add', [f.path])}\``;
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
-    return `Which side to keep is the user's call: \`${bin} resolve${g} ${key}\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
-      + `keeps one and saves the other as a note in its thread; then \`git add ${p}\`.`;
+    // #305 F110: outside a git work tree `resolve` reads the sides from the markers alone. Where they give
+    // no two entries it refuses (it has no sides to show): the way out that works. In a work tree it reads git's stages.
+    if (outside && !markerSidesAreEntries(f.path)) {
+      return `Its conflict markers do not give two valid store files. Which side to keep is the user's call: ${outsideWorkTreeWayOut('entry', key, global, p)}.`;
+    }
+    if (outside) {
+      return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
+        + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
+    }
+    // #305 R2: `--keep` after a key that starts with `-` would follow `--`: named whole.
+    const keep = key.startsWith('-') ? keyCommand(`${bin} resolve${g}`, key, ' --keep ours') : '--keep ours';
+    return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, and \`${keep}\` (or \`theirs\`) `
+      + `keeps one and saves the other as a note in its thread; then ${add}.`;
   }
   if (f.kind === 'aliases') {
+    if (outside) {
+      return `Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve${g} _aliases\` does not merge it): `
+        + `${outsideWorkTreeWayOut('aliases', undefined, global, p)}.`;
+    }
     return `\`${bin} resolve${g} _aliases\` merges both sides (where they disagree, which side wins is the user's call: \`--keep ours\` or \`theirs\`); `
-      + `then \`git add ${p}\`.`;
+      + `then ${add}.`;
   }
-  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag; then \`git add ${p}\`.`;
-  return gitConflictHint(p);
+  if (f.kind === 'confirm') return `\`${bin} resolve${g} _confirm\` merges both sides, keeping every flag${outside ? '' : `; then ${add}`}.`;
+  // #305 R3: a reply outside a git work tree: no `git checkout` to name.
+  if (outside) return `Which side to keep is the user's call: ${outsideWorkTreeWayOut('reply', undefined, global, p)}.`;
+  return gitConflictHint(f.path);
 }
 
-function gitConflictHint(p: string): string {
-  return `Which side to keep is the user's call: \`git checkout --ours -- ${p}\` (or \`--theirs\`), then \`git add ${p}\`.`;
-}
-
-/** The fix for conflicts named in one list: `resolve`, by key or sidecar name. */
-function sharedConflictHint(): string {
+/**
+ * #305 F72: outside a git work tree, the way out of a conflict that
+ * `resolve` does not settle there, by hand and through the store. A
+ * confirmation list is edited, never deleted: every entry it flags would
+ * then run unasked.
+ */
+export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', key: string | undefined, global: boolean): string {
   const bin = getBinaryName();
-  return `Which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file, `
-    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`.`;
+  const g = global ? ' -G' : '';
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`}\``;
+  if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
+  if (kind === 'reply') return 'restore it from a backup, or delete it by hand (a reply is a file of its own: nothing else goes with it)';
+  return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
+}
+
+/**
+ * #305 F53: outside a git work tree, how to keep a side of an entry or an
+ * alias map, which `resolve` reads there only from the markers, or of a reply
+ * (R3), which it does not read: the version control that tracks the store,
+ * else by hand.
+ */
+export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases' | 'reply', key: string | undefined, global: boolean, p: string): string {
+  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${shellWord(p)}\` (or \`--theirs\`), `
+    + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
+}
+
+/**
+ * Whether the conflict markers in the entry file at `file` split into two
+ * sides that each read as an entry (the test resolve's own parse makes).
+ * True when the file cannot be read, so the hint is as before.
+ */
+function markerSidesAreEntries(file: string): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return true;
+  }
+  const sides = splitConflict(raw);
+  if (sides === undefined) return false;
+  const isEntry = (text: string): boolean => {
+    try {
+      const v: unknown = JSON.parse(text);
+      return typeof v === 'object' && v !== null && 'value' in v;
+    } catch {
+      return false;
+    }
+  };
+  return isEntry(sides.ours) && isEntry(sides.theirs);
+}
+
+function gitConflictHint(file: string): string {
+  return `Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [file])}\` (or \`--theirs\`), then \`${gitCommand('add', [file])}\`.`;
+}
+
+/**
+ * The fix for conflicts named in one list: `resolve`, by key or sidecar name.
+ * #305 F53: outside a git work tree `resolve` keeps no side of an entry and
+ * merges no alias map, so there the fix is the way out conflictHint names;
+ * a list with files on both sides of that line says which holds where.
+ */
+function sharedConflictHint(files: UnreadableFile[]): string {
+  const bin = getBinaryName();
+  const sided = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
+  const inTree = sided.filter(f => inWorkTree(path.dirname(f.path)));
+  const outside = sided.length - inTree.length;
+  // #305 F93: a file of the global store is resolved with -G.
+  const g = inTree.some(inGlobalStore) ? ', with -G in the global store' : '';
+  // #305 F93: a store in a work tree the cwd is outside of (a global store in
+  // a repository of its own) is added with `git -C`, as gitCommand names it.
+  const dirs = [...new Set(inTree.map(f => path.dirname(f.path)))];
+  const away = dirs.filter(cwdOutsideWorkTree);
+  const near = away.length === 0 || away.length < dirs.length;
+  const add = [
+    ...(near ? ['`git add <file>`'] : []),
+    ...away.map(d => `\`git -C ${shellWord(displayPath(d))} add ./<file>\`${near || away.length > 1 ? ` for a file in ${displayPath(d)}` : ''}`),
+  ].join(', or ');
+  const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`${g}) shows both sides of a conflicted file, `
+    + `and \`--keep ours\` (or \`theirs\`) settles it; then ${add}`;
+  if (outside === 0) return `Which side to keep is the user's call: ${settles}.`;
+  const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+    + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+    + `with none, for an entry, ${byHandWayOut('entry', undefined, false)}; for the alias map, ${byHandWayOut('aliases', undefined, false)} (with -G in the global store)`;
+  if (outside === sided.length) return `Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`;
+  return `Which side to keep is the user's call. In a git work tree, ${settles}. Outside one, ${neither}.`;
 }
 
 /**
@@ -167,7 +327,7 @@ function inGlobalStore(f: UnreadableFile): boolean {
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
-  if (f.kind === 'entry') return `\`${bin} rm${g} ${f.key ?? path.basename(f.path, '.json')}\``;
+  if (f.kind === 'entry') return `\`${keyCommand(`${bin} rm${g}`, f.key ?? path.basename(f.path, '.json'))}\``;
   return `\`${bin} data reset ${f.kind}${g}\`, which empties it`;
 }
 
@@ -186,10 +346,12 @@ function readHint(lead: string, it: string): string {
  * the git commands do nothing for a file that is merely invalid.
  */
 function sharedHints(files: UnreadableFile[]): string[] {
+  // #305 F93: one file of a kind is "it", not "each".
+  const each = (reason: UnreadableReason): string => (files.filter(f => f.reason === reason).length === 1 ? 'it' : 'each');
   const hints: [UnreadableReason, string, string][] = [
-    ['conflict', 'With conflict markers', sharedConflictHint()],
-    ['parse', 'Not a valid store file', restoreHint('Restore each', `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
-    ['read', 'Not a regular file', readHint('Replace each', 'it')],
+    ['conflict', 'With conflict markers', sharedConflictHint(files)],
+    ['parse', 'Not a valid store file', restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
+    ['read', 'Not a regular file', readHint(`Replace ${each('read')}`, 'it')],
   ];
   const present = hints.filter(([reason]) => files.some(f => f.reason === reason));
   if (present.length === 1) return [present[0][2]];
@@ -278,7 +440,7 @@ export class StoreUnreadableError extends Error {
  * resolved, its error is the precise one and propagates), and re-word a
  * failure there as the refused write it is.
  */
-export function readForWrite<T, S>(read: (scope: S | undefined) => T, scope: S | undefined, writeScope: () => S): T {
+export function readForWrite<T, S>(read: (scope: S | undefined) => T | undefined, scope: S | undefined, writeScope: () => S): T | undefined {
   try {
     return read(scope);
   } catch (err) {
@@ -288,10 +450,24 @@ export function readForWrite<T, S>(read: (scope: S | undefined) => T, scope: S |
       return read(target);
     } catch (inner) {
       if (inner instanceof StoreUnreadableError && inner.attempted === 'read') {
+        // #305 F66 (owner decision 2026-12-04): a symbolic link in the
+        // entry's place is unreadable to every read, and a write replaces
+        // the link, never its target (#159, #283): it holds nothing to lose.
+        if (inner.files.every(isSymlinkedEntry)) return undefined;
         throw new StoreUnreadableError(inner.files, 'write');
       }
       throw inner;
     }
+  }
+}
+
+/** An entry file the store did not read because it is a symbolic link (#159). */
+function isSymlinkedEntry(f: UnreadableFile): boolean {
+  if (f.kind !== 'entry' || f.reason !== 'read') return false;
+  try {
+    return fs.lstatSync(f.path).isSymbolicLink();
+  } catch {
+    return false;
   }
 }
 

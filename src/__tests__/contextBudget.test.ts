@@ -2,7 +2,7 @@ import {
   shedToFitBudget,
   formatShedNotice,
   entryRenderBytes,
-  PATHOLOGICAL_OVERFLOW_NOTICE,
+  pathologicalOverflowNotice,
   gistOf,
   indexEntryOf,
   formatIndexText,
@@ -197,11 +197,22 @@ describe('formatShedNotice', () => {
   });
 });
 
-describe('PATHOLOGICAL_OVERFLOW_NOTICE', () => {
+describe('pathologicalOverflowNotice', () => {
   it('names the config key + recovery actions', () => {
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('bootstrap_max_response_bytes');
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('reverie_config_set');
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('warning');
+    const notice = pathologicalOverflowNotice('reverie_context payload', 'reverie_config_set', ['project.*']);
+    expect(notice).toContain('bootstrap_max_response_bytes');
+    expect(notice).toContain('reverie_config_set');
+    expect(notice).toContain('warning');
+  });
+
+  it('names what is still on the page, never-shed namespaces as any other; none leaves the handoff (#305 F89)', () => {
+    const tail = (left: string[]) => pathologicalOverflowNotice('p', 'c', left).replace(/^.* or audit /, '');
+    expect(tail(['project.*'])).toBe('project.* and context.next_session for over-long entries.]');
+    expect(tail(['commands.*', 'deps.*', 'project.*', 'conventions.*']))
+      .toBe('commands.*, deps.*, project.*, conventions.*, and context.next_session for over-long entries.]');
+    expect(tail([])).toBe('context.next_session for over-long entries.]');
+    expect(tail(['api.*'])).toBe('api.* and context.next_session for over-long entries.]');
+    expect(tail(['project.*', 'notes.*', 'top'])).toBe('project.*, notes.*, top, and context.next_session for over-long entries.]');
   });
 });
 
@@ -408,5 +419,25 @@ describe('shrinkIndexToFitBudget (#211)', () => {
     const fits = sizeOf(displayAt(160), tag) + 300;
     expect(shrinkIndexToFitBudget(displayAt(160), keys, entryAt, tag, 300, fits, 160).gistChars).toBe(160);
     expect(shrinkIndexToFitBudget(displayAt(160), keys, entryAt, tag, 300, fits - 1, 160).gistChars).toBe(80);
+  });
+});
+
+// #305: each surface's notices name its own commands; MCP's text is unchanged.
+describe('contextNotices names the surface\'s commands', () => {
+  it('MCP keeps its text; the CLI names rvr commands', async () => {
+    const { contextNotices, MCP_HINTS, cliHints } = await import('../commands/context');
+    const payload = {
+      demoted: [], shed: [{ label: 'files.*', keys: ['files.a'], bytes: 300 }], pathologicalOverflow: true,
+      order: ['project.name'],
+    } as unknown as Parameters<typeof contextNotices>[0];
+    expect(contextNotices(payload, MCP_HINTS)).toEqual([
+      '[trimmed: files.* (1 entry, 300B) — fetch via reverie_get <key> or reverie_context tier:"full"]',
+      '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. ' +
+        'Increase bootstrap_max_response_bytes (reverie_config_set) or audit project.* and context.next_session for over-long entries.]',
+    ]);
+    const cli = contextNotices(payload, cliHints());
+    expect(cli[0]).toMatch(/^\[trimmed: files\.\* \(1 entry, 300B\) — fetch via \S+ get <key> or \S+ context --tier full\]$/);
+    expect(cli[1]).toMatch(/^\[warning: \S+ context output still exceeds budget .*Increase bootstrap_max_response_bytes \(\S+ config set\) or audit/);
+    expect(cli.join('\n')).not.toContain('reverie_');
   });
 });

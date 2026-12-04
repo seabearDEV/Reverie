@@ -2,8 +2,9 @@ import { debug } from './utils/debug';
 import { Scope, loadAliasMap, saveAliasMap, updateAliasMap, updateStore, loadAliasMapMerged, hasProjectStore, loadEntries } from './store';
 import { assertAliasNamesFree, assertNoAliasHides, aliasesOverEntries, entryKeysIn, otherStoreEntryKeys, type AliasOverEntry, type StoreAliases } from './utils/aliasNames';
 import { isValidEntryKey } from './utils/directoryStore';
+import { jsonName, printableName, quotedName } from './utils/keyCollision';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
-import { assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
 import { flattenObject, storedKindAt } from './utils/objectPath';
 import { type AliasMap, type NameContext, type NameView, type Resolution, type StoreName, aliasListedIn, aliasTarget, aliasStoresSeen, aliasesPointingAt, aliasesSeen, defaultScopeInProject, readsProjectAliases, referenceContext, resolveName, typedContext, withAlias } from './utils/nameResolver';
 
@@ -62,6 +63,18 @@ export function unreadableAliasMapsFor(scope?: Scope): UnreadableFile[] {
   // are scanned: no new scan.
   return aliasStoresSeen(nameView(), typedContext(scope))
     .flatMap(store => listUnreadableFiles(store).filter(f => f.kind === 'aliases'));
+}
+
+/**
+ * #305 F6: L13's answer for every other command that looks a name typed with
+ * `scope` up and finds nothing: run (a chain's members with the scope their
+ * lookup had), rm, copy, rename, edit, reply, confirm set, confirm remove,
+ * the flag- or alias-only set, and their MCP tools. The name may be an alias in a map that cannot be
+ * read: STORE_UNREADABLE, never NOT_FOUND. Returns while every map is read.
+ */
+export function assertAliasMapsReadable(scope?: Scope): void {
+  const maps = unreadableAliasMapsFor(scope);
+  if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
 }
 
 /** What `written` means in `ctx`, as the stores stand now. */
@@ -129,8 +142,8 @@ export function globalAliasLeft(name: string, scope?: Scope): string | undefined
 /** What a default-scope alias removal says about a global alias of the name: refused when only the global store has it, a note when both do. `how`: the scope option on this surface. */
 export function globalAliasRemovalMessage(name: string, target: string, removed: boolean, how: string): string {
   return removed
-    ? `A global alias '${name}' (-> ${target}) still resolves here. To remove it too, pass ${how}.`
-    : `Alias '${name}' is a global alias (-> ${target}), not one of this project's, so nothing was removed. To remove it, pass ${how}.`;
+    ? `A global alias '${name}' (-> ${printableName(target)}) still resolves here. To remove it too, pass ${how}.`
+    : `Alias '${name}' is a global alias (-> ${printableName(target)}), not one of this project's, so nothing was removed. To remove it, pass ${how}.`;
 }
 
 /**
@@ -166,18 +179,30 @@ export interface AliasRefusal {
  * (L29), `__proto__` is no longer turned away as "already exists".
  */
 export function renameAliasAnswer(oldName: string, newName: string, scope: Scope | undefined, how: string): AliasRefusal | undefined {
-  if (!isValidEntryKey(newName)) return { message: `Invalid alias name: ${JSON.stringify(newName)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(newName)) return { message: `Invalid alias name: ${jsonName(newName)}`, code: 'INVALID_INPUT' };
   if (renameAlias(oldName, newName, scope)) return undefined;
   if (aliasListedIn(loadAliasMap(resolveScopeForWrite(scope)), oldName)) {
     return { message: `Alias '${newName}' already exists.`, code: 'INVALID_INPUT' };
   }
   const global = globalAliasLeft(oldName, scope);
-  if (global === undefined) return { message: `Alias '${oldName}' not found.`, code: 'NOT_FOUND' };
+  if (global === undefined) return { message: `Alias ${quotedName(oldName)} not found.`, code: 'NOT_FOUND' };
   return {
-    message: `Alias '${oldName}' is a global alias (-> ${global}), not one of this project's, so nothing was renamed. To rename it, pass ${how}.`,
+    message: `Alias '${oldName}' is a global alias (-> ${printableName(global)}), not one of this project's, so nothing was renamed. To rename it, pass ${how}.`,
     code: 'NOT_FOUND',
     alias: { name: oldName, scope: 'global', target: global },
   };
+}
+
+/**
+ * #305 F7: why `alias set` (and reverie_alias_set) cannot name `target`
+ * `alias`, decided before anything is read: a name or a target no key may
+ * have (setAlias's own check). INVALID_INPUT, as renameAliasAnswer answers
+ * such a new name; undefined when both may be keys.
+ */
+export function aliasSetRefusal(alias: string, target: string): AliasRefusal | undefined {
+  if (!isValidEntryKey(alias)) return { message: `Invalid alias name: ${jsonName(alias)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(target)) return { message: `Invalid alias target: ${jsonName(target)}`, code: 'INVALID_INPUT' };
+  return undefined;
 }
 
 /** A global alias a write to the project store left pointing at a key it moved or removed (#260, #305 L32/L33). */
@@ -229,11 +254,11 @@ export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'proje
   return left.map(({ alias, target, shadowedBy, reaches }) => {
     const only = `${asked} removes only this project's aliases`;
     const remedy = `To remove it too: ${removeAlias(alias)}.`;
-    const head = `The global alias '${alias}' still points at '${target}'`;
-    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${only}. ${remedy}`;
-    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${only}. ${remedy}`;
+    const head = `The global alias '${alias}' still points at ${quotedName(target)}`;
+    if (shadowedBy !== undefined) return `${head}. In this project the project's alias '${alias}' (-> ${printableName(shadowedBy)}) is read instead; ${only}. ${remedy}`;
+    if (reaches !== undefined) return `${head}, and in this project it now reaches the global ${reaches} ${quotedName(target)}: ${only}. ${remedy}`;
     // As the rename note says it: the alias may still mean something elsewhere.
-    return `${head}: ${only} (in another project '${target}' may be that project's own entry). ${remedy}`;
+    return `${head}: ${only} (in another project ${quotedName(target)} may be that project's own entry). ${remedy}`;
   });
 }
 
@@ -251,10 +276,10 @@ export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'proje
 // with INVALID_INPUT (a KeyCollisionError).
 export function setAlias(alias: string, path: string, scope?: Scope  ): void {
   if (!isValidEntryKey(alias)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(alias)}`);
+    throw new Error(`Invalid alias name: ${jsonName(alias)}`);
   }
   if (!isValidEntryKey(path)) {
-    throw new Error(`Invalid alias target: ${JSON.stringify(path)}`);
+    throw new Error(`Invalid alias target: ${jsonName(path)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   const otherKeys = otherStoreEntryKeys(effectiveScope);
@@ -292,7 +317,7 @@ export function removeAlias(alias: string, scope?: Scope  ): boolean {
 // checks it first, and answers INVALID_INPUT).
 export function renameAlias(oldName: string, newName: string, scope?: Scope  ): boolean {
   if (!isValidEntryKey(newName)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(newName)}`);
+    throw new Error(`Invalid alias name: ${jsonName(newName)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   assertSidecarsWritable(() => effectiveScope, ['aliases']); // #215, as removeAlias
@@ -439,6 +464,18 @@ export function assertNoAliasHidesNow(keys: readonly string[], written: StoreNam
   if (hasProjectStore()) maps.push({ store: 'project', aliases: loadAliasMap('project') });
   maps.push({ store: 'global', aliases: loadAliasMap('global') });
   assertNoAliasHides(adding, maps);
+}
+
+/**
+ * #305 F8: the alias map of the store a write does not touch, named, for
+ * an import's check that no entry it adds is named by an alias. Read before
+ * the written store's lock, as otherStoreEntryKeys reads that store's keys.
+ * None when the global store is written and there is no project.
+ */
+export function otherStoreAliases(written: StoreName): StoreAliases | undefined {
+  if (written === 'global' && !hasProjectStore()) return undefined;
+  const store: StoreName = written === 'project' ? 'global' : 'project';
+  return { store, aliases: loadAliasMap(store) };
 }
 
 /**

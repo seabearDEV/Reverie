@@ -95,9 +95,14 @@ export function sanitizeValue(value: string | undefined, maxLen: number = MAX_VA
 
 export function sanitizeParams(params: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
+  // #305 F46: a value asked to be encrypted is logged as such, written or
+  // refused: the request's flag decides, not what reached the store.
+  const encrypting = params.encrypt === true;
   for (const [k, v] of Object.entries(params)) {
     if (k === 'password') {
       result[k] = '[redacted]';
+    } else if (encrypting && k === 'value') {
+      result[k] = '[encrypted]';
     } else if (typeof v === 'string' && isEncrypted(v)) {
       result[k] = '[encrypted]';
     } else if (typeof v === 'string' && v.length > MAX_VALUE_LENGTH) {

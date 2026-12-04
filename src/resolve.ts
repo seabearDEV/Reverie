@@ -8,8 +8,8 @@
  *   the file as unmerged, else the file's conflict markers (#305 L66). `--keep ours|theirs`
  *   writes that side, with its own timestamps, and saves the other as a
  *   `note` reply dated at the other side's own `updated` (owner decision
- *   2026-12-02), so nothing is discarded and a handoff's banner orders the
- *   two by when each was written.
+ *   2026-12-02), so nothing is discarded, and marked `keptAside`: a
+ *   handoff's banner leads with it only when nothing else can (#305 F111).
  * - A sidecar (`_aliases`, `_confirm`): both maps merged name by name. A
  *   name the two sides point at different targets, or a target the two
  *   sides give different names (one alias per entry), is a clash, and
@@ -29,13 +29,16 @@ import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
-import { assertKeyWritable } from './utils/keyCollision';
+import { assertKeyWritable, jsonName, quotedName } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
-import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
-import { StoreFileChangedError, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
+import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
+import {
+  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, resolutionHint, shellWord,
+  type UnreadableFile,
+} from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
-import { threadTwinRefusal } from './reply';
+import { threadTwinRefusal, threadTwins } from './reply';
 
 export type Side = 'ours' | 'theirs';
 
@@ -222,31 +225,54 @@ function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw
 /** Why `rebuildSides` gives no two sides. */
 type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
 
-function noSidesRefusal(file: UnreadableFile, why: NoSides): ResolveRefusal {
+/** What each ref inProgressHead names is the other side of. */
+const IN_PROGRESS = { MERGE_HEAD: 'a merge', REBASE_HEAD: 'a rebase', CHERRY_PICK_HEAD: 'a cherry-pick' } as const;
+
+function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): ResolveRefusal {
   const p = file.path;
+  // #305 F72: where git has nothing to name, the way out by hand, by kind.
+  const kind = file.kind === 'aliases' || file.kind === 'confirm' ? file.kind : 'entry';
+  const lead = kind === 'entry' ? 'Which side to keep is the user\'s call' : kind === 'aliases' ? 'Which aliases to keep is the user\'s call' : 'No flag either side has may be dropped';
   if (why === 'unlisted') {
+    const unlisted = `Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
+      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `;
+    // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128.
+    if (!hasCommit(path.dirname(p))) {
+      return new ResolveRefusal(`${unlisted}The repository has no commit yet, so git has no history of it either. `
+        + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
+    }
     // Each command runs in the store directory, its path relative to it:
     // `<commit>:<path>` is read from the repository's root, and a store
     // reached through a link is in git only from inside it (#338 E1, E3).
-    const git = `git -C ${displayRel(path.dirname(p))}`;
-    const name = `./${path.basename(p)}`;
-    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
-      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
-      + `Which side to keep is the user's call: take each from git's history, never from the markers. `
-      + `\`${git} log --oneline HEAD MERGE_HEAD -- ${name}\` lists both sides' commits during a merge (REBASE_HEAD in a rebase, `
-      + `CHERRY_PICK_HEAD in a cherry-pick, HEAD alone with none in progress), and \`${git} show <commit>:${name}\` prints the file as one holds it. `
-      + `\`${git} checkout -m -- ${name}\` replaces the file with the conflict git recorded when it was last added, `
-      + `which can be an older conflict than these markers, or, with no record, with git's index copy: either way what the file holds now is lost. `
-      + `Use it only if these markers are from the merge git recorded, then run \`resolve\` again.`,
+    const git = `git -C ${shellWord(displayRel(path.dirname(p)))}`;
+    const name = shellWord(`./${path.basename(p)}`);
+    // #305 F94: the other side's ref only when git has it; naming one it does not have exits 128.
+    const head = inProgressHead(path.dirname(p));
+    const log = head !== undefined
+      ? `\`${git} log --oneline HEAD ${head} -- ${name}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
+      : `\`${git} log --oneline HEAD -- ${name}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
+    // #305 R5: a confirmation list keeps both sides: one side alone drops the other's flags, and those entries run unasked.
+    const take = kind === 'confirm'
+      ? 'take both sides from git\'s history, never from the markers, and keep every `"<key>": true` line either holds'
+      : 'take each from git\'s history, never from the markers';
+    return new ResolveRefusal(`${unlisted}${lead}: ${take}. `
+      + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
     'STORE_UNREADABLE', file);
+  }
+  if (why === 'markers') {
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
+      + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
   }
   const reason = why === 'index'
     ? 'git\'s stages for it are not two valid store files'
-    : why === 'git'
-      ? 'it is in a git work tree, and git did not list the store\'s unmerged files'
-      : 'its conflict markers do not give two valid store files, and there is no git work tree to ask';
-  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
-    + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
+    : 'it is in a git work tree, and git did not list the store\'s unmerged files';
+  // #305 F102: one side of a confirmation list drops the other side's flags, and an entry only that side flagged runs unasked: never a one-side checkout.
+  if (kind === 'confirm') {
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. ${lead}: ${byHandWayOut(kind, file.key, store === 'global')}, `
+      + `then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
+  }
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [p])}\` `
+    + `(or \`--theirs\`), then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
 }
 
 /** A file `resolve` found unreadable for another reason than a conflict: its own fix. */
@@ -276,7 +302,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, r => asSidecarSide(r, kind), kind === 'aliases');
-    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides, store);
     const conflict: SidecarConflict = {
       kind, store, path: file.path, from: sides.from, labels: sides.labels, raw,
       ours: sides.ours, theirs: sides.theirs,
@@ -287,7 +313,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
   }
 
   if (!isValidEntryKey(name)) {
-    throw new ResolveRefusal(`Invalid key: ${JSON.stringify(name)}. Name an entry, or _aliases or _confirm for the store's alias map or confirmation list.`, 'INVALID_INPUT');
+    throw new ResolveRefusal(`Invalid key: ${jsonName(name)}. Name an entry, or _aliases or _confirm for the store's alias map or confirmation list.`, 'INVALID_INPUT');
   }
   const tree = loadEntries(store);
   const typedPath = path.join(dir, `${name}.json`);
@@ -298,7 +324,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || parseEntryWrapper(raw) !== null || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, asEntrySide);
-    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides, store);
     return { kind: 'entry', key, store, path: file.path, from: sides.from, labels: sides.labels, raw, ours: sides.ours, theirs: sides.theirs };
   }
 
@@ -312,9 +338,9 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
   const exists = fs.existsSync(typedPath) || hasLeaf(tree, name);
   if (stages !== undefined) {
     throw new ResolveRefusal(`'${name}' has no conflict markers left: git still lists ${displayRel(path.join(dir, onDisk))} as unmerged. `
-      + `If it holds what you want, mark it resolved: \`git add ${displayRel(path.join(dir, onDisk))}\`.`, 'INVALID_INPUT');
+      + `If it holds what you want, mark it resolved: \`${gitCommand('add', [path.join(dir, onDisk)])}\`.`, 'INVALID_INPUT');
   }
-  throw new ResolveRefusal(exists ? `'${name}' has no merge conflict to resolve.` : `Entry '${name}' not found, and no conflicted file has that name.`,
+  throw new ResolveRefusal(exists ? `${quotedName(name)} has no merge conflict to resolve.` : `Entry ${quotedName(name)} not found, and no conflicted file has that name.`,
     exists ? 'INVALID_INPUT' : 'NOT_FOUND');
 }
 
@@ -495,14 +521,19 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
   const dir = path.dirname(conflict.path);
   const outcome: EntryResolution = { key: conflict.key, store: conflict.store, kept: side };
 
+  const differ = JSON.stringify(kept.value) !== JSON.stringify(other.value);
+  // #305 F39: a key stored beside a twin (case, Unicode form, a long s) is
+  // refused whatever the two sides hold. With a note to write, the two would
+  // share its thread; with none, the post alone went ahead beside some twins
+  // and met #216's refusal beside a case twin.
+  const twins = threadTwinRefusal(conflict.store, conflict.key);
+  if (twins) throw new ResolveRefusal(differ ? `${twins.message} Nothing was written.` : sameValueTwinMessage(conflict), 'INVALID_INPUT');
   let noteName: string | undefined;
-  if (JSON.stringify(kept.value) !== JSON.stringify(other.value)) {
+  if (differ) {
     if (!keyTakesReplies(conflict.key)) {
       throw new ResolveRefusal(`'${conflict.key}' is too long to take replies (over ${REPLY_KEY_MAX_BYTES} bytes), so the side not kept could not be saved as a note. `
-        + `Nothing was written. Keep a side through git: \`git checkout --${side} -- ${displayRel(conflict.path)}\`.`, 'INVALID_INPUT');
+        + `Nothing was written. Keep a side through git: \`${gitCommand(`checkout --${side} --`, [conflict.path])}\`.`, 'INVALID_INPUT');
     }
-    const twins = threadTwinRefusal(conflict.store, conflict.key);
-    if (twins) throw new ResolveRefusal(`${twins.message} Nothing was written.`, 'INVALID_INPUT');
     const committer = resolveCommitter({ dir, configured: loadConfig().committer });
     const note = writeReply(dir, {
       key: conflict.key,
@@ -510,7 +541,10 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
       text: keptAsideText(conflict, otherSide, bin),
       by: committer.handle,
       agent: resolveAgentIdentity().agent,
-      ...(replyTime(other.updated) !== undefined && { now: other.updated }),
+      // #305 F111: so a handoff's banner never leads with the side not kept.
+      keptAside: true,
+      // #305 F48: never dated after now (a side from a clock ahead, a hand edit): a future note would lead the handoff banner for good.
+      ...(replyTime(other.updated) !== undefined && { now: Math.min(replyTime(other.updated)!, Date.now()) }),
     });
     noteName = note.name;
     outcome.note = { file: note.name, by: note.by, created: note.created };
@@ -554,6 +588,14 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
     throw err;
   }
   return outcome;
+}
+
+/** #305 F39: the twin refusal where both sides hold one value, so no note (and no thread) is involved. */
+function sameValueTwinMessage(conflict: EntryConflict): string {
+  const twins = threadTwins(conflict.store, conflict.key).map(t => `'${t}'`).join(', ');
+  return `'${conflict.key}' and ${twins} are stored as separate entries whose keys differ only by case, Unicode form or letters such as a long s, `
+    + `which a Mac stores as one file. Both sides of '${conflict.key}' hold the same value, so no note would be written, but \`resolve\` keeps no side `
+    + 'of a key stored beside such a twin. Rename or remove one of them first. Nothing was written.';
 }
 
 export interface SidecarResolution {

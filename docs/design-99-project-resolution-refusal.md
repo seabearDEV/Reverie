@@ -4,7 +4,7 @@
 **Status:** SHIPPED 2026-05-05 via [PR #104](https://github.com/seabearDEV/reverie/pull/104) (merge `d9126b4`)
 **Driving evidence:** `docs/investigation-bootstrap-overflow-2026-05-05.md`, `docs/dataset-2026-05-05-findings.md`
 **Playbook:** mirrors the #91 design-first treatment
-**Amended:** 2026-11-26 for [#294](https://github.com/seabearDEV/reverie/issues/294) and [#296](https://github.com/seabearDEV/reverie/issues/296) — see "Explicit project scope with no project" below
+**Amended:** 2026-11-26 for [#294](https://github.com/seabearDEV/reverie/issues/294) and [#296](https://github.com/seabearDEV/reverie/issues/296) — see "Explicit project scope with no project" below; 2026-12-04 for [#305](https://github.com/seabearDEV/reverie/issues/305) F47 and F100 — see "A store the walk passes over" below — and F93, under "Inline message body"
 
 ## Explicit project scope with no project (#294, #296)
 
@@ -15,6 +15,10 @@ Owner decision, 2026-11-26: **an explicit project scope with no project refuses 
 "No project" is decided by `getProjectStore()`, the function every load and save uses, so the refusal and the write target cannot disagree. It refuses in four places, each before any side effect: `resolveStore('project')` (and `updateUnderBothLocks('project')`), the one path every load and save takes; the MCP `server.tool` wrapper, before the handler and its pre-reads; `resolveScope` in the CLI data commands, before the prompt and the backup; and `createAutoBackup`, which used to return `null` for it. The refusal is `ProjectResolutionError` with `requested: 'project'`: same code and diagnostic, a message saying the project scope was explicit and nothing was changed. `resolveScopeForWrite('project')` still returns `'project'`; the store refuses it.
 
 The auto scope resolves from one lookup too. `resolveScopeForWrite` probes uncached; the store's lookup is cached. When the probe finds a project the store has no store for — a long-lived MCP server that started outside a project, after one was created, or a legacy `.codexcli.json` that cannot be migrated — an auto write refuses with `PROJECT_UNRESOLVED` (`unusable` names what was found) and changes nothing. Before, it resolved to `'project'` and the store fell back to the global store: checks on one store, saves on the other, the #294 class. Auto reads ask the store's lookup (`hasProjectStore()`), not `findProjectFile()`, and read the global store when it has no project store, as before. Runs fail closed on the same condition (`unusedProjectStore()`): the found project's confirmation list was never read, so every run asks, as while a list is unreadable. No path falls back from `'project'` to the global store. A server keeps its cached answer: one started outside a project refuses project writes until restarted, and a project removed under a running server is not noticed (planned: resolve the project once per call).
+
+## A store the walk passes over (#305 F47)
+
+The walk took the first store above the working directory, wherever it was and whoever owned it, so a `.reverie/` (or a legacy `.codexcli/` or `.codexcli.json`) that any account put in a directory every account can write, such as `/tmp`, became the project for everything below it. Owner decision, 2026-12-04: both walks (`resolveProjectFile`, `findProjectStoreDir`) check each store they find before taking or migrating it, and pass over one at a filesystem root (`/.reverie`, `C:\.reverie`) or, on POSIX, one another account owns in a directory every account can write. A store passed over stops the walk with no project: reads use the global store, an unscoped write refuses with `PROJECT_UNRESOLVED`, and stderr names the store once per process. `RVR_PROJECT` is not walked and is the opt-in. The diagnostic below gains `declinedStore` (`{ path, reason }`), and the refusal a variant of step 4, `Walk up from <cwd>: stopped at <store>, not used: <reason>`, and a fix line, `if you trust <store>, set RVR_PROJECT=<store> to use it`. `rvr init` at a filesystem root refuses (`INVALID_INPUT`) before creating anything, since the walk would never take the store it made, unless `RVR_PROJECT` names that directory or its store (#305 F100, 2026-12-04).
 
 ## Problem
 
@@ -142,6 +146,8 @@ Choose one to proceed:
 ```
 
 Lines for resolver steps that did not fire (e.g. `CODEX_PROJECT env: not set`) are still listed — the user can scan and confirm what's expected. Lines for steps that fired with a failure mark the failure inline (`DID NOT RESOLVE`, `NO MATCH FOUND`, etc.).
+
+*Amended 2026-12-04 ([#305](https://github.com/seabearDEV/reverie/issues/305) F93):* the init line names the binary as it was run, `<name> init` in a shell, as the CLI's other hints do; it said `rvr init` whatever the binary is called. The block above is the message as designed in 2026-05.
 
 ### Wire format
 

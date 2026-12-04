@@ -23,6 +23,7 @@
 import fs from 'fs';
 import path from 'path';
 import { flattenObject } from '../utils/objectPath';
+import { getBinaryName } from '../utils/binaryName';
 import { clearProjectFileCache } from '../utils/paths';
 import { clearStoreCaches } from '../store';
 import { setConfirm } from '../confirm';
@@ -33,6 +34,7 @@ import {
   bEntry, type BWrite,
 } from './helpers/interleave';
 import type { ScopedStore, UnifiedData } from '../store';
+import { StoreWriteError } from '../utils/storeWriteError';
 
 const tmp = useTempGlobalStore();
 // A held lock is waited for in full (STORE_LOCK_WAIT_MS) before it fails.
@@ -298,11 +300,24 @@ describe('#259: a lock held by another process at any step (race 2)', () => {
   }, HELD_LOCK_TEST_MS);
 });
 
+/**
+ * A directory lands where `key`'s entry file goes as the store writes it:
+ * that write fails (EISDIR). One there before the write is refused up
+ * front as unreadable (#305 F64), and nothing would be written to undo.
+ */
+function blockWrite(key: string): void {
+  const file = path.join(tmp.storeDir, `${key}.json`);
+  const realRename = fs.renameSync.bind(fs);
+  vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === file && !fs.existsSync(file)) fs.mkdirSync(file);
+    return realRename(from, to);
+  }) as typeof fs.renameSync);
+}
+
 // Review of #259: one store write that both writes and deletes must not
 // delete before every write has landed.
 describe('#259: a write that fails inside the rename leaves the source', () => {
-  /** Put a directory where an entry file would go: the write to that key then fails (EISDIR). */
-  const blockWrite = (key: string) => fs.mkdirSync(path.join(tmp.storeDir, `${key}.json`), { recursive: true });
+  afterEach(() => { vi.restoreAllMocks(); });
   const fileKeys = () => fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_')).sort();
 
   it('a leaf: nothing deleted, nothing written, the flag where it was', async () => {
@@ -395,7 +410,7 @@ describe('#259: a source stored both as a leaf and as a namespace', () => {
 
 // Recheck of the review fixes: the undo of a failed write.
 describe('#259: undoing a write that failed part-way', () => {
-  const blockWrite = (key: string) => fs.mkdirSync(path.join(tmp.storeDir, `${key}.json`), { recursive: true });
+  afterEach(() => { vi.restoreAllMocks(); });
   /** Does the store's filesystem open `stored`'s entry file for `asked`? */
   const opens = (asked: string, stored: string) => {
     const a = path.join(tmp.storeDir, `${asked}.json`);
@@ -412,7 +427,9 @@ describe('#259: undoing a write that failed part-way', () => {
     seed({ entries: { [stored]: 'echo ORIGINAL', other: 'o' }, confirm: { [stored]: true } });
     if (!opens(asked, stored)) return;   // this filesystem keeps them apart: nothing to undo into
     const file = path.join(tmp.root, 'import.json');
-    fs.writeFileSync(file, JSON.stringify({ [asked]: 'echo NEW', ['z'.repeat(240)]: 'v' }));
+    // The write after it fails; a key too long to write is refused up front now (#305 F12).
+    blockWrite('zz');
+    fs.writeFileSync(file, JSON.stringify({ [asked]: 'echo NEW', zz: 'v' }));
     await importData('entries', file, { force: true, global: true });
     expect(process.exitCode).toBe(1);
     const flat = flattenObject(onDisk().entries);
@@ -435,22 +452,60 @@ describe('#259: undoing a write that failed part-way', () => {
     fs.unlinkSync(probe);
     if (!folds) return;   // this filesystem keeps them apart: two files, nothing shared
     clearStoreCaches();
-    const file = path.join(tmp.root, 'import.json');
-    fs.writeFileSync(file, JSON.stringify({ [first]: 'echo one', [second]: 'echo two', ['z'.repeat(240)]: 'v' }));
-    await importData('entries', file, { merge: true, force: true, global: true });
-    expect(process.exitCode).toBe(1);
-    const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_'));
+    // #305 F41: an import of both spellings is now refused before any write
+    // (validateImportEntries), so it no longer reaches this undo. The
+    // store's whole-store write is driven directly instead.
+    blockWrite('zz');
+    let thrown: unknown;
+    try {
+      otherProcess().save({
+        entries: { other: 'o', [first]: 'echo one', [second]: 'echo two', zz: 'v' },
+        aliases: {}, confirm: {},
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    // The write the store met, not a refusal before it (which would pass the
+    // file check below as well): both spellings were written into the one
+    // file, then zz.json failed, and the undo took both back.
+    expect(thrown).toBeInstanceOf(StoreWriteError);
+    expect((thrown as StoreWriteError).code).toBe('EISDIR');
+    const written = (fs.renameSync as unknown as { mock: { calls: unknown[][] } }).mock.calls.map(([, to]) => String(to));
+    const zzAt = written.indexOf(path.join(tmp.storeDir, 'zz.json'));
+    expect(zzAt).toBeGreaterThan(-1);
+    expect(written.slice(0, zzAt)).toEqual(expect.arrayContaining([
+      path.join(tmp.storeDir, `${first}.json`),
+      path.join(tmp.storeDir, `${second}.json`),
+    ]));
+    // Entry files: zz.json is the directory the write met.
+    const files = fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_') && fs.lstatSync(path.join(tmp.storeDir, f)).isFile());
     expect(files).toEqual(['other.json']);
+    clearStoreCaches();
     expect(flattenObject(onDisk().entries)).toEqual({ other: 'o' });
   });
 
+  it('an import that brings two spellings of one file is refused before it writes (#305 F41)', async () => {
+    seed({ entries: { other: 'o' } });
+    const file = path.join(tmp.root, 'import.json');
+    fs.writeFileSync(file, JSON.stringify({ secret: 'echo one', [`${String.fromCodePoint(0x17f)}ecret`]: 'echo two' }));
+    await importData('entries', file, { merge: true, force: true, global: true });
+    expect(process.exitCode).toBe(1);
+    expect(fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && !f.startsWith('_'))).toEqual(['other.json']);
+  });
+
   it('an undo that fails keeps the flags the list gained, so the leftover is gated', async () => {
-    // a.one is written as n.one, n.two cannot be, and n.one cannot be taken
-    // back. The list keeps n.one's flag: restoring the old list left a copy
-    // of a flagged command that ran unasked.
-    seed({ entries: { a: { one: 'echo one', two: 'echo two' } }, confirm: { 'a.one': true } });
-    blockWrite('n.two');
-    const leftover = path.join(tmp.storeDir, 'n.one.json');
+    // The first leaf is written under n, the second cannot be, and the first
+    // cannot be taken back. The list keeps the leftover's flag: restoring the
+    // old list left a copy of a flagged command that ran unasked.
+    seed({ entries: { a: { one: 'echo one', two: 'echo two' } }, confirm: { 'a.one': true, 'a.two': true } });
+    // #305 F30: the leaves are written in the order the directory lists them,
+    // sorted on APFS but in hash order on ext4, so which leaf goes first is
+    // read from the listing rather than assumed.
+    const [first, second] = fs.readdirSync(tmp.storeDir)
+      .filter(f => f === 'a.one.json' || f === 'a.two.json')
+      .map(f => f.slice('a.'.length, -'.json'.length));
+    blockWrite(`n.${second}`);
+    const leftover = path.join(tmp.storeDir, `n.${first}.json`);
     const realUnlink = fs.unlinkSync.bind(fs);
     vi.spyOn(fs, 'unlinkSync').mockImplementation(((p: fs.PathLike) => {
       if (String(p) === leftover) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
@@ -460,9 +515,8 @@ describe('#259: undoing a write that failed part-way', () => {
     vi.restoreAllMocks();
     expect(process.exitCode).toBe(1);
     const d = onDisk();
-    expect(flattenObject(d.entries)).toMatchObject({ 'a.one': 'echo one', 'a.two': 'echo two', 'n.one': 'echo one' });
-    expect(d.confirm['n.one']).toBe(true);
-    expect(d.confirm['a.one']).toBe(true);
+    expect(flattenObject(d.entries)).toEqual({ 'a.one': 'echo one', 'a.two': 'echo two', [`n.${first}`]: `echo ${first}` });
+    expect(d.confirm).toMatchObject({ 'a.one': true, 'a.two': true, [`n.${first}`]: true });
   });
 
   it('a namespace holding a leaf and an entry under it is refused, writing nothing', async () => {
@@ -477,7 +531,8 @@ describe('#259: undoing a write that failed part-way', () => {
     const said = (console.error as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
     expect(said).toContain("'ns.k' is stored both as an entry and as a namespace ('ns.k.sub')");
     // A way out that works: copy keeps a half, and rm takes the pair.
-    expect(said).toContain('`rvr rm ns.k` then removes both');
+    // #305 F93: the CLI by its own name, -G in the global store.
+    expect(said).toContain(`\`${getBinaryName()} rm -G ns.k\` then removes both`);
     expect(fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && f !== '_epoch.json').sort()).toEqual(before);
   });
 });

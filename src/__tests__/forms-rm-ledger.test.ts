@@ -19,9 +19,12 @@ import fs from 'fs';
 import path from 'path';
 import { flattenObject } from '../utils/objectPath';
 import { removeValue, setValue, setValueWithMeta, validateImportEntries } from '../storage';
+import * as keyCollision from '../utils/keyCollision';
 import { KeyCollisionError } from '../utils/keyCollision';
 import { StoreUnreadableError } from '../utils/unreadable';
-import { useTempGlobalStore, onDisk, seed } from './helpers/interleave';
+import { copyEntry } from '../commands/entries';
+import { takeErrorCode } from '../utils/output';
+import { useTempGlobalStore, onDisk, otherProcess, seed } from './helpers/interleave';
 
 const tmp = useTempGlobalStore();
 
@@ -165,7 +168,12 @@ describe('#305 L61 (review F1): a twin in the other form whose file cannot be re
     fs.writeFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), CONFLICT);
     // Refused where the disk keeps both forms ('form') and where it folds them
     // (the path opens the conflicted file, which the store will not replace).
-    expect(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).toThrow();
+    // #305 F40: refused for that reason, not another.
+    if (keepsBothForms()) {
+      expect(collisionOf(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).collision.kind).toBe('form');
+    } else {
+      expect(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).toThrow(StoreUnreadableError);
+    }
     expect(cafeFiles()).toEqual([`k.${NFC}.json`]);
     expect(fs.readFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), 'utf8')).toBe(CONFLICT);
     expect(onDisk().confirm).toEqual({});
@@ -193,6 +201,30 @@ describe('#305 L61, L63 (#336 review F3): the refusal tells the two keys apart',
     expect(m).toContain('a long s for s');
     expect(m).toContain("existing key 'k.sx'");
     expect(m).not.toContain(`$'`);
+  });
+
+  // #305 F38: a pair that differs in such letters and also by case, or by
+  // Unicode form, got the letters wording alone. Each difference is named.
+  describe('letters and another difference: names each (#305 F38)', () => {
+    const LONG_S = String.fromCodePoint(0x17f);
+    const LETTERS = 'in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+    it.each([
+      ['case', 'K.sx', `k.${LONG_S}x`, `only by case and ${LETTERS}`],
+      ['case, a ligature', `k.${String.fromCodePoint(0xfb01)}x`, 'K.FIX', `only by case and ${LETTERS}`],
+      ['case, a capital sharp s', `K.${String.fromCodePoint(0x1e9e)}`, 'k.ss', `only by case and ${LETTERS}`],
+      ['case, a sharp s', `k.${String.fromCodePoint(0xdf)}`, 'k.SS', `only by case and ${LETTERS}`],
+      ['form', `k.${NFD}${LONG_S}`, `k.${NFC}s`, `only by Unicode normalization (NFD; the stored key is NFC) and ${LETTERS}`],
+      ['case and form', `K.${NFD}${LONG_S}`, `k.${NFC}s`, `only by case, by Unicode normalization (NFD; the stored key is NFC) and ${LETTERS}`],
+    ])('%s', (_name, key, stored, how) => {
+      expect(message(key, stored)).toContain(`it differs from the existing key '${stored}' ${how}, and on a disk that folds names (APFS)`);
+    });
+
+    it('the three wordings before are unchanged', () => {
+      const tail = ', and on a disk that folds names (APFS)';
+      expect(message(`k.${NFD}`, `k.${NFC}`)).toContain(`'k.${NFC}' only by Unicode normalization (NFD; the stored key is NFC)${tail}`);
+      expect(message(`K.${NFD}`, `k.${NFC}`)).toContain(`'k.${NFC}' only by case and Unicode normalization (NFD; the stored key is NFC)${tail}`);
+      expect(message(`k.${LONG_S}x`, 'k.sx')).toContain(`'k.sx' only ${LETTERS}${tail}`);
+    });
   });
 });
 
@@ -225,5 +257,62 @@ describe('#305 L62: rm decides about unreadable entries under the key under its 
     const d = onDisk();
     expect(flattenObject(d.entries)).toEqual({});
     expect(d.aliases).toEqual({ nb: 'nsx.b' });
+  });
+});
+
+describe('#305 F40 (#336 review F2): one fold index per write', () => {
+  it('a write of N new keys into a store of M folds about M + 2N keys, not N × M', () => {
+    const stored = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`old.k${i}`, 'v']));
+    seed({ entries: stored as never });
+    const added = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`new.k${i}`, 'v']));
+    const spy = vi.spyOn(keyCollision, 'foldForDisk');
+    try {
+      otherProcess().save({ entries: { ...stored, ...added } as never, aliases: {}, confirm: {} });
+      // An index per key would be about 20,000 calls.
+      expect(spy.mock.calls.length).toBeGreaterThan(0);
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(201 + 3 * 100);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(Object.keys(flattenObject(onDisk().entries))).toHaveLength(301);
+  });
+});
+
+// #305 F37: copying a namespace that holds a pair (stored by an older build
+// on a disk that keeps both) made a new pair under the destination. The
+// leaves are checked among themselves first, as an import file is: refused,
+// nothing written. Each row needs a disk that keeps the pair: case and
+// letters on a case-sensitive one, the Unicode form on one that does not
+// normalize names (ext4).
+describe('#305 F37: a copy makes no new pair', () => {
+  const LONG_S = String.fromCodePoint(0x17f);
+
+  function keepsBoth(a: string, b: string): boolean {
+    const dir = fs.mkdtempSync(path.join(tmp.root, 'pair-'));
+    fs.writeFileSync(path.join(dir, a), '');
+    return !fs.existsSync(path.join(dir, b));
+  }
+
+  it.each([
+    ['case', 'Sx', 'sx', 'keys that differ only by case and cannot both be stored'],
+    ['a long s', 'sx', `${LONG_S}x`, 'keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored'],
+    ['Unicode form', NFC, NFD, 'keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored'],
+  ])('a namespace holding a pair by %s: refused, INVALID_INPUT, nothing written', async (_name, a, b, said) => {
+    if (!keepsBoth(`k.${a}.json`, `k.${b}.json`)) return;
+    seed({ entries: { k: { [a]: 'one', [b]: 'two' } } });
+    const before = flattenObject(onDisk().entries);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')); });
+    takeErrorCode();
+    const r = await copyEntry('k', 'n', true, true);
+    vi.restoreAllMocks();
+    expect(r).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(takeErrorCode()).toBe('INVALID_INPUT');
+    const [first, second] = [`n.${a}`, `n.${b}`].sort();
+    expect(errors.join('\n')).toContain(`Cannot copy 'k' to 'n': the copy contains ${said}: '${first}' and '${second}'.`);
+    expect(flattenObject(onDisk().entries)).toEqual(before);
+    expect(fs.readdirSync(tmp.storeDir).filter(f => f.startsWith('n.'))).toEqual([]);
   });
 });

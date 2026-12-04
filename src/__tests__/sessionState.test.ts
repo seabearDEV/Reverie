@@ -269,6 +269,39 @@ describe('trackCliMissPath (#119)', () => {
   });
 });
 
+describe('saved miss windows are checked, and the caller\'s clock reaches the tracker (#305 F15, F16)', () => {
+  const win = (extra: Record<string, unknown> = {}) => ({ ts: Date.now(), session: 'sessF', namespace: 'arch', key: 'arch.api', toolCalls: 0, explorationBytes: 0, ...extra });
+
+  it('F15: a window with a wrong-typed field is dropped whole; the rest load', () => {
+    fs.mkdirSync(sessionsDir(), { recursive: true });
+    const good = win({ project: '/p', projectId: 'id1' });
+    fs.writeFileSync(path.join(sessionsDir(), 'sessF.json'), JSON.stringify({
+      v: 1, updatedAt: Date.now(), writes: {},
+      missWindows: [good, win({ namespace: 'n1', project: null }), null, win({ namespace: 'n2', ts: 'x' }), win({ namespace: 'n3', toolCalls: Infinity }), 'w', win({ namespace: 'n4', agentDetected: 'yes' })],
+    }).replace('Infinity', '1e999'));
+    expect(loadSessionState('sessF').missWindows).toEqual([good]);
+  });
+
+  it('F15: a damaged window does not stop the session\'s tracking', () => {
+    process.env.RVR_SESSION = 'sessF';
+    resetSessionIdForTests();
+    fs.mkdirSync(sessionsDir(), { recursive: true });
+    fs.writeFileSync(path.join(sessionsDir(), 'sessF.json'), JSON.stringify({ v: 1, updatedAt: Date.now(), writes: {}, missWindows: [null] }));
+    trackCliMissPath({ tool: 'reverie_get', namespace: 'arch', key: 'arch.api', op: 'read', hit: false, responseSize: 10 });
+    expect(loadSessionState('sessF').missWindows.map(w => w.key)).toEqual(['arch.api']);
+  });
+
+  it('F16: the time trackCliMissPath is given closes a window that has timed out by it', () => {
+    process.env.RVR_SESSION = 'sessG';
+    resetSessionIdForTests();
+    const t0 = Date.now();
+    trackCliMissPath({ tool: 'reverie_get', namespace: 'arch', key: 'arch.api', op: 'read', hit: false, responseSize: 10 }, t0);
+    const closed = trackCliMissPath({ tool: 'reverie_get', namespace: 'files', key: 'files.x', op: 'read', hit: false, responseSize: 10 }, t0 + 6 * 60 * 1000);
+    expect(closed.map(c => [c.namespace, c.resolution])).toEqual([['arch', 'timeout']]);
+    expect(loadSessionState('sessG').missWindows.map(w => w.namespace)).toEqual(['files']);
+  });
+});
+
 describe('pruneStaleSessions (#119)', () => {
   it('removes files older than the TTL and keeps fresh ones', () => {
     fs.mkdirSync(sessionsDir(), { recursive: true });

@@ -2,6 +2,7 @@ import path from 'path';
 import os from 'os';
 import * as fs from 'fs';
 import { getBinaryName } from './binaryName';
+import { jsonName } from './keyCollision';
 
 /**
  * Determines if the application is running in development mode.
@@ -17,6 +18,8 @@ import { getBinaryName } from './binaryName';
 function isDev(): boolean {
   if (process.argv[1]?.startsWith('/$bunfs/')) return false;
   return process.env.NODE_ENV === 'development' ||
+         // #305 F101: rvr-dev-mcp too, whose hints name rvr-dev (F99): a
+         // hint the server gives acts on the server's own stores.
          getBinaryName() === 'rvr-dev' ||
          Boolean(process.argv[1]?.includes('ts-node')) ||
          Boolean(process.env.npm_lifecycle_script?.includes('ts-node'));
@@ -66,7 +69,7 @@ export function getDataDirectory(): string {
   if (fromEnv !== undefined && fromEnv !== '') {
     if (!path.isAbsolute(fromEnv)) {
       throw new Error(
-        `RVR_DATA_DIR must be an absolute path. Got: ${JSON.stringify(fromEnv)}. ` +
+        `RVR_DATA_DIR must be an absolute path. Got: ${jsonName(fromEnv)}. ` +
         `Relative paths are rejected because the resolved location would depend on ` +
         `process.cwd() at first call.`
       );
@@ -244,6 +247,9 @@ export function getProjectRootOverride(): string | null {
  *  - `passedGlobalDataDir`: the global data directory, where the walk or
  *    RVR_PROJECT would have found it as a project store (#305 L59). Absent
  *    otherwise.
+ *  - `declinedStore`: the store the walk found and did not take, and why
+ *    (#305 F47, walkDeclines). The walk stopped there with no project.
+ *    Absent otherwise.
  */
 export interface ResolverDiagnostic {
   rvrNoProject: boolean;
@@ -254,6 +260,58 @@ export interface ResolverDiagnostic {
   walkReachedRoot: boolean;
   walkStoppedAtGlobalDir: boolean;
   passedGlobalDataDir?: string | undefined;
+  declinedStore?: { path: string; reason: string } | undefined;
+}
+
+/**
+ * #305 F47: why the walk does not take the store it found at `candidate`
+ * (`.reverie/`, or a legacy `.codexcli/` or `.codexcli.json`) in `dir`, or
+ * undefined to take it. The walk had no ceiling and no owner check, so a
+ * store any account could put where every account can write was taken as
+ * the project: its commands ran and unscoped writes landed in it. Declined:
+ * a store at a filesystem root (`/.reverie`, `C:\.reverie`), and on POSIX
+ * one that another account owns, in a directory every account can write
+ * (`/tmp`, `/var/tmp`, `/Users/Shared`). Only the walk asks: RVR_PROJECT
+ * naming a store is the explicit opt-in. Asked before a legacy store is
+ * migrated. The candidate's own entry is checked (lstat), the directory as
+ * reached (stat: macOS `/tmp` is a symlink to a world-writable directory).
+ */
+function walkDeclines(candidate: string, dir: string): string | undefined {
+  if (dir === path.parse(dir).root) return 'a store at a filesystem root is never taken by the walk';
+  // Windows has no uid, and reports uid 0 and a mode every account can
+  // write for every file: the root rule above is its whole check.
+  if (process.platform === 'win32' || typeof process.getuid !== 'function') return undefined;
+  try {
+    if (fs.lstatSync(candidate).uid === process.getuid()) return undefined;
+    if ((fs.statSync(dir).mode & 0o002) === 0) return undefined;
+  } catch {
+    return 'its owner could not be checked';
+  }
+  return `another account owns it, and every account can write ${dir}`;
+}
+
+/** Stores walkDeclines declined that this process has warned about: one warning each. */
+const declinedWarned = new Set<string>();
+
+/**
+ * Does the walk decline the store it found at `candidate` (walkDeclines)?
+ * Then the walk stops with no project: reads use the global store and an
+ * unscoped write refuses (PROJECT_UNRESOLVED). Recorded in `diagnostic`, and
+ * said once per store per process on stderr.
+ */
+function declinedByWalk(candidate: string, dir: string, diagnostic?: ResolverDiagnostic): boolean {
+  const reason = walkDeclines(candidate, dir);
+  if (reason === undefined) return false;
+  if (diagnostic) diagnostic.declinedStore = { path: candidate, reason };
+  if (!declinedWarned.has(candidate)) {
+    declinedWarned.add(candidate);
+    process.stderr.write(
+      `Warning: not using the project store at ${candidate}: ${reason}. ` +
+      `Reads use the global store and unscoped writes refuse. ` +
+      `To use it, set RVR_PROJECT=${candidate}.\n`
+    );
+  }
+  return true;
 }
 
 /**
@@ -280,13 +338,42 @@ export function isGlobalDataDirectory(p: string): boolean {
 }
 
 /**
- * The directory whose `.reverie` an RVR_PROJECT value names: the value's
- * parent for a store directory (`.reverie`, legacy `.codexcli`) or a legacy
- * `.codexcli.json` file, else the value itself.
+ * An RVR_PROJECT value, absolute. One naming a legacy store (`.codexcli/`,
+ * `.codexcli.json`) is read as the directory that holds it, so the
+ * containing-directory lookup decides, as the walk does at a level:
+ * `.reverie/`, else the legacy directory (migrated), else the legacy file
+ * (#305 F10). The first lookup migrates the legacy store to `.reverie/`, and
+ * the value as written then named nothing: reads fell back to the global
+ * store and unscoped writes refused.
+ */
+function envProjectPath(value: string): string {
+  const resolved = path.resolve(value);
+  const base = path.basename(resolved);
+  return base === LEGACY_PROJECT_DIR_NAME || base === LEGACY_PROJECT_FILE_NAME ? path.dirname(resolved) : resolved;
+}
+
+/**
+ * The legacy store an RVR_PROJECT value names, if it names one (#305 F47
+ * with F10): F47's warning for a declined legacy store says to set
+ * RVR_PROJECT to it, and envProjectPath reads such a value as its directory.
+ * Any other store the lookup finds there is checked as the walk checks it
+ * (walkDeclines) before it is taken or migrated: the value covered a
+ * `.reverie/` another account added beside the store named.
+ */
+function envNamedLegacyStore(value: string): string | undefined {
+  const named = path.resolve(value);
+  const base = path.basename(named);
+  return base === LEGACY_PROJECT_DIR_NAME || base === LEGACY_PROJECT_FILE_NAME ? named : undefined;
+}
+
+/**
+ * The directory whose `.reverie` an RVR_PROJECT value names, given the value
+ * as envProjectPath reads it (a legacy store's name is already its
+ * directory): the value's parent for a `.reverie` or a file, else the value
+ * itself.
  */
 function envProjectLevel(resolved: string): string {
-  const base = path.basename(resolved);
-  if (base === PROJECT_DIR_NAME || base === LEGACY_PROJECT_DIR_NAME) return path.dirname(resolved);
+  if (path.basename(resolved) === PROJECT_DIR_NAME) return path.dirname(resolved);
   if (fs.existsSync(resolved) && !isDirectorySafe(resolved)) return path.dirname(resolved);
   return resolved;
 }
@@ -355,7 +442,7 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
 
   // 2. RVR_PROJECT explicit path
   if (rvrProject !== undefined) {
-    const resolved = path.resolve(rvrProject);
+    const resolved = envProjectPath(rvrProject);
     // #305 L59: the global data directory is no project store, named or not.
     const envLevelStore = path.join(envProjectLevel(resolved), PROJECT_DIR_NAME);
     if (isGlobalDataDirectory(envLevelStore)) {
@@ -363,6 +450,11 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       diagnostic.passedGlobalDataDir = envLevelStore;
       return { path: null, diagnostic };
     }
+    // #305 F47 with F10: a value naming a legacy store checks every other
+    // store found (envNamedLegacyStore); a declined one is no project.
+    const named = envNamedLegacyStore(rvrProject);
+    const declines = (candidate: string, dir: string): boolean =>
+      named !== undefined && candidate !== named && declinedByWalk(candidate, dir, diagnostic);
     // Direct hit: resolved IS a .reverie directory
     try {
       if (
@@ -370,25 +462,13 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
         isRealDirectory(resolved) &&
         path.basename(resolved) === PROJECT_DIR_NAME
       ) {
+        if (declines(resolved, path.dirname(resolved))) return { path: null, diagnostic };
         return { path: resolved, diagnostic };
       }
     } catch { /* fall through */ }
 
-    // Direct hit: resolved IS a legacy .codexcli directory — migrate then return
-    try {
-      if (
-        fs.existsSync(resolved) &&
-        isRealDirectory(resolved) &&
-        path.basename(resolved) === LEGACY_PROJECT_DIR_NAME
-      ) {
-        const parentDir = path.dirname(resolved);
-        const newPath = path.join(parentDir, PROJECT_DIR_NAME);
-        migrateLegacyProjectDir(resolved, newPath, parentDir);
-        return { path: newPath, diagnostic };
-      }
-    } catch { /* fall through */ }
-
-    // Direct hit: resolved IS a .codexcli.json legacy file
+    // Direct hit: resolved IS a file (a legacy `.codexcli.json` is read as
+    // its directory, by envProjectPath)
     if (fs.existsSync(resolved) && !isDirectorySafe(resolved)) {
       return { path: resolved, diagnostic };
     }
@@ -397,16 +477,33 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
     if (fs.existsSync(resolved) && isDirectorySafe(resolved)) {
       const reverieCandidate = path.join(resolved, PROJECT_DIR_NAME);
       if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declines(reverieCandidate, resolved)) return { path: null, diagnostic };
         return { path: reverieCandidate, diagnostic };
       }
       const legacyCandidate = path.join(resolved, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
-        return { path: reverieCandidate, diagnostic };
+        if (declines(legacyCandidate, resolved)) return { path: null, diagnostic };
+        // #305 F11: a migration another process wins throws here; the
+        // second look below finds its store.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+          return { path: reverieCandidate, diagnostic };
+        } catch { /* the second look */ }
+        // #305 F112: still there, it cannot be migrated: the project found,
+        // which gives the store nothing (as the walk).
+        if (pathEntryExists(legacyCandidate)) return { path: legacyCandidate, diagnostic };
       }
       const fileCandidate = path.join(resolved, LEGACY_PROJECT_FILE_NAME);
       if (fs.existsSync(fileCandidate)) {
+        if (declines(fileCandidate, resolved)) return { path: null, diagnostic };
         return { path: fileCandidate, diagnostic };
+      }
+      // #305 F11: as the walk does, look once more: another process's
+      // migration can put `.reverie/` in place after the first look and
+      // take the legacy store away before the next.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declines(reverieCandidate, resolved)) return { path: null, diagnostic };
+        return { path: reverieCandidate, diagnostic };
       }
     }
 
@@ -439,19 +536,44 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
     if (isGlobalDataDirectory(reverieCandidate)) {
       diagnostic.passedGlobalDataDir = reverieCandidate;
     } else {
+      // #305 F47: each store found is checked before it is taken or
+      // migrated (walkDeclines); a declined one stops the walk, no project.
       if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declinedByWalk(reverieCandidate, dir, diagnostic)) return { path: null, diagnostic };
         return { path: reverieCandidate, diagnostic };
       }
 
       const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
-        return { path: reverieCandidate, diagnostic };
+        if (declinedByWalk(legacyCandidate, dir, diagnostic)) return { path: null, diagnostic };
+        // #305 F11: as findProjectStoreDir's walk, a migration another
+        // process wins goes on to the second look below.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
+          return { path: reverieCandidate, diagnostic };
+        } catch { /* the second look */ }
+        // #305 F112: a `.codexcli/` still there after the attempt cannot be
+        // migrated (its `.reverie` is a symlink, the directory is read-only;
+        // one another process migrated is gone). It is the nearest project,
+        // and it gives the store nothing, as a `.codexcli.json` that cannot
+        // be migrated (F95): no project store, an unscoped write refuses
+        // naming it, every run asks. The walk went on to a farther
+        // `.reverie/` here, and this lookup failed "Both … exist".
+        if (pathEntryExists(legacyCandidate)) return { path: legacyCandidate, diagnostic };
       }
 
       const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
       if (fs.existsSync(fileCandidate)) {
+        if (declinedByWalk(fileCandidate, dir, diagnostic)) return { path: null, diagnostic };
         return { path: fileCandidate, diagnostic };
+      }
+
+      // #305 F11: another process migrating the legacy store here can put
+      // `.reverie/` in place after the first look and take the legacy one
+      // away before the next; look once more before going up.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declinedByWalk(reverieCandidate, dir, diagnostic)) return { path: null, diagnostic };
+        return { path: reverieCandidate, diagnostic };
       }
     }
 
@@ -586,9 +708,10 @@ let projectStoreDirCache: string | null = null;
  *   4. process.cwd() walk-up
  *
  * Unlike `findProjectFile()`, this function *only* matches a directory —
- * it will not fall back to the legacy `.codexcli.json` single-file. Callers
- * that need to handle both old and new formats should check
- * `findProjectStoreDir()` first and fall back to `findProjectFile()`.
+ * it will not fall back to the legacy `.codexcli.json` single-file: a level
+ * holding one ends the walk with null (#305 F95). Callers that need to
+ * handle both old and new formats should check `findProjectStoreDir()`
+ * first and fall back to `findProjectFile()`.
  */
 export function findProjectStoreDir(): string | null {
   if (projectStoreDirCache !== null) {
@@ -600,10 +723,11 @@ export function findProjectStoreDir(): string | null {
     return null;
   }
 
-  // Explicit env var override — path to a `.reverie` directory or its parent.
+  // Explicit env var override — path to a `.reverie` directory or its parent
+  // (a legacy store's name reads as its directory: envProjectPath).
   const envPath = process.env.RVR_PROJECT;
   if (envPath) {
-    const resolved = path.resolve(envPath);
+    const resolved = envProjectPath(envPath);
 
     // #305 L59: the global data directory is no project store, named or not.
     if (isGlobalDataDirectory(path.join(envProjectLevel(resolved), PROJECT_DIR_NAME))) {
@@ -611,31 +735,49 @@ export function findProjectStoreDir(): string | null {
       return null;
     }
 
+    // #305 F47 with F10: as resolveProjectFile, a value naming a legacy
+    // store checks every other store found; a declined one is no project.
+    const named = envNamedLegacyStore(envPath);
+    const declines = (candidate: string, dir: string): boolean => {
+      if (named === undefined || candidate === named || !declinedByWalk(candidate, dir)) return false;
+      projectStoreDirCache = '';
+      return true;
+    };
+
     // Direct hit: resolved IS a `.reverie` directory
     if (fs.existsSync(resolved) && isRealDirectory(resolved) && path.basename(resolved) === PROJECT_DIR_NAME) {
+      if (declines(resolved, path.dirname(resolved))) return null;
       projectStoreDirCache = resolved;
       return resolved;
-    }
-
-    // Direct hit: resolved IS a legacy `.codexcli` directory — migrate
-    if (fs.existsSync(resolved) && isRealDirectory(resolved) && path.basename(resolved) === LEGACY_PROJECT_DIR_NAME) {
-      const parentDir = path.dirname(resolved);
-      const newPath = path.join(parentDir, PROJECT_DIR_NAME);
-      migrateLegacyProjectDir(resolved, newPath, parentDir);
-      projectStoreDirCache = newPath;
-      return newPath;
     }
 
     // Containing directory: look for `.reverie/` first, then legacy `.codexcli/`
     if (fs.existsSync(resolved) && isDirectorySafe(resolved)) {
       const reverieCandidate = path.join(resolved, PROJECT_DIR_NAME);
       if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declines(reverieCandidate, resolved)) return null;
         projectStoreDirCache = reverieCandidate;
         return reverieCandidate;
       }
       const legacyCandidate = path.join(resolved, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
-        migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+        if (declines(legacyCandidate, resolved)) return null;
+        // #305 F11: a migration another process wins throws here; the
+        // second look below finds its store.
+        try {
+          migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+          projectStoreDirCache = reverieCandidate;
+          return reverieCandidate;
+        } catch { /* the second look */ }
+        // #305 F112: still there, it cannot be migrated: no project store.
+        if (pathEntryExists(legacyCandidate)) {
+          projectStoreDirCache = '';
+          return null;
+        }
+      }
+      // #305 F11: look once more, as in resolveProjectFile.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declines(reverieCandidate, resolved)) return null;
         projectStoreDirCache = reverieCandidate;
         return reverieCandidate;
       }
@@ -661,8 +803,13 @@ export function findProjectStoreDir(): string | null {
     const reverieCandidate = path.join(dir, PROJECT_DIR_NAME);
     // #305 L59: passed over whole, as in resolveProjectFile.
     if (!isGlobalDataDirectory(reverieCandidate)) {
+      // #305 F47: as in resolveProjectFile, a declined store stops the walk.
       try {
         if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+          if (declinedByWalk(reverieCandidate, dir)) {
+            projectStoreDirCache = '';
+            return null;
+          }
           projectStoreDirCache = reverieCandidate;
           return reverieCandidate;
         }
@@ -673,12 +820,45 @@ export function findProjectStoreDir(): string | null {
       const legacyCandidate = path.join(dir, LEGACY_PROJECT_DIR_NAME);
       try {
         if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
+          if (declinedByWalk(legacyCandidate, dir)) {
+            projectStoreDirCache = '';
+            return null;
+          }
           migrateLegacyProjectDir(legacyCandidate, reverieCandidate, dir);
           projectStoreDirCache = reverieCandidate;
           return reverieCandidate;
         }
       } catch {
-        // stat failed — ignore and keep walking
+        // #305 F112: one still there cannot be migrated: no project store,
+        // as resolveProjectFile. It went on to a farther `.reverie/`. One
+        // another process migrated is gone (F11): the second look below.
+        if (pathEntryExists(legacyCandidate)) {
+          projectStoreDirCache = '';
+          return null;
+        }
+      }
+
+      // #305 F95: a legacy `.codexcli.json` stops the walk too, declined or
+      // not: it is the nearest project, as resolveProjectFile finds it. This
+      // walk returns no file; the store migrates it (store.ts getProjectStore).
+      // Passing it for a farther `.reverie/` used the farther store while the
+      // resolver found the file, and never migrated a valid one. A declined
+      // one is still said (F47).
+      const fileCandidate = path.join(dir, LEGACY_PROJECT_FILE_NAME);
+      if (fs.existsSync(fileCandidate)) {
+        declinedByWalk(fileCandidate, dir);
+        projectStoreDirCache = '';
+        return null;
+      }
+
+      // #305 F11: look once more, as in resolveProjectFile.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        if (declinedByWalk(reverieCandidate, dir)) {
+          projectStoreDirCache = '';
+          return null;
+        }
+        projectStoreDirCache = reverieCandidate;
+        return reverieCandidate;
       }
     }
 
@@ -689,6 +869,14 @@ export function findProjectStoreDir(): string | null {
     }
     dir = parent;
   }
+}
+
+/**
+ * Whether findProjectStoreDir() has an answer kept from an earlier call (a
+ * store, or none): nothing has cleared it since.
+ */
+export function projectStoreDirLookedUp(): boolean {
+  return projectStoreDirCache !== null;
 }
 
 /**

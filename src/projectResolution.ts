@@ -23,6 +23,7 @@ import {
   ResolverDiagnostic,
 } from './utils/paths';
 import type { Scope } from './store';
+import { getBinaryName } from './utils/binaryName';
 
 export type { ResolverDiagnostic };
 
@@ -69,14 +70,18 @@ export function registerProjectStoreLookup(lookup: () => string | null): void {
  * Yes when the store has no project store, or (#305 L48, owner decision
  * 2026-11-28) when the fresh lookup finds another store directory: a nearer
  * project that appeared under a long-lived server. A legacy `.codexcli.json`
- * the store's walk passes over for a farther `.reverie/` is not one: the
- * store has always used that `.reverie/`.
+ * is compared by its level, the `.reverie/` it migrates to (#305 F95): at
+ * the store's own level it is the file storeProjectDir() has just migrated
+ * (the first write after it was found), and at another it is a nearer
+ * project that appeared under a long-lived server, refused as L48 refuses a
+ * nearer `.reverie/`.
  */
 function storeNotUsing(found: string): boolean {
   if (storeProjectDir === undefined) return false;
   const dir = storeProjectDir();
   if (dir === null) return true;
-  return path.basename(found) === '.reverie' && path.resolve(found) !== path.resolve(dir);
+  const level = path.basename(found) === '.reverie' ? found : path.join(path.dirname(found), '.reverie');
+  return path.resolve(level) !== path.resolve(dir);
 }
 
 /**
@@ -140,7 +145,7 @@ export function unusedProjectStore(): string | undefined {
 
 /** Why a run is gated while unusedProjectStore() names `found`. */
 export function unusedProjectReason(found: string): string {
-  return `a project store was found at ${found} that this process is not using, so its confirmation flags were not checked (restart a long-lived MCP server so it uses it, or fix or move a legacy .codexcli.json that could not be migrated)`;
+  return `a project store was found at ${found} that this process is not using, so its confirmation flags were not checked (restart a long-lived MCP server so it uses it, or fix or move a legacy .codexcli.json or .codexcli/ that could not be migrated)`;
 }
 
 /**
@@ -165,7 +170,7 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
     lines.push('Choose one to proceed:');
     lines.push('  - if it was created after this process started (a long-lived MCP server),');
     lines.push('    restart the server so it uses it');
-    lines.push('  - if it is a legacy .codexcli.json that could not be migrated, fix or move it');
+    lines.push('  - if it is a legacy .codexcli.json or .codexcli/ that could not be migrated, fix or move it');
     lines.push('  - retry with scope:"global" (MCP) or -G / --global (CLI) for an');
     lines.push('    intentional global-store write');
     return lines.join('\n');
@@ -181,7 +186,10 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
   lines.push(`  1. RVR_NO_PROJECT env: ${d.rvrNoProject ? 'set (resolution disabled)' : 'not set'}`);
 
   if (d.rvrProject !== undefined) {
-    const tail = d.rvrProjectFailed ? ' — DID NOT RESOLVE TO A .reverie DIRECTORY OR LEGACY .codexcli.json FILE' : '';
+    // #305 F47 with F10: a value naming a legacy store declines another
+    // store found beside it, as the walk does.
+    const tail = d.rvrProjectFailed ? ' — DID NOT RESOLVE TO A .reverie DIRECTORY OR LEGACY .codexcli.json FILE'
+      : d.declinedStore !== undefined ? `: stopped at ${d.declinedStore.path}, not used: ${d.declinedStore.reason}` : '';
     lines.push(`  2. RVR_PROJECT env: ${d.rvrProject}${tail}`);
   } else {
     lines.push('  2. RVR_PROJECT env: not set');
@@ -195,7 +203,10 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
 
   if (d.startedFrom) {
     let tail = '';
-    if (d.walkReachedRoot) {
+    if (d.declinedStore !== undefined) {
+      // #305 F47: the walk found a store and did not take it.
+      tail = `: stopped at ${d.declinedStore.path}, not used: ${d.declinedStore.reason}`;
+    } else if (d.walkReachedRoot) {
       tail = ': reached filesystem root without finding .reverie/ or .codexcli.json';
     } else if (d.walkStoppedAtGlobalDir) {
       tail = ': stopped at the Reverie global data directory before finding a project store';
@@ -210,11 +221,17 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
 
   lines.push('');
   lines.push('Choose one to proceed:');
+  // #305 F93: the binary as it was run, not `rvr` whatever it is called.
+  const init = `\`${getBinaryName()} init\``;
   if (d.rvrNoProject) {
-    lines.push('  - unset RVR_NO_PROJECT and retry, or run `rvr init` in a shell once the env');
+    lines.push(`  - unset RVR_NO_PROJECT and retry, or run ${init} in a shell once the env`);
     lines.push('    is cleared');
   } else {
-    lines.push('  - run `rvr init` here, in a shell, to create a project store');
+    lines.push(`  - run ${init} here, in a shell, to create a project store`);
+  }
+  if (d.declinedStore !== undefined) {
+    lines.push(`  - if you trust ${d.declinedStore.path}, set RVR_PROJECT=${d.declinedStore.path}`);
+    lines.push('    to use it');
   }
   if (requested === 'project') {
     lines.push('  - retry with scope:"global" (MCP) or -G / --global (CLI) to use the global');

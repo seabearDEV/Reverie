@@ -1,35 +1,37 @@
 import { loadData, getValue, setValue, handleError, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from '../storage';
 import { color } from '../formatting';
+import { indentValue } from '../utils/wordWrap';
 import fs from 'fs';
-import { loadAliases, restoredAliasesOverEntries } from '../alias';
+import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
-import { computeImportSections, assertImportedAliasesFree } from '../utils/importSections';
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from '../utils/importSections';
 import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
-import { maskEncryptedValues } from '../utils/crypto';
+import { isEncrypted, maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
 import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, retiredLeftImportNote, retiredRepliesLine, unexportedRepliesNote, type ImportedReply,
 } from '../utils/replySection';
 import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
 import type { CodexData } from '../types';
-import { assertNotTestCheckout } from '../utils/directoryStore';
+import { assertNotTestCheckout, unreadableWriteTargets } from '../utils/directoryStore';
 import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
-import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
+import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope, loadMeta, storeDirOf } from '../store';
 import { ProjectResolutionError, resolveScopeForWrite } from '../projectResolution';
 import { wrapExport, tryUnwrapImport } from '../utils/envelope';
 import { version as pkgVersion } from '../../package.json';
 import { getConfigSetting } from '../config';
 import { getBinaryName } from '../utils/binaryName';
+import { isJsonMode, setResult } from '../utils/output';
 import { StoreUnreadableError, describeUnreadable, markUnreadableShown, displayPath } from '../utils/unreadable';
-import { KeyCollisionError, entriesUnderEntries, storedKeysOf } from '../utils/keyCollision';
+import { KeyCollisionError, entriesUnderEntries, printableName, storedKeysOf } from '../utils/keyCollision';
 
 function resolveImportMaxBytes(): number {
   const configured = Number(getConfigSetting('import_max_bytes'));
@@ -48,7 +50,7 @@ function formatBytes(n: number): string {
 import { getAuditPath } from '../utils/audit';
 import { getTelemetryPath, getMissPathsPath } from '../utils/telemetry';
 import { scanCodebase, ScaffoldEntry } from './scan';
-import { generateClaudeMd, generateAgentsMd } from './claude-md';
+import { generateClaudeMd, generateAgentsMd, previewInitFile } from './claude-md';
 
 /**
  * The scope -G / -P name. `-P` with no project refuses here, first — before
@@ -262,6 +264,8 @@ export async function importData(type: string, file: string, options: ImportOpti
     }
 
     envelopeWarnings.forEach(w => printWarning(w));
+    // #305 F60: a file that says it carries the ciphertext holds no placeholder.
+    const includesEncrypted = envelope?.includesEncrypted === true;
 
     // Confirm before overwriting unless --force or --preview is used.
     // Surface includesEncrypted so the user knows decryptable ciphertext
@@ -340,13 +344,18 @@ export async function importData(type: string, file: string, options: ImportOpti
 
     // Preview mode: show diff without modifying data
     if (options.preview) {
-      let replyPreview: { add: string[]; remove: string[] } | undefined;
+      // #305 F29: the store the apply writes, resolved as the apply resolves
+      // it, before the try below that calls every error the file's fault:
+      // outside a project an unscoped preview refuses (PROJECT_UNRESOLVED)
+      // as its apply does, instead of diffing the file against the global store.
+      const previewed = resolveScopeForWrite(scope);
+      let replyPreview: ReturnType<typeof previewReplies>;
       // Validate raw input the same way the apply path does. Pre-fix the
       // preview silently dropped bad keys via flattenObject's prototype-
       // getter trap, so the user saw a clean preview for an import the
       // apply would reject.
       try {
-        if (entriesSection) validateImportEntries(entriesSection);
+        if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
         if (aliasesSection) {
           const hasNonStringValues = Object.values(aliasesSection).some(v => typeof v !== 'string');
           if (!hasNonStringValues) validateImportAliases(aliasesSection);
@@ -355,21 +364,27 @@ export async function importData(type: string, file: string, options: ImportOpti
         // #279: an alias the apply would refuse, refused here too — checked
         // against the store the import writes, as it stands.
         if (aliasesSection) {
-          const written = getEffectiveScope(scope);
           assertImportedAliasesFree({ entries: entriesSection, aliases: aliasesSection }, !!options.merge, {
-            entries: () => loadData(written),
-            aliases: () => loadAliases(written),
-            otherEntryKeys: () => otherStoreEntryKeys(written),
+            entries: () => loadData(previewed),
+            aliases: () => loadAliases(previewed),
+            otherEntryKeys: () => otherStoreEntryKeys(previewed),
           });
         }
+        // #305 F8: an entry the apply would refuse under an alias name, refused here too.
+        assertImportedEntriesUnhidden({ entries: entriesSection, aliases: aliasesSection }, !!options.merge, {
+          entries: () => loadData(previewed),
+          aliases: () => loadAliases(previewed),
+          written: previewed,
+          otherAliases: () => otherStoreAliases(previewed),
+        });
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, getEffectiveScope(scope));
+        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed, includesEncrypted);
       } catch (err) {
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
         return;
       }
-      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, getEffectiveScope(scope), replyPreview);
+      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, previewed, replyPreview);
       return;
     }
 
@@ -382,8 +397,8 @@ export async function importData(type: string, file: string, options: ImportOpti
       const target = writtenStoreOf(scope);
       if (target !== undefined) {
         try {
-          if (entriesSection) validateImportEntries(entriesSection);
-          previewReplies(entriesSection, repliesSection, false, target);
+          if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
+          previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         } catch (err) {
           printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
           return;
@@ -391,10 +406,52 @@ export async function importData(type: string, file: string, options: ImportOpti
       }
     }
 
+    // Validate every section up front BEFORE any save. This fixes #77
+    // failure mode #2: a validation error in aliases or confirm used to
+    // fire AFTER entries had already been written, leaving the store
+    // partially applied. Validators also run before expandFlatKeys because
+    // flattenObject's __proto__ getter trap silently normalizes some bad
+    // keys and erases the evidence that the input was invalid. And before a
+    // replace's backup (#305 F28), as reverie_import: a refused file leaves
+    // no backup behind and rotates none out.
+    let replies: ImportedReply[] = [];
+    try {
+      if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
+      if (aliasesSection) {
+        if (Object.values(aliasesSection).some(v => typeof v !== 'string')) {
+          printError('Alias values must all be strings (dot-notation paths).', 'INVALID_INPUT');
+          return;
+        }
+        validateImportAliases(aliasesSection);
+      }
+      if (confirmSection) validateImportConfirm(confirmSection);
+      if (repliesSection) replies = parseRepliesSection(repliesSection, includesEncrypted);
+    } catch (err) {
+      // The file is what is wrong, not the store or the process.
+      printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
+      return;
+    }
+
     // Auto-backup before destructive import (replace, not merge). If the
     // backup throws, abort — a destructive import with no rollback point
     // is exactly the failure mode #74 was filed to prevent.
     if (!options.merge) {
+      // #305 S1, F105: and an alias or entry the apply would refuse (#279,
+      // F8, F12), refused before the backup too; thrown as the apply throws
+      // it. Where no store resolves, the backup refuses as before.
+      const target = writtenStoreOf(scope);
+      if (target !== undefined) {
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, {
+          entries: () => loadData(target),
+          meta: () => loadMeta(target),
+          aliases: () => loadAliases(target),
+          stored: () => storedKeysOf(target),
+          written: target,
+          otherAliases: () => otherStoreAliases(target),
+          otherEntryKeys: () => otherStoreEntryKeys(target),
+          unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
+        });
+      }
       try {
         createAutoBackup('pre-import', scope);
       } catch (err) {
@@ -404,36 +461,16 @@ export async function importData(type: string, file: string, options: ImportOpti
       }
     }
 
-    // Validate every section up front BEFORE any save. This fixes #77
-    // failure mode #2: a validation error in aliases or confirm used to
-    // fire AFTER entries had already been written, leaving the store
-    // partially applied. Validators also run before expandFlatKeys because
-    // flattenObject's __proto__ getter trap silently normalizes some bad
-    // keys and erases the evidence that the input was invalid.
-    let replies: ImportedReply[] = [];
-    try {
-      if (entriesSection) validateImportEntries(entriesSection);
-      if (aliasesSection) {
-        if (Object.values(aliasesSection).some(v => typeof v !== 'string')) {
-          printError('Alias values must all be strings (dot-notation paths).', 'INVALID_INPUT');
-          return;
-        }
-        validateImportAliases(aliasesSection);
-      }
-      if (confirmSection) validateImportConfirm(confirmSection);
-      if (repliesSection) replies = parseRepliesSection(repliesSection);
-    } catch (err) {
-      // The file is what is wrong, not the store or the process.
-      printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
-      return;
-    }
-
     // Compute the final per-section payloads (shared #133 contract: omitted
     // sections are never touched), then commit them together in a single
     // store write. Closes the cross-section tear window: even with process
     // death or disk error mid-apply, the store never ends up with new
     // entries and stale aliases / confirm (or vice versa).
-    const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
+    const written = getEffectiveScope(scope);
+    const otherKeys = aliasesSection ? otherStoreEntryKeys(written) : [];
+    // #305 F8: the other store's aliases, which an imported entry must not
+    // be named after either; read before the lock, as its keys are.
+    const otherAliases = entriesSection ? otherStoreAliases(written) : undefined;
     let hiddenRemoved: string[] = [];
     // #186 slice 10: the store the import writes keeps the replies (handoff
     // notes too: a `set` in this scope writes there). Asked only when the
@@ -465,6 +502,8 @@ export async function importData(type: string, file: string, options: ImportOpti
         // other store either. Read before the lock, as that store is not
         // the one written.
         otherEntryKeys: () => otherKeys,
+        written,
+        otherAliases: () => otherAliases,
       },
       );
       hiddenRemoved = next.removed ?? [];
@@ -477,14 +516,32 @@ export async function importData(type: string, file: string, options: ImportOpti
     if (entriesSection) printSuccess(`Entries ${options.merge ? 'merged' : 'imported'} successfully`);
     if (replyOutcome.removed.done > 0) printSuccess(removedRepliesLine(replyOutcome.removed.done));
     for (const l of replyOutcome.removed.left) printWarning(replyLeftNote(l));
-    if (replyOutcome.added.added + replyOutcome.added.present > 0) printSuccess(addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present));
+    const { added, present } = replyOutcome.added;
+    if (added + present + replyOutcome.superseded > 0) printSuccess(addedRepliesLine(added, present, replyOutcome.superseded));
     for (const note of notAddedNotes(replyOutcome.added.left)) printWarning(note);
+    // #305 F59: the stored replies the imported ones supersede.
+    if (replyOutcome.retired.done > 0) printSuccess(retiredRepliesLine(replyOutcome.retired.done));
+    for (const l of replyOutcome.retired.left) printWarning(retiredLeftImportNote(l));
     // #305 L20: the entries hidden under another entry that the replace deleted.
     if (hiddenRemoved.length > 0) {
       printWarning(`The replace also removed ${hiddenRemoved.length === 1 ? 'an entry' : `${hiddenRemoved.length} entries`} stored under another entry, which a listing does not show: ${hiddenRemoved.join(', ')}`);
     }
     if (aliasesSection) printSuccess(`Aliases ${options.merge ? 'merged' : 'imported'} successfully`);
     if (confirmSection) printSuccess(`Confirm keys ${options.merge ? 'merged' : 'imported'} successfully`);
+    // #305 F27: what the lines above say, for --json.
+    if (isJsonMode()) {
+      setResult({
+        store: written,
+        mode: options.merge ? 'merge' : 'replace',
+        sections: [entriesSection && 'entries', aliasesSection && 'aliases', confirmSection && 'confirm'].filter(Boolean),
+        ...((entriesSection !== undefined || replies.length > 0) && {
+          replies: {
+            added, present, removed: replyOutcome.removed.done, superseded: replyOutcome.superseded, retired: replyOutcome.retired.done,
+          },
+          hiddenRemoved,
+        }),
+      });
+    }
     // #305 L45: a pair the file brought back is said, as lint reports it.
     if (aliasesSection) {
       for (const p of restoredAliasesOverEntries(Object.keys(aliasesSection), getEffectiveScope(scope))) {
@@ -551,52 +608,81 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
     if (type === 'entries' || type === 'all') printSuccess(`Entries have been reset to an empty state${withReplies}`);
     if (type === 'aliases' || type === 'all') printSuccess('Aliases have been reset to an empty state');
     if (type === 'confirm' || type === 'all') printSuccess('Confirm keys have been reset to an empty state');
-    for (const p of kept) printWarning(`${displayPath(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+    // #305 F83: a path holding a control character, spelled `$'…'`.
+    for (const p of kept) printWarning(`${printableName(displayPath(p))} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
     for (const l of repliesLeft) printWarning(replyLeftNote(l));
   } catch (error) {
     handleError('Error resetting data:', error);
   }
 }
 
-function computeDiff(current: Record<string, string>, incoming: Record<string, string>, merge: boolean): string[] {
-  const lines: string[] = [];
+/**
+ * One change an import preview lists, as its line shows it (#305 F27:
+ * `--json` carries them so).
+ */
+interface ImportChange {
+  op: 'add' | 'modify' | 'remove';
+  key: string;
+  /** The value the store holds: a modify's or a remove's. */
+  from?: string;
+  /** The value the file brings: an add's or a modify's. */
+  to?: string;
+  /** A replace's removal of an entry stored under another entry: that entry (#305 L20). */
+  hiddenUnder?: string;
+}
+
+function computeDiff(current: Record<string, string>, incoming: Record<string, string>, merge: boolean): ImportChange[] {
+  const changes: ImportChange[] = [];
+  // #305 F69: own keys only. Both are plain objects, and `key in` is true
+  // for `toString` in either, which read the inherited function.
+  const has = Object.hasOwn;
 
   if (merge) {
     const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
     for (const key of [...allKeys].sort()) {
-      const inCurrent = key in current;
-      const inImport = key in incoming;
+      const inCurrent = has(current, key);
+      const inImport = has(incoming, key);
       if (inImport && !inCurrent) {
-        lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
+        changes.push({ op: 'add', key, to: incoming[key] });
       } else if (inImport && inCurrent && current[key] !== incoming[key]) {
-        lines.push(color.yellow(`  [modify] ${key}: ${current[key]} → ${incoming[key]}`));
+        changes.push({ op: 'modify', key, from: current[key], to: incoming[key] });
       }
       // unchanged keys are omitted for brevity
     }
   } else {
     // Replace mode: everything current is removed, everything incoming is added
     for (const key of Object.keys(current).sort()) {
-      if (!(key in incoming) || current[key] !== incoming[key]) {
-        lines.push(color.red(`  [remove] ${key}: ${current[key]}`));
+      if (!has(incoming, key) || current[key] !== incoming[key]) {
+        changes.push({ op: 'remove', key, from: current[key] });
       }
     }
     for (const key of Object.keys(incoming).sort()) {
-      if (!(key in current) || current[key] !== incoming[key]) {
-        lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
+      if (!has(current, key) || current[key] !== incoming[key]) {
+        changes.push({ op: 'add', key, to: incoming[key] });
       }
     }
   }
 
-  return lines;
+  return changes;
+}
+
+/** A change's preview line. */
+function changeLine(c: ImportChange): string {
+  // #305 F54: a value's further lines start past the rows' own indent.
+  const shown = (v: string | undefined): string => indentValue(String(v), '  ');
+  if (c.hiddenUnder !== undefined) return color.red(`  [remove] ${c.key} (hidden under '${c.hiddenUnder}')`);
+  if (c.op === 'add') return color.green(`  [add]    ${c.key}: ${shown(c.to)}`);
+  if (c.op === 'modify') return color.yellow(`  [modify] ${c.key}: ${shown(c.from)} → ${shown(c.to)}`);
+  return color.red(`  [remove] ${c.key}: ${shown(c.from)}`);
 }
 
 function showImportPreview(sections: {
   entries?: Record<string, unknown> | undefined;
   aliases?: Record<string, unknown> | undefined;
   confirm?: Record<string, unknown> | undefined;
-}, merge: boolean, written: 'project' | 'global', replies?: { add: string[]; remove: string[] }): void {
+}, merge: boolean, written: 'project' | 'global', replies?: ReturnType<typeof previewReplies>): void {
   const { entries: entriesSection, aliases: aliasesSection, confirm: confirmSection } = sections;
-  let hasChanges = false;
+  const changes: { entries?: ImportChange[]; aliases?: ImportChange[]; confirm?: ImportChange[] } = {};
 
   // #305 L36/L37: every section is diffed against the store the import
   // writes (-G / -P, else the project's when there is one), never the
@@ -606,7 +692,11 @@ function showImportPreview(sections: {
   if (entriesSection) {
     const currentFlat = flattenObject(loadData(written));
     const importFlat = flattenObject(expandFlatKeys(entriesSection));
-    const lines = computeDiff(currentFlat, importFlat, merge);
+    // #305 F88: an encrypted value shows as `[encrypted]`, as `get` and an export show it.
+    const mask = (v: string): string => isEncrypted(v) ? '[encrypted]' : v;
+    changes.entries = computeDiff(currentFlat, importFlat, merge).map(c => ({
+      ...c, ...(c.from !== undefined && { from: mask(c.from) }), ...(c.to !== undefined && { to: mask(c.to) }),
+    }));
     if (!merge) {
       // #305 L20: a replace also deletes each entry stored under another
       // entry (#267) that the file does not hold. The tree above cannot show
@@ -614,15 +704,8 @@ function showImportPreview(sections: {
       // that deleted one. Read from the store the import writes.
       loadData(written);
       for (const [key, under] of [...entriesUnderEntries(storedKeysOf(written))].sort(([a], [b]) => a.localeCompare(b))) {
-        if (!Object.hasOwn(importFlat, key)) lines.push(color.red(`  [remove] ${key} (hidden under '${under}')`));
+        if (!Object.hasOwn(importFlat, key)) changes.entries.push({ op: 'remove', key, hiddenUnder: under });
       }
-    }
-    console.log(color.bold(`Entries (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
-      hasChanges = true;
-    } else {
-      console.log(color.gray('  No changes'));
     }
   }
 
@@ -632,14 +715,7 @@ function showImportPreview(sections: {
     const importFlat: Record<string, string> = {};
     for (const [k, v] of Object.entries(currentAliases)) currentFlat[k] = v;
     for (const [k, v] of Object.entries(aliasesSection)) importFlat[k] = String(v);
-    const lines = computeDiff(currentFlat, importFlat, merge);
-    console.log(color.bold(`Aliases (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
-      hasChanges = true;
-    } else {
-      console.log(color.gray('  No changes'));
-    }
+    changes.aliases = computeDiff(currentFlat, importFlat, merge);
   }
 
   if (confirmSection) {
@@ -648,21 +724,45 @@ function showImportPreview(sections: {
     const importFlat: Record<string, string> = {};
     for (const k of Object.keys(currentConfirm)) currentFlat[k] = 'true';
     for (const k of Object.keys(confirmSection)) importFlat[k] = 'true';
-    const lines = computeDiff(currentFlat, importFlat, merge);
-    console.log(color.bold(`Confirm keys (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
+    changes.confirm = computeDiff(currentFlat, importFlat, merge);
+  }
+
+  // #305 F27: what the lines below say, for --json. A confirm flag has no value.
+  if (isJsonMode()) {
+    setResult({
+      store: written,
+      mode: merge ? 'merge' : 'replace',
+      sections: {
+        ...(changes.entries && { entries: changes.entries }),
+        ...(changes.aliases && { aliases: changes.aliases }),
+        ...(changes.confirm && { confirm: changes.confirm.map(({ op, key }) => ({ op, key })) }),
+      },
+      ...(replies && { replies: replies.counts }),
+    });
+    return;
+  }
+
+  let hasChanges = false;
+  const section = (title: string, list: ImportChange[] | undefined): void => {
+    if (!list) return;
+    console.log(color.bold(`${title} (${merge ? 'merge' : 'replace'}):`));
+    if (list.length > 0) {
+      list.forEach(c => console.log(changeLine(c)));
       hasChanges = true;
     } else {
       console.log(color.gray('  No changes'));
     }
-  }
+  };
+  section('Entries', changes.entries);
+  section('Aliases', changes.aliases);
+  section('Confirm keys', changes.confirm);
 
   // #186 slice 10: only when the import touches a thread, so a store
   // without replies previews as before.
   if (replies) {
     console.log(color.bold(`Replies (${merge ? 'merge' : 'replace'}):`));
     replies.remove.forEach(l => console.log(color.red(l)));
+    replies.retire.forEach(l => console.log(color.red(l)));
     replies.add.forEach(l => console.log(color.green(l)));
     hasChanges = true;
   }
@@ -715,6 +815,14 @@ export function handleProjectFile(options: {
     printError(unused, 'PROJECT_UNRESOLVED');
     return;
   }
+  // #305 F47: the walk never takes a store at a filesystem root (paths.ts
+  // walkDeclines), so the one init made there was not used and its seeds
+  // refused. RVR_PROJECT naming it is the opt-in: initTargetUnused has let
+  // through only one that names this directory or its store.
+  if (!process.env.RVR_PROJECT && cwd === path.parse(cwd).root) {
+    printError(`Cannot initialize: ${cwd} is a filesystem root, and the walk never takes a store at a filesystem root, so the one init would create here would not be used. Run init in a project directory, or set RVR_PROJECT=${target} to use a store here. Nothing was created.`, 'INVALID_INPUT');
+    return;
+  }
 
   // Single stat call to determine the target's state. lstat: a symlinked
   // store directory is never used (#159), so init must not build on one.
@@ -739,14 +847,17 @@ export function handleProjectFile(options: {
 
   // Create .reverie/ directory with empty sidecars if it doesn't exist
   if (!existed) {
-    if (!options.dryRun) {
+    if (options.dryRun) {
+      // #305 F32: not "Created": a dry run writes nothing.
+      console.log(`Would create: ${target}`);
+    } else {
       fs.mkdirSync(target, { recursive: true, mode: 0o700 });
       // Seed empty sidecars so the store has a consistent initial state
       fs.writeFileSync(path.join(target, '_aliases.json'), '{}\n', { mode: 0o600 });
       fs.writeFileSync(path.join(target, '_confirm.json'), '{}\n', { mode: 0o600 });
       clearProjectFileCache();
+      printSuccess(`Created: ${target}`);
     }
-    printSuccess(`Created: ${target}`);
   }
 
   // Scan codebase and populate entries (unless --no-scan)
@@ -797,10 +908,7 @@ export function handleProjectFile(options: {
   if (options.claude !== false) {
     if (options.dryRun) {
       const content = generateClaudeMd({ cwd, dryRun: true });
-      if (content) {
-        console.log(color.bold('\nWould create CLAUDE.md:'));
-        console.log(content);
-      }
+      if (content) previewInitFile(cwd, 'CLAUDE.md', content, options.force);
     } else {
       generateClaudeMd({ cwd, force: options.force });
     }
@@ -811,10 +919,7 @@ export function handleProjectFile(options: {
   if (options.agents !== false) {
     if (options.dryRun) {
       const content = generateAgentsMd({ cwd, dryRun: true });
-      if (content) {
-        console.log(color.bold('\nWould create AGENTS.md:'));
-        console.log(content);
-      }
+      if (content) previewInitFile(cwd, 'AGENTS.md', content, options.force);
     } else {
       generateAgentsMd({ cwd, force: options.force });
     }
@@ -881,7 +986,7 @@ function mergeScaffoldEntries(discovered: ScaffoldEntry[]): number {
   if (count === 0) {
     console.log(color.gray('  All discovered entries already exist. Nothing to add.'));
   } else {
-    printSuccess(`Scaffolded ${count} entries.`);
+    printSuccess(`Scaffolded ${count} ${count === 1 ? 'entry' : 'entries'}.`);
   }
 
   return count;

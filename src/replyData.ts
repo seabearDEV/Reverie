@@ -14,7 +14,8 @@ import { pruneEmptyBranches } from './utils/importSections';
 import { expandFlatKeys, flattenObject } from './utils/objectPath';
 import { replyStoreDir } from './utils/replyStoreDirs';
 import {
-  exportReplies, parseRepliesSection, planReplyImport, previewReplyLines, repliesToAdd, type ExportedReplies,
+  exportReplies, parseRepliesSection, planReplyImport, previewReplyCounts, previewReplyLines, repliesArriving, repliesToAdd,
+  retiredByImport, type ExportedReplies, type ReplyPreviewCounts,
 } from './utils/replySection';
 import { listUnreadableFiles } from './utils/unreadable';
 import type { CodexData } from './types';
@@ -59,16 +60,18 @@ export function writtenReplyDir(scope: Scope | undefined): string | undefined {
 
 /**
  * A preview's reply lines, decided as the apply decides them (planReplyImport)
- * but on the store `written` as it stands. Undefined when the import touches
- * no thread. Throws the refusal the apply would give.
+ * but on the store `written` as it stands, and the same as counts for
+ * `--json` (#305 F27). Undefined when the import touches no thread. Throws
+ * the refusal the apply would give; `includesEncrypted` as parseRepliesSection.
  */
 export function previewReplies(
   entriesSection: Record<string, unknown> | undefined,
   repliesSection: Record<string, unknown> | undefined,
   merge: boolean,
   written: 'project' | 'global',
-): { add: string[]; remove: string[] } | undefined {
-  const replies = repliesSection ? parseRepliesSection(repliesSection) : [];
+  includesEncrypted = false,
+): { add: string[]; remove: string[]; retire: string[]; counts: ReplyPreviewCounts } | undefined {
+  const replies = repliesSection ? parseRepliesSection(repliesSection, includesEncrypted) : [];
   const replace = !merge && entriesSection !== undefined;
   if (replies.length === 0 && !replace) return undefined;
   const dir = replyDirOf(written);
@@ -81,6 +84,13 @@ export function previewReplies(
   const next = incoming === undefined ? undefined
     : replace ? incoming : deepMerge(structuredClone(entries), pruneEmptyBranches(incoming)) as CodexData;
   const going = planReplyImport(dir, replies, replace, { entries, hidden, unreadable: listUnreadableFiles(written) }, next);
-  const lines = previewReplyLines(repliesToAdd(dir, replies), going);
-  return lines.add.length > 0 || lines.remove.length > 0 ? lines : undefined;
+  // #305 F59: a superseded reply is not added, and those added retire what they supersede.
+  const arriving = repliesArriving(dir, replies);
+  const adding = repliesToAdd(dir, arriving.write);
+  const added = new Set(adding);
+  const retiring = dir === undefined ? []
+    : retiredByImport(dir, arriving.write.filter(r => added.has(r.name))).filter(n => !going.includes(n));
+  const lines = previewReplyLines(adding, going, retiring);
+  return lines.add.length > 0 || lines.remove.length > 0 || lines.retire.length > 0
+    ? { ...lines, counts: previewReplyCounts(adding, going, retiring) } : undefined;
 }

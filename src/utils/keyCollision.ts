@@ -21,8 +21,27 @@
  */
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
+import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES } from './atomicWrite';
+import { isJsonMode } from './output';
 
-export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName';
+export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName' | 'tooLong';
+
+/**
+ * #305 F12: the longest key a write stores, in UTF-8 bytes. Its file,
+ * `<key>.json`, is written through a temp file named `<key>.json` and
+ * TEMP_SUFFIX_BYTES more, and both must fit in NAME_MAX_BYTES on every
+ * filesystem. A longer key failed at the write, as IO; APFS counts
+ * characters, so a longer one in multi-byte characters stored there and
+ * could not be checked out on Linux. Not a rule of isValidEntryKey, the
+ * scan's filter too: a longer key already stored stays readable, removable
+ * and renameable.
+ */
+export const ENTRY_KEY_MAX_BYTES = NAME_MAX_BYTES - TEMP_SUFFIX_BYTES - '.json'.length;
+
+/** The refusal for a write of `key`, when it is longer than ENTRY_KEY_MAX_BYTES; else undefined. */
+export function keyTooLong(key: string): KeyCollisionError | undefined {
+  return Buffer.byteLength(key, 'utf8') > ENTRY_KEY_MAX_BYTES ? new KeyCollisionError({ kind: 'tooLong', key, existing: [] }) : undefined;
+}
 
 export interface KeyCollision {
   kind: KeyCollisionKind;
@@ -59,7 +78,7 @@ const BACKSLASH = String.fromCharCode(92);
  * key typed and pasted into a command (#336 review F3). Undefined when the
  * key is ASCII and printable: it is typed as it is.
  */
-function shellSpelling(key: string): string | undefined {
+export function shellSpelling(key: string): string | undefined {
   let plain = true;
   const out = [...key].map(ch => {
     const cp = ch.codePointAt(0) ?? 0;
@@ -70,10 +89,135 @@ function shellSpelling(key: string): string | undefined {
   return plain ? undefined : `$'${out}'`;
 }
 
+/**
+ * #305 F70: does `s` hold a C0 control character (U+0000 to U+001F) or DEL
+ * (U+007F)? Not a key, an alias name or a flag name: a newline in one
+ * printed lines of its own, an ESC a terminal escape. No filesystem folds
+ * one away: on APFS, `a<ctl>b` opens neither `ab` nor anything but itself,
+ * case aside (measured for each of them).
+ *
+ * #305 F106: nor a C1 control character (U+0080 to U+009F): U+009B is CSI,
+ * an escape sequence's start on its own, on terminals that read C1.
+ */
+export function hasControlCharacter(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
+ * #305 F106: JSON.stringify(value) as a refusal quotes a name or a value
+ * it was given, with the C1 controls escaped as well: JSON escapes U+0000 to
+ * U+001F only, and printed raw U+009B begins a terminal escape. A value JSON
+ * has no text for (undefined) is named as a template literal names it.
+ */
+export function jsonName(value: unknown): string {
+  const json = JSON.stringify(value) as string | undefined;
+  return (json ?? String(value)).replace(/[\x80-\x9f]/g, c => `${BACKSLASH}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/**
+ * #305 F83: `name` as a line of text prints it. One that holds a control
+ * character — an alias target a clone shipped, a name typed — is spelled
+ * as bash and zsh read it, `$'…'`: printed raw, it made lines and terminal
+ * escapes of its own. Any other as it is, and in JSON output every one:
+ * JSON escapes it. Spell the bare name, before colour or highlighting.
+ */
+export function printableName(name: string): string {
+  return isJsonMode() ? name : spelledName(name);
+}
+
+/**
+ * #305 F83: printableName whatever the output mode, for text that is
+ * counted as well as printed (the context page's aliases and their budget),
+ * so the count and the page agree in every mode.
+ */
+export function spelledName(name: string): string {
+  return hasControlCharacter(name) ? shellSpelling(name) ?? name : name;
+}
+
+/**
+ * #305 F103: a command as a run shows it for approval: the `$` line, the
+ * confirm prompt, `--dry`, the MCP preview. A line of it that holds a
+ * control character (C0 but the tab, DEL, C1) is spelled as bash and zsh
+ * read it, `$'…'` (shellSpelling): printed raw, an escape sequence moved
+ * the cursor and erased what was printed, so the line shown was not the
+ * line run (`touch X #ESC[1GESC[2Kecho hello` showed `echo hello`). A
+ * carriage return is spelled too. A tab is shown: it moves the cursor on
+ * and hides nothing. Lines stay lines (F54 indents the further ones).
+ *
+ * So is a line holding a Unicode format character (Cf: the bidi controls,
+ * which reorder what follows on a terminal that applies bidi, the zero
+ * widths, tags), a line or paragraph separator (U+2028, U+2029), or any
+ * other code point a terminal shows as nothing (Default_Ignorable): the
+ * line shown could read otherwise than the line run.
+ */
+export function shownCommand(command: string): string {
+  return command.split('\n').map(line => (hidesText(line) ? shellSpelling(line) ?? line : line)).join('\n');
+}
+
+/** Format characters, line and paragraph separators, and the other code points shown as nothing. */
+const HIDDEN_CODE_POINT = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+/** Does `line` hold a C0 control other than the tab, DEL, a C1 control (U+0080 to U+009F), or a HIDDEN_CODE_POINT? */
+function hidesText(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if ((c < 0x20 && c !== 0x09) || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return HIDDEN_CODE_POINT.test(line);
+}
+
+/**
+ * #305 F107: stored text that a message quotes whole, a `${x:?message}`'s
+ * message: spelled `$'…'` as shownCommand spells a line, when it holds a
+ * control, bidi or invisible character (hidesText). Printed raw, it made
+ * lines and terminal escapes of its own. JSON output keeps it as stored.
+ */
+export function shownText(text: string): string {
+  return isJsonMode() || !hidesText(text) ? text : shellSpelling(text) ?? text;
+}
+
+/** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */
+export function quotedName(name: string): string {
+  const printed = printableName(name);
+  return printed === name ? `'${name}'` : printed;
+}
+
 /** NFC, NFD, or neither, for a refusal that names the forms of two keys. */
 function formOf(key: string): string {
   if (key === key.normalize('NFC')) return 'NFC';
   return key === key.normalize('NFD') ? 'NFD' : 'mixed';
+}
+
+/**
+ * `key` with each letter spelled as case mapping spells it, its case kept:
+ * `ſ` → `s`, `ﬁ` → `fi`, `ß` → `ss`, `ẞ` → `SS`. Two keys a disk that folds
+ * names reads as one, spelled so, differ by case where they still differ.
+ */
+function lettersCaseKept(key: string): string {
+  return [...key.normalize('NFC')].map(ch => {
+    const lower = ch.toLowerCase(), upper = ch.toUpperCase();
+    if (ch === lower && ch !== upper) return upper.toLowerCase();
+    if (ch === upper && ch !== lower) return lower.toUpperCase();
+    return ch;
+  }).join('').normalize('NFC');
+}
+
+/**
+ * #305 F38: how two keys a disk that folds names reads as one differ when
+ * they differ in letters (`ſ` for `s`, `ﬁ` for `fi`): those letters, and
+ * case and Unicode form too when they differ by those as well.
+ */
+function lettersAnd(key: string, other: string, forms: string): string {
+  const [keptKey, keptOther] = [lettersCaseKept(key), lettersCaseKept(other)];
+  const parts: string[] = [];
+  if (keptKey !== keptOther && keptKey.toLowerCase() === keptOther.toLowerCase()) parts.push('by case');
+  if (formOf(key) !== formOf(other)) parts.push(`by Unicode normalization ${forms}`);
+  const letters = 'in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+  return parts.length === 0 ? letters : `${parts.join(', ')} and ${letters}`;
 }
 
 /** How many existing keys a refusal names before it summarizes the rest. */
@@ -81,6 +225,10 @@ const NAMED_KEYS_CAP = 5;
 
 function describeCollision(c: KeyCollision): string {
   const key = `'${c.key}'`;
+  if (c.kind === 'tooLong') {
+    return `Refusing to write ${key}: it is ${Buffer.byteLength(c.key, 'utf8')} bytes in UTF-8, and a key may be at most ${ENTRY_KEY_MAX_BYTES}, `
+      + `so that its file name fits in ${NAME_MAX_BYTES} bytes on every filesystem. Pick a shorter key.`;
+  }
   if (c.kind === 'alias') {
     // #279: an alias is looked up before an entry, so it would stand in for
     // the entry under that name.
@@ -94,7 +242,7 @@ function describeCollision(c: KeyCollision): string {
   if (c.kind === 'aliasName') {
     // #305 L43 (#300): the mirror of 'alias' — an entry written under the
     // name of an alias that stands in front of it.
-    return `Refusing to write ${key}: it is the name of the ${c.store ?? 'project'} alias ${key} (-> ${c.existing[0]}), `
+    return `Refusing to write ${key}: it is the name of the ${c.store ?? 'project'} alias ${key} (-> ${printableName(c.existing[0])}), `
       + `and an alias is looked up before an entry, so the entry would be hidden behind it. `
       + `Remove that alias first, or pick another key.`;
   }
@@ -120,7 +268,7 @@ function describeCollision(c: KeyCollision): string {
       ? `only by Unicode normalization ${forms}`
       : nfcKey.toLowerCase() === nfcOther.toLowerCase()
         ? `only by case and Unicode normalization ${forms}`
-        : 'only in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+        : `only ${lettersAnd(c.key, other, forms)}`;
     const typed = shellSpelling(other);
     const spelled = typed === undefined ? '' : ` (in bash or zsh: ${typed})`;
     return `Refusing to write ${key}: it differs from the existing key '${other}' ${how}, and on a disk that folds names (APFS) `
@@ -284,6 +432,25 @@ export function findFormPairs(keys: Iterable<string>): [string, string][] {
 }
 
 /**
+ * Keys in one list that cannot both be stored, as one sentence naming each
+ * pair after `lead` ("Import contains"): first those that differ only by
+ * case (findCollidingPairs), else those a disk that folds names reads as one
+ * (findFormPairs). Undefined when there are none. An import file checked
+ * against itself (#216, #305 L61, L63), and the leaves a copy writes (F37).
+ */
+export function pairsProblem(keys: Iterable<string>, lead: string): string | undefined {
+  const list = (pairs: [string, string][]): string => pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
+  const all = [...keys];
+  const pairs = findCollidingPairs(all);
+  if (pairs.length > 0) return `${lead} keys that differ only by case and cannot both be stored: ${list(pairs)}.`;
+  const formPairs = findFormPairs(all);
+  if (formPairs.length > 0) {
+    return `${lead} keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: ${list(formPairs)}.`;
+  }
+  return undefined;
+}
+
+/**
  * #267: entries stored under another entry. A key is an entry or a
  * namespace, never both, yet a hand edit or a git merge can leave
  * `ns.k.json` beside `ns.k.sub.json`. The tree the store hands its callers
@@ -356,7 +523,7 @@ export function hiddenKeysUnder(id: 'project' | 'global', key: string): string[]
  * `isValidKey` is passed in so this module keeps no store imports.
  */
 export function renameDestinationProblem(oldKey: string, newKey: string, isValidKey: (key: string) => boolean): string | null {
-  if (!isValidKey(newKey)) return `Cannot rename '${oldKey}' to '${newKey}': that is not a valid key.`;
+  if (!isValidKey(newKey)) return `Cannot rename ${quotedName(oldKey)} to ${quotedName(newKey)}: that is not a valid key.`;
   const oldLower = oldKey.toLowerCase();
   const newLower = newKey.toLowerCase();
   if (newKey === oldKey) return `Cannot rename '${oldKey}' to itself.`;

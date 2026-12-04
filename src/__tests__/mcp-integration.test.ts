@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { readStoreState, writeDirectoryStore } from './helpers/readStoreState';
+import { openMcpSession } from './helpers/mcpSession';
 
 let tmpDir: string;
 
@@ -230,6 +231,16 @@ describe('MCP Integration (real I/O)', () => {
       expect(text(subtree).split('\n').filter(l => l.startsWith('warning:'))).toHaveLength(1);
     });
 
+    it('reverie_context of one entry records one entry, its footer in the singular (#305 F71)', () => {
+      callMcpTool('reverie_set', { key: 'project.name', value: 'reverie' });
+      const page = text(callMcpTool('reverie_context', { tier: 'essential' }));
+      expect(page).toContain('[tier: essential (1 entry) — pass tier:"full" for complete context]');
+      const audit = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n');
+      const lastAudit = JSON.parse(audit[audit.length - 1]) as { tool: string; entryCount?: number };
+      expect(lastAudit.tool).toBe('reverie_context');
+      expect(lastAudit.entryCount).toBe(1);
+    });
+
     it('a `:?` behind a reference that does not resolve still fails reverie_get', () => {
       // The fallback stopped at the first unresolved reference and returned the value.
       callMcpTool('reverie_set', { key: 'unres202.masked', value: 'first ${MISSING} then ${nope:?guard after}' });
@@ -310,6 +321,8 @@ describe('MCP Integration (real I/O)', () => {
       expect(fs.existsSync(marker('status'))).toBe(false);
     });
 
+    // Many server calls: 1.6-2.0 s alone, past the 5 s default under a full
+    // local suite's load (#305 F25).
     it('reverie_run: a key spelled another way never runs the flagged command', () => {
       // Another case, and a letter APFS folds and toLowerCase does not
       // (U+017F for the `s`). Directly, through a reference, through an
@@ -331,7 +344,7 @@ describe('MCP Integration (real I/O)', () => {
         else expect(viaAlias.isError, key).toBe(true);
         expect(fs.existsSync(marker('deploy')), key).toBe(false);
       }
-    });
+    }, 15_000);
 
     it('reverie_rename: a renamed namespace keeps the flags of the entries under it', () => {
       flag('commands.deploy');
@@ -387,7 +400,8 @@ describe('MCP Integration (real I/O)', () => {
       const long = `keep.${'q'.repeat(240)}`;
       const r = callMcpTool('reverie_rename', { oldKey: 'keep.k', newKey: long });
       expect(r.isError).toBe(true);
-      expect(text(r)).toBe(`'${long}' is too long for a file name on this filesystem; nothing was renamed.`);
+      // #305 F12: refused by the store before anything is written, as every write of such a key is.
+      expect(text(r)).toBe(`Refusing to write '${long}': it is 245 bytes in UTF-8, and a key may be at most 229, so that its file name fits in 255 bytes on every filesystem. Pick a shorter key.`);
       expect(fs.existsSync(storeFile('keep.k.json'))).toBe(true);
     });
 
@@ -447,6 +461,8 @@ describe('MCP Integration (real I/O)', () => {
       expect(fs.existsSync(marker('project'))).toBe(false);
     });
 
+    // Many server calls: 1.6-2.0 s alone, past the 5 s default under a full
+    // local suite's load (#305 F25).
     it('reverie_remove and reverie_rename leave the flag of an entry in a namespace spelled in another case', () => {
       // `ops.*` and `OPS.*` are two namespaces; removing or renaming one
       // touched the other's flag when the cascade ignored case.
@@ -464,7 +480,7 @@ describe('MCP Integration (real I/O)', () => {
         callMcpTool('reverie_remove', { key: 'OPS.deploy' });
         callMcpTool('reverie_remove', { key: 'jobs' });
       }
-    });
+    }, 15_000);
 
     // #243: a confirm_token approves what its preview showed. It was bound to
     // the key argument only, so whatever the key ran when the token came back
@@ -1124,7 +1140,8 @@ describe('MCP Integration (real I/O)', () => {
       await withMcpSession(async call => {
         const r = await call('reverie_get', { key: HANDOFF });
         expect(r.isError).toBe(true);
-        expect(r.content[0].text).toContain(`\`git add ${absolute}\``);
+        // The global store here is in no git work tree: the fix names the file to check out (#305 F72).
+        expect(r.content[0].text).toContain(`\`checkout --ours -- ${absolute}\``);
       }, { cwd: real, dataDir: real });
     });
 
@@ -1241,6 +1258,26 @@ describe('MCP Integration (real I/O)', () => {
         ['reverie_rename', { oldKey: 'r216a', newKey: 'r216b', is_alias: true }],
       ]);
     });
+
+    // #305 F37: a namespace holding a pair (an older build, a disk that keeps
+    // both) copied as a new pair. Needs such a disk: case and letters on a
+    // case-sensitive one, the Unicode form on ext4.
+    it.each([
+      ['case', 'Sx', 'sx'],
+      ['a long s', 'sx', `${String.fromCodePoint(0x17f)}x`],
+      ['Unicode form', `caf${String.fromCodePoint(0xe9)}`, `caf${String.fromCodePoint(0xe9)}`.normalize('NFD')],
+    ])('a copy of a namespace holding a pair by %s is INVALID_INPUT, nothing written (#305 F37)', (_name, a, b) => {
+      const probe = fs.mkdtempSync(path.join(tmpDir, 'pair-'));
+      fs.writeFileSync(path.join(probe, a), '');
+      if (fs.existsSync(path.join(probe, b))) return;
+      const storeDir = path.join(tmpDir, 'store');
+      for (const [leaf, value] of [[a, 'one'], [b, 'two']]) fs.writeFileSync(path.join(storeDir, `rows37.${leaf}.json`), JSON.stringify({ value }, null, 2));
+      const r = callMcpTool('reverie_copy', { source: 'rows37', dest: 'copied37', force: true });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/^Cannot copy 'rows37' to 'copied37': the copy contains keys that .* cannot both be stored: /);
+      expectInvalidInput([['reverie_copy', { source: 'rows37', dest: 'copied37', force: true }]]);
+      expect(fs.readdirSync(storeDir).filter(f => f.startsWith('copied37'))).toEqual([]);
+    });
   });
 
   // ── #206: a config call is not a lookup ──────────────────────────────
@@ -1316,4 +1353,33 @@ describe('MCP Integration (real I/O)', () => {
       expect(writes('telemetry.jsonl').map(r => r.scope)).toEqual(['global', 'global', 'global']);
     });
   });
+});
+
+// #305 F19: the server appended a call's audit and telemetry rows without
+// waiting, and sent the reply first. A client that ended the session on the
+// reply could lose the rows: the tests that read them after closing lost
+// that race on loaded CI runners. The reply now waits for both appends. The
+// slowAppend preload makes every append a second late, so the order is not
+// left to the scheduler: a reply that does not wait arrives first.
+describe('F19: a call\'s rows are on disk when its reply arrives', () => {
+  it('audit and telemetry, with every append a second late', async () => {
+    const env: Record<string, string | undefined> = { ...process.env, RVR_DATA_DIR: tmpDir, RVR_NO_PROJECT: '1' };
+    for (const name of ['RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION']) delete env[name];
+    const session = await openMcpSession({ cwd: tmpDir, env: env as NodeJS.ProcessEnv, preload: path.resolve('src/__tests__/helpers/slowAppend.ts') });
+    const rowsFor = (file: string) => {
+      const p = path.join(tmpDir, file);
+      if (!fs.existsSync(p)) return [];
+      return fs.readFileSync(p, 'utf8').split('\n').filter(Boolean)
+        .map(l => JSON.parse(l) as { tool?: string; key?: string; ns?: string; src?: string })
+        .filter(r => r.tool === 'reverie_set' && (r.key === 'rows305.a' || r.ns === 'rows305'));
+    };
+    try {
+      const reply = await session.call('reverie_set', { key: 'rows305.a', value: 'v', scope: 'global' });
+      expect(reply.isError).toBeFalsy();
+      expect(rowsFor('audit.jsonl')).toHaveLength(1);
+      expect(rowsFor('telemetry.jsonl')).toHaveLength(1);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
 });

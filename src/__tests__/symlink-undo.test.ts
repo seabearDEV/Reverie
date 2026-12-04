@@ -12,7 +12,9 @@
  * The repository forces the failure: `_aliases.json` shipped as a directory
  * (read as an empty map, so the alias write failed after the entry write), or
  * a directory where a later entry file goes. Each test points its links at a
- * file in its own temp dir.
+ * file in its own temp dir. Both are refused up front now, as unreadable
+ * (#283; #305 F64 for the entry), so the undo is reached by a directory that
+ * lands in the later file's place as the commit writes it.
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
@@ -33,7 +35,26 @@ beforeEach(() => {
   secretFile = path.join(root, 'home', 'secret.txt');
   fs.writeFileSync(secretFile, SECRET);
 });
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/**
+ * A directory lands in `file`'s place as the commit writes it, so that write
+ * fails (EISDIR). One there before the commit is refused up front as
+ * unreadable (#305 F64), and the undo is never reached.
+ */
+function directoryAppearsAt(file: string): void {
+  const realRename = fs.renameSync.bind(fs);
+  vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === file && !fs.existsSync(file)) {
+      fs.mkdirSync(file);
+      fs.writeFileSync(path.join(file, 'placeholder'), '');
+    }
+    return realRename(from, to);
+  }) as typeof fs.renameSync);
+}
 
 function caught(fn: () => unknown): unknown {
   try {
@@ -64,8 +85,7 @@ describe('the undo of a failed commit puts a symlink back as a symlink (#283)', 
     const store = makeStore(dir);
     store.save({ entries: { keep: '1' }, aliases: {}, confirm: {} });
     fs.symlinkSync(secretFile, path.join(dir, 'a.json'));
-    fs.mkdirSync(path.join(dir, 'zz.json'));
-    fs.writeFileSync(path.join(dir, 'zz.json', 'placeholder'), '');
+    directoryAppearsAt(path.join(dir, 'zz.json'));
 
     const err = caught(() => store.update(current => ({ ...current, entries: { ...current.entries, a: 'v', zz: 'w' } })));
 
@@ -87,7 +107,7 @@ describe('the undo of a failed commit puts a symlink back as a symlink (#283)', 
     store.save({ entries: { keep: '1' }, aliases: {}, confirm: {} });
     const relative = path.relative(dir, secretFile);
     fs.symlinkSync(relative, path.join(dir, 'a.json'));
-    fs.mkdirSync(path.join(dir, 'zz.json'));
+    directoryAppearsAt(path.join(dir, 'zz.json'));
 
     expect(caught(() => store.update(current => ({ ...current, entries: { ...current.entries, a: 'v', zz: 'w' } })))).toBeInstanceOf(StoreWriteError);
 
@@ -115,7 +135,8 @@ describe('a sidecar that is not a regular file is unreadable, not empty (#283)',
     expect((err as Error).message).toContain('Nothing was written.');
     // Refused up front: the entry file was never touched.
     expect(fs.lstatSync(path.join(dir, 'x.json')).isSymbolicLink()).toBe(true);
-    expect(store.unreadable().map(f => [path.basename(f.path), f.reason])).toEqual([['_aliases.json', 'read']]);
+    // #305 F66: and the link in the entry's place, which the scan reports too.
+    expect(store.unreadable().map(f => [path.basename(f.path), f.reason])).toEqual([['_aliases.json', 'read'], ['x.json', 'read']]);
   });
 
   it('a symlinked _confirm.json is reported, not read as an empty list', () => {
@@ -187,7 +208,7 @@ describe('the exploit, end to end through the CLI (#283)', () => {
     expect(filesHoldingSecret(storeDir)).toEqual([]);
   }, 30000);
 
-  it('`copy` onto a symlinked entry, then a directory in a later file\'s place: the link is put back', () => {
+  it('`copy` onto a symlinked entry, with a directory in a later file\'s place: refused before the link is touched', () => {
     fs.writeFileSync(path.join(storeDir, 'src.x.json'), JSON.stringify({ value: '1' }));
     fs.writeFileSync(path.join(storeDir, 'src.zz.json'), JSON.stringify({ value: '2' }));
     fs.symlinkSync(secretFile, path.join(storeDir, 'dst.x.json'));
@@ -196,10 +217,12 @@ describe('the exploit, end to end through the CLI (#283)', () => {
 
     const r = rvr('copy', 'src', 'dst');
 
-    // The commit failed at its second write, and says the store is as it was.
+    // #305 F64: the directory is refused up front, as unreadable; the commit
+    // used to fail at its second write and put the link back (the undo is
+    // pinned in-process above).
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/Cannot write .*dst\.zz\.json: a directory is in its place \(EISDIR\)\. Nothing was written\./);
-    // It is: the link is still a link, and the victim's bytes are not in the store.
+    expect(r.stderr).toMatch(/Refusing to write entry 'dst\.zz': .*dst\.zz\.json is not a regular file the store can read .*Nothing was written\./);
+    // The link is still a link, and the victim's bytes are not in the store.
     expect(fs.lstatSync(path.join(storeDir, 'dst.x.json')).isSymbolicLink()).toBe(true);
     expect(fs.readlinkSync(path.join(storeDir, 'dst.x.json'))).toBe(secretFile);
     expect(filesHoldingSecret(storeDir)).toEqual([]);

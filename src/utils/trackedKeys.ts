@@ -36,10 +36,20 @@ let gitUnavailable = false;
  * `.git` (directory or file) in it or above it, or GIT_DIR set (a hook).
  * Asked first, so a store outside a repository never starts git — and a
  * machine whose `git` is only an installer stub is not prompted by it.
+ * Walked up both as written and with symbolic links resolved, as gitIndex.ts
+ * does: git, pointed at `dir`, finds the repository its real path is in, and
+ * a store reached through a link into one (RVR_PROJECT naming the link) is
+ * in that work tree (#305 F50).
  */
 function inGitWorkTree(dir: string): boolean {
   if (process.env.GIT_DIR) return true;
-  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+  let real: string | undefined;
+  try { real = fs.realpathSync(dir); } catch { /* not there: as written only */ }
+  return hasGitAbove(path.resolve(dir)) || (real !== undefined && hasGitAbove(real));
+}
+
+function hasGitAbove(start: string): boolean {
+  for (let d = start; ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return true;
     if (path.dirname(d) === d) return false;
   }

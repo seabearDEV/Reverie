@@ -81,6 +81,8 @@ export function shedToFitBudget(
   ageTag: (k: string) => string,
   fixedOverheadBytes: number,
   budgetBytes: number,
+  /** The key the page reads the handoff post from (handoffPostKey, #305 F76): never shed under any spelling. */
+  postKey: string = HANDOFF_KEY,
 ): ShedDecision {
   const kept: Record<string, string> = { ...entries };
 
@@ -99,7 +101,7 @@ export function shedToFitBudget(
     if (projected <= budgetBytes) break;
 
     const candidates = Object.entries(kept)
-      .filter(([k, v]) => rule.matches(k, v) && !NEVER_SHED_PREFIXES.some(p => k.startsWith(p)));
+      .filter(([k, v]) => rule.matches(k, v) && k !== postKey && !NEVER_SHED_PREFIXES.some(p => k.startsWith(p)));
 
     if (candidates.length === 0) continue;
 
@@ -137,10 +139,14 @@ export function shedToFitBudget(
  *   "[trimmed: files.* (12 entries, 8.2K), arch.* (5 entries, 2.1K) —
  *    fetch via reverie_get <key> or reverie_context tier:\"full\"]"
  */
-export function formatShedNotice(segments: ShedSegment[]): string {
+export function formatShedNotice(
+  segments: ShedSegment[],
+  getHint = 'reverie_get <key>',
+  fullHint = 'reverie_context tier:"full"',
+): string {
   if (segments.length === 0) return '';
   const parts = segments.map(s => `${s.label} (${s.keys.length} ${s.keys.length === 1 ? 'entry' : 'entries'}, ${formatBytes(s.bytes)})`);
-  return `[trimmed: ${parts.join(', ')} — fetch via reverie_get <key> or reverie_context tier:"full"]`;
+  return `[trimmed: ${parts.join(', ')} — fetch via ${getHint} or ${fullHint}]`;
 }
 
 /**
@@ -148,10 +154,18 @@ export function formatShedNotice(segments: ShedSegment[]): string {
  * sheddable namespace the response still exceeds the budget. Surfaces
  * the situation explicitly rather than silently truncating a never-shed
  * namespace (per #100 design pathological-case requirement).
+ *
+ * `left`: what is still on the page after shedding, one `ns.*` (or a key
+ * with no namespace) each, in page order, to audit (#305 F89, owner
+ * 2026-12-04): none leaves `context.next_session` alone. A page left with
+ * only the never-shed namespaces names those it holds, not all four.
  */
-export const PATHOLOGICAL_OVERFLOW_NOTICE =
-  '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. ' +
-  'Increase bootstrap_max_response_bytes (reverie_config_set) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]';
+export function pathologicalOverflowNotice(page: string, configSet: string, left: readonly string[]): string {
+  const audit = left.length === 0 ? 'context.next_session'
+    : `${left.join(', ')}${left.length > 1 ? ',' : ''} and context.next_session`;
+  return `[warning: ${page} still exceeds budget after shedding all sheddable namespaces. ` +
+    `Increase bootstrap_max_response_bytes (${configSet}) or audit ${audit} for over-long entries.]`;
+}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n}B`;
@@ -243,6 +257,8 @@ export function demoteToFitBudget(
   ageTag: (k: string) => string,
   fixedOverheadBytes: number,
   budgetBytes: number,
+  /** As shedToFitBudget's: the handoff post is never demoted under any spelling (#305 F76). */
+  postKey: string = HANDOFF_KEY,
 ): DemoteDecision {
   const next: Record<string, string> = { ...display };
   let projected = fixedOverheadBytes;
@@ -251,7 +267,7 @@ export function demoteToFitBudget(
 
   const byNs = new Map<string, string[]>();
   for (const k of fullKeys) {
-    if (k === HANDOFF_KEY || !(k in next)) continue;
+    if (k === HANDOFF_KEY || k === postKey || !(k in next)) continue;
     const ns = namespaceOf(k);
     const list = byNs.get(ns) ?? [];
     list.push(k);
@@ -325,6 +341,8 @@ export function shrinkIndexToFitBudget(
   fixedOverheadBytes: number,
   budgetBytes: number,
   startChars: number,
+  /** The index text as the page prints it (#305 F54: a text page indents a value's further lines). */
+  render: (text: string) => string = text => text,
 ): ShrinkDecision {
   const next: Record<string, string> = { ...display };
   let projected = fixedOverheadBytes;
@@ -340,7 +358,7 @@ export function shrinkIndexToFitBudget(
     let changed = false;
     for (const k of keys) {
       const entry = entryAt(k, rung);
-      const text = formatIndexText(entry);
+      const text = render(formatIndexText(entry));
       // Never lengthen a line: a short value rendered whole is cheaper than
       // its own "… [+12B]" marker, and stays whole.
       const saved = Buffer.byteLength(next[k], 'utf8') - Buffer.byteLength(text, 'utf8');

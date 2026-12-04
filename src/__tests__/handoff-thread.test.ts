@@ -308,6 +308,92 @@ describe('the banner leads with the newest of the post and the notes', () => {
     ]);
   });
 
+  it('a note or post dated in 2030 leads only when every handoff is; it lists after the dated ones, in text, JSON and MCP (#305 F48)', async () => {
+    const y2030 = Date.UTC(2030, 0, 1, 12, 0, 0, 0);
+    const LIN = 'lin-0a1b';
+    const twoDays = Date.now() - 48 * HOUR - MINUTE;
+    // A clone can ship a note file named, and dated, in the future.
+    put(projectReplies(), HK, 'shipped from 2030', y2030, { by: KORY });
+    putPost('the post from 2030', y2030 + HOUR);
+    put(projectReplies(), HK, 'two days back', twoDays, { by: LIN });
+    put(projectReplies(), HK, 'today\'s note', Date.now() - 5 * MINUTE);
+    const banner = [
+      `→ Handoff from previous session (5m ago, by ${WHO}):`,
+      '  today\'s note',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      `  - 2d ago by ${LIN}: two days back`,
+      `  - dated in the future by ${KORY}: shipped from 2030`,
+      '  - dated in the future, the post: the post from 2030',
+      '',
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 7)).toEqual(banner);
+    expect(json(['context']).result?.handoff).toEqual({
+      value: 'today\'s note',
+      ageDays: 0,
+      stale: false,
+      by: WHO,
+      earlier: [
+        { from: 'note', created: new Date(twoDays).toISOString(), by: LIN, gist: 'two days back' },
+        { from: 'note', created: new Date(y2030).toISOString(), by: KORY, gist: 'shipped from 2030', future: true },
+        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
+      ],
+    });
+    const s = await server();
+    const mcpHint = `  Earlier, last 7 days (reverie_get ${HK}):`;
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 9))
+      .toEqual([...banner.slice(0, 2), mcpHint, ...banner.slice(3)]);
+
+    // With only the future ones, the nearest leads, dated in the future; it has no age.
+    for (const n of fs.readdirSync(projectReplies()).filter(n => n.includes('-n-') && !n.includes(KORY))) fs.rmSync(path.join(projectReplies(), n));
+    const ahead = [
+      `→ Handoff from previous session (dated in the future, by ${KORY}):`,
+      '  shipped from 2030',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      '  - dated in the future, the post: the post from 2030',
+      '',
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 5)).toEqual(ahead);
+    expect(json(['context']).result?.handoff).toEqual({
+      value: 'shipped from 2030',
+      stale: false,
+      by: KORY,
+      future: true,
+      earlier: [{ from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true }],
+    });
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 7))
+      .toEqual([...ahead.slice(0, 2), mcpHint, ...ahead.slice(3)]);
+
+    // A note written now leads again.
+    expect(rvr(['reply', HK, 'back to now']).status).toBe(0);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 2))
+      .toEqual([`→ Handoff from previous session (just now, by ${WHO}):`, '  back to now']);
+  });
+
+  it('a leading note or post that holds ciphertext is [encrypted], the note keeping where it came from (#305 F58, F82)', async () => {
+    const from = '[the side `rvr resolve` did not keep: theirs (feature)]';
+    put(projectReplies(), HK, `encrypted::v1:not-really\n${from}`, Date.now() - 5 * MINUTE);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4))
+      .toEqual([`→ Handoff from previous session (5m ago, by ${WHO}):`, '  [encrypted]', `  ${from}`, '']);
+    expect(json(['context']).result?.handoff).toEqual({ value: `[encrypted]\n${from}`, ageDays: 0, stale: false, by: WHO });
+    const s = await server();
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 5))
+      .toEqual([`→ Handoff from previous session (5m ago, by ${WHO}):`, '  [encrypted]', `  ${from}`]);
+
+    // F82: an encrypted post that leads, the note an earlier line as before.
+    const pw = path.join(root, 'pw');
+    fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
+    ok(['set', HK, 'the secret', '-e', '--password-file', pw]);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 5)).toEqual([
+      '→ Handoff from previous session (just now):',
+      '  [encrypted]',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      `  - 5m ago by ${WHO}: [encrypted]`,
+      '',
+    ]);
+    expect((json(['context']).result?.handoff as { value: string }).value).toBe('[encrypted]');
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 4)).toEqual(['→ Handoff from previous session (just now):', '  [encrypted]']);
+  });
+
   it('a post the banner does not show stays an entry line, with its thread\'s count (review N4: nothing hidden)', () => {
     putPost('the old post', Date.now() - 10 * DAY);
     put(projectReplies(), HK, 'a new note', Date.now() - MINUTE);
@@ -382,6 +468,168 @@ describe('the banner leads with the newest of the post and the notes', () => {
     expect(r.stdout.split('\n')[0]).toBe(`→ Handoff from previous session (1h ago, by ${WHO}):`);
     const sizeAfter = json(['context', '--size-only']).result?.overheadBytes as number;
     expect(sizeAfter - sizeBefore).toBeGreaterThan(500);
+  });
+});
+
+describe('a post stored under another case of the key (#305 F56)', () => {
+  it('leads the banner, leaves the entry lines, and a newer note makes it an earlier line', () => {
+    // A store with one spelling of the key: no disk refuses it, so this runs on every one.
+    const UPPER = HK.toUpperCase();
+    ok(['set', UPPER, 'the upper post']);
+    const page = rvr(['context', '--plain']).stdout.split('\n');
+    expect(page.slice(0, 3)).toEqual(['→ Handoff from previous session (just now):', '  the upper post', '']);
+    expect(page.some(l => l.startsWith(`${UPPER}:`))).toBe(false);
+    const j = json(['context']).result as { handoff?: { value: string }; index?: Record<string, unknown> };
+    expect(j.handoff?.value).toBe('the upper post');
+    expect(Object.keys(j.index ?? {})).toEqual(['arch.api']);
+    expect(json(['context', '--size-only']).result?.totalEntries).toBe(1);
+
+    put(projectReplies(), HK, 'a newer note', Date.now());
+    const after = rvr(['context', '--plain']).stdout.split('\n');
+    expect(after[1]).toBe('  a newer note');
+    expect(after).toContain('  - just now, the post: the upper post');
+    expect(after.some(l => l.startsWith(`${UPPER}:`))).toBe(false);
+  });
+});
+
+describe('a front page with nothing to list says what the store holds (#305 F55, F63)', () => {
+  let empty: string;
+  const inEmpty = (args: string[]) => rvr(args, { cwd: empty });
+  const threadLine = (get: string) => `${HK} has no post, and 1 reply: open it with ${get}.`;
+
+  beforeEach(() => {
+    empty = path.join(root, 'empty');
+    fs.mkdirSync(empty);
+    expect(inEmpty(['init', '--no-scan', '--no-claude']).status).toBe(0);
+  });
+
+  it('an empty store says so, as before', () => {
+    expect(inEmpty(['context']).stdout).toBe(`No entries stored. Add one with "${BIN} set <key> <value>"\n`);
+  });
+
+  it('a question alone on the handoff key is listed; at essential the page names the thread', () => {
+    expect(inEmpty(['reply', HK, '--type', 'question', 'is the api done?']).status).toBe(0);
+    expect(inEmpty(['context', '--plain']).stdout).toMatch(new RegExp(`^Open questions:\n {2}${HK.replace('.', '\\.')}: 1 question, last `));
+    expect(inEmpty(['context', '--tier', 'essential']).stdout).toBe(`${threadLine(`${BIN} get ${HK}`)}\n`);
+  });
+
+  it('a changed reply alone on the handoff key: the page names the thread', () => {
+    expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    expect(inEmpty(['context']).stdout).toBe(`${threadLine(`${BIN} get ${HK}`)}\n`);
+  });
+
+  it('essential with nothing pinned names the pinned namespaces and the entries elsewhere', () => {
+    expect(rvr(['context', '--tier', 'essential']).stdout)
+      .toBe('No pinned entries (project, commands, conventions); 1 other entry: use --tier standard to list it.\n');
+    ok(['set', 'arch.web', 'the web']);
+    expect(rvr(['context', '--tier', 'essential']).stdout)
+      .toBe('No pinned entries (project, commands, conventions); 2 other entries: use --tier standard to list them.\n');
+  });
+
+  it('a page the budget emptied is no empty store: its notices and footer, in text, JSON and MCP, and no miss (#305 F75)', async () => {
+    // Small enough that the one entry and then the overhead do not fit.
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
+    const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
+      + `Increase bootstrap_max_response_bytes (${BIN} config set) or audit context.next_session for over-long entries.]`;
+    expect(rvr(['context'], { env: tiny }).stdout)
+      .toBe(`\n${trimmed}\n${overflow}\n\n[tier: standard (0 entries) — use --tier full for complete context]\n`);
+    const j = json(['context'], { env: tiny });
+    expect(j.result).toMatchObject({ tier: 'standard', degraded: true, shedNamespaces: ['arch.*'] });
+    expect(j.warnings?.map(w => w.message)).toEqual([trimmed, overflow]);
+    // A custom pinned namespace the budget sheds at essential, the same. With
+    // nothing left on the page, the overflow names the handoff alone (#305 F89).
+    ok(['set', 'system.bootstrap.pinned', 'arch']);
+    expect(rvr(['context', '--tier', 'essential'], { env: tiny }).stdout)
+      .toBe(`\n${trimmed}\n${overflow}\n\n[tier: essential (0 entries) — use --tier full for complete context]\n`);
+
+    const s = await server(tiny);
+    const page = text(await s.call('reverie_context', { tier: 'essential' })).split('\n');
+    expect(page.slice(1, 3)).toEqual(['', '']);
+    expect(page.slice(3, 5)).toEqual([
+      `[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]`,
+      '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. '
+        + 'Increase bootstrap_max_response_bytes (reverie_config_set) or audit context.next_session for over-long entries.]',
+    ]);
+    expect(page.at(-1)).toBe('[tier: essential (0 entries) — pass tier:"full" for complete context]');
+    const telemetry = path.join(dataDir, 'telemetry.jsonl');
+    const rows = (): { tool: string; src?: string; hit?: boolean }[] => (fs.existsSync(telemetry)
+      ? fs.readFileSync(telemetry, 'utf8').trim().split('\n').filter(Boolean)
+        .map(l => JSON.parse(l) as { tool: string; src?: string; hit?: boolean }).filter(r => r.tool === 'reverie_context' && r.src === 'mcp') : []);
+    for (let i = 0; i < 50 && rows().length === 0; i++) await new Promise(r => setTimeout(r, 20));
+    expect(rows().map(r => r.hit)).toEqual([true]);
+  });
+
+  it('a page the budget emptied still names the handoff thread with no post, after the notices (#305 F75, F55)', async () => {
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    expect(rvr(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
+    const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
+      + `Increase bootstrap_max_response_bytes (${BIN} config set) or audit context.next_session for over-long entries.]`;
+    const page = `\n${trimmed}\n${overflow}\n\n${threadLine(`${BIN} get ${HK}`)}\n\n[tier: standard (0 entries) — use --tier full for complete context]\n`;
+    expect(rvr(['context'], { env: tiny }).stdout).toBe(page);
+    expect(rvr(['context', '--plain'], { env: tiny }).stdout).toBe(page);
+    // --json: the result and warnings[] as without the thread.
+    const j = json(['context'], { env: tiny });
+    expect(j.warnings?.map(w => w.message)).toEqual([trimmed, overflow]);
+    expect(JSON.stringify(j.result)).not.toContain('has no post');
+
+    const s = await server(tiny);
+    const lines = text(await s.call('reverie_context', {})).split('\n');
+    expect(lines.slice(1)).toEqual([
+      '', '',
+      '[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]',
+      `[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. `
+        + `Increase bootstrap_max_response_bytes (reverie_config_set) or audit context.next_session for over-long entries.]`,
+      '', threadLine(`reverie_get ${HK}`),
+      '', '[tier: standard (0 entries) — pass tier:"full" for complete context]',
+    ]);
+  });
+
+  it('over MCP: the same lines, in the surface\'s words', async () => {
+    expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    session = await openMcpSession({ cwd: empty, env: env() });
+    expect(text(await session.call('reverie_context', {})).split('\n').slice(1)).toEqual(['', threadLine(`reverie_get ${HK}`)]);
+    session.close();
+    const s = await server();
+    expect(text(await s.call('reverie_context', { tier: 'essential' })).split('\n').slice(1))
+      .toEqual(['', 'No pinned entries (project, commands, conventions); 1 other entry: pass tier:"standard" to list it.']);
+  });
+});
+
+describe('the size report at full (#305 F57)', () => {
+  it('counts the banner, the aliases and every question as overhead, and the post the banner shows leaves the entries', () => {
+    putPost('the post', Date.now() - 2 * HOUR);
+    put(projectReplies(), HK, 'x'.repeat(500), Date.now() - HOUR);
+    ok(['alias', 'set', 'api', 'arch.api']);
+    const full = json(['context', '--size-only', '--tier', 'full']).result as { overheadBytes: number; totalEntries: number; fitsBudget: boolean; budgetBytes: number };
+    // The banner (the note in full, the post as an earlier line) and the aliases; no footer, no notice allowance.
+    expect(full.overheadBytes).toBeGreaterThan(500);
+    expect(full.overheadBytes).toBeLessThan(500 + 512);
+    expect(full.totalEntries).toBe(1);
+    expect(full.fitsBudget).toBe(true);
+    const page = rvr(['context', '--plain', '--tier', 'full']).stdout;
+    expect(page).not.toContain(`${HK}: the post`);
+    expect(Math.abs(Buffer.byteLength(page) - Buffer.byteLength('arch.api: the api\n') - full.overheadBytes)).toBeLessThan(8);
+    expect(rvr(['context', '--size-only', '--tier', 'full']).stdout)
+      .toContain(`Budget: ${full.budgetBytes}B (tier "full" bypasses the budget) — entries + ~${full.overheadBytes}B overhead\n`);
+  });
+
+  it('counts each entry line as printed, its reply tag and age tag too, at every tier, CLI and MCP (#305 F108)', async () => {
+    ok(['set', 'project.name', 'proj']);
+    put(projectReplies(), 'arch.api', 'still true', T0);
+    put(projectReplies(), 'project.name', 'a note', T0 + MINUTE);
+    fs.writeFileSync(path.join(proj, '.reverie', 'arch.bare.json'), JSON.stringify({ value: 'no meta' }));   // [untracked]
+    const s = await server();
+    for (const tier of ['full', 'standard', 'essential'] as const) {
+      const lines = rvr(['context', '--plain', '--tier', tier]).stdout.split('\n').filter(l => /^(arch\.\w+|project\.name): /.test(l));
+      expect(lines.length, tier).toBe(tier === 'essential' ? 1 : 3);
+      expect(lines.join('\n'), tier).toContain(' (1 reply, last 2026-08-28 by ');
+      const printed = lines.reduce((n, l) => n + Buffer.byteLength(`${l}\n`), 0);
+      expect(json(['context', '--size-only', '--tier', tier]).result?.totalBytes, tier).toBe(printed);
+      const report = text(await s.call('reverie_context', { sizeOnly: true, tier }));
+      expect(report, tier).toMatch(new RegExp(`\\n  total +\\d+ entr(y|ies) +${printed}B\\n`));
+    }
   });
 });
 

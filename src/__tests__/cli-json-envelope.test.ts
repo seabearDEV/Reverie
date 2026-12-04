@@ -545,16 +545,17 @@ describe('CLI JSON envelope (#117)', () => {
 
   it('#203: each pair of a batch set is judged on its own', () => {
     // The exit code is already 1 when the second refusal comes, so "did the
-    // exit code change" cannot see it.
+    // exit code change" cannot see it. (#305 F68: such a key is INVALID_INPUT;
+    // it was RUNTIME.)
     expect(run('set __proto__=1 constructor=2').status).toBe(1);
     for (const file of ['telemetry.jsonl', 'audit.jsonl']) {
-      expect(lastRows(file, 2).map(outcome), file).toEqual([[false, 'RUNTIME'], [false, 'RUNTIME']]);
+      expect(lastRows(file, 2).map(outcome), file).toEqual([[false, 'INVALID_INPUT'], [false, 'INVALID_INPUT']]);
     }
     // A pair that is stored after one that was refused is a success, and the
     // process still exits 1.
     expect(run('set __proto__=1 rows.mid=2 constructor=3').status).toBe(1);
     for (const file of ['telemetry.jsonl', 'audit.jsonl']) {
-      expect(lastRows(file, 3).map(outcome), file).toEqual([[false, 'RUNTIME'], [true, undefined], [false, 'RUNTIME']]);
+      expect(lastRows(file, 3).map(outcome), file).toEqual([[false, 'INVALID_INPUT'], [true, undefined], [false, 'INVALID_INPUT']]);
     }
   });
 
@@ -563,11 +564,11 @@ describe('CLI JSON envelope (#117)', () => {
     expect(status).toBe(1);
     const env = parse(stdout); // one envelope: the whole of stdout parses
     expect(env.ok).toBe(false);
-    expect(env.error.code).toBe('RUNTIME');
+    expect(env.error.code).toBe('INVALID_INPUT');   // #305 F68: was RUNTIME
     expect(env.error.message).toContain('__proto__');
     expect(env.result).toEqual({ key: 'rows.b1' });
     const rows = lastRows('telemetry.jsonl', 3);
-    expect(rows.map(outcome)).toEqual([[true, undefined], [false, 'RUNTIME'], [true, undefined]]);
+    expect(rows.map(outcome)).toEqual([[true, undefined], [false, 'INVALID_INPUT'], [true, undefined]]);
     // Written once, after the last pair: that row carries its bytes.
     expect(rows.map(r => r.responseSize)).toEqual([0, 0, Buffer.byteLength(stdout, 'utf8')]);
   });
@@ -585,6 +586,36 @@ describe('CLI JSON envelope (#117)', () => {
     expect(status).toBe(0);
     expect(parse(stdout)).toMatchObject({ ok: true, result: { key: 'rows.d1' } });
     expect(parse(run('--json get rows.d2').stdout).result).toEqual({ 'rows.d2': '2' });
+  });
+
+  // #305 F62: the key=value form wrote with --force and -G alone and dropped
+  // every other flag without a word: --encrypt stored plain text, --confirm
+  // left the entry ungated, -a made no alias. Each is refused before any pair
+  // is written, as --fold is; a single pair takes the same path.
+  it.each([
+    ['--encrypt', '-e'],
+    ['--alias', '-a rows.fal'],
+    ['--confirm', '--confirm'],
+    ['--no-confirm', '--no-confirm'],
+    ['--prompt', '-p'],
+    ['--show', '-s'],
+    ['--password-file', '--password-file /nonexistent'],
+  ])('a key=value set refuses %s, writing nothing', (flag, args) => {
+    for (const pairs of ['rows.f1=1 rows.f2=2', 'rows.f1=1']) {
+      const { stdout, status } = run(`--json set ${pairs} ${args}`);
+      expect(status, pairs).toBe(1);
+      const env = parse(stdout);
+      expect(env.error.code, pairs).toBe('INVALID_INPUT');
+      expect(env.error.message, pairs).toContain(`${flag} takes one entry, not key=value pairs`);
+      expect(parse(run('--json get rows.f1').stdout).error?.code, pairs).toBe('NOT_FOUND');
+    }
+    expect(parse(run('--json alias list').stdout).result.aliases).not.toHaveProperty(['rows.fal']);
+  });
+
+  it('a key=value set still clears the screen with -c (#305 F62)', () => {
+    const { stdout, status } = run('set rows.g1=1 rows.g2=2 -c');
+    expect(status).toBe(0);
+    expect(stdout.endsWith('\x1b[2J\x1b[3J\x1b[H')).toBe(true);
   });
 
   it('a batch --json set names an unreadable store file once, not once per pair', () => {

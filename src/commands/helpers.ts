@@ -5,8 +5,9 @@ import { color } from '../formatting';
 import { buildKeyToAliasMap } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
-import { interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
+import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
+import { printableName, quotedName } from '../utils/keyCollision';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
 export function printSuccess(message: string): void {
@@ -45,7 +46,9 @@ export function displayKeys(keys: string[], keyToAliasMap?: Record<string, strin
   const aliasMap = keyToAliasMap ?? buildKeyToAliasMap();
   for (const key of keys) {
     const colorizedPath = colorizePathByLevels(key);
-    const alias = aliasMap[key];
+    // Own properties only: the map is a plain object, and `aliasMap[key]`
+    // for a key named `toString` reads the function it inherits (#305 F21).
+    const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;
     if (alias) {
       console.log(`${colorizedPath} ${color.blue('(' + alias + ')')}`);
     } else {
@@ -54,7 +57,8 @@ export function displayKeys(keys: string[], keyToAliasMap?: Record<string, strin
   }
 }
 
-export function displayEntries(entries: Record<string, string>, keyToAliasMap?: Record<string, string>): void {
+/** `exact` (--source): a value's lines break at its newlines only, as stored (#305 F54). */
+export function displayEntries(entries: Record<string, string>, keyToAliasMap?: Record<string, string>, exact = false): void {
   const aliasMap = keyToAliasMap ?? buildKeyToAliasMap();
   // Lower-cased: the run gate matches a flag by name, case aside. It also
   // matches one whose name opens the same entry file (confirm.ts); the tag
@@ -62,10 +66,11 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
   const confirmKeys = new Set(Object.entries(loadConfirmKeys()).filter(([, flag]) => flag === true).map(([k]) => k.toLowerCase()));
   Object.entries(entries).forEach(([key, value]) => {
     const colorizedPath = colorizePathByLevels(key);
-    const alias = aliasMap[key];
+    const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;   // #305 F21, as in displayKeys
     const confirmTag = confirmKeys.has(key.toLowerCase()) ? ` ${color.red('[confirm]')}` : '';
     const displayed = isEncrypted(value) ? '[encrypted]' : interpretEscapes(value);
-    const lines = displayed.split('\n');
+    // #305 F54: a carriage return breaks a line too, as in a thread.
+    const lines = displayed.split(exact ? '\n' : VALUE_LINE_BREAK);
 
     const prefix = alias
       ? `${colorizedPath} ${color.blue('(' + alias + ')')}${confirmTag}:`
@@ -107,20 +112,20 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
   });
 }
 
-export function displayAliases(aliases: Record<string, string>, options?: { tree?: boolean | undefined, name?: string | undefined }): void {
+export function displayAliases(aliases: Record<string, string>, options?: { tree?: boolean | undefined, name?: string | undefined, plain?: boolean | undefined }): void {
   const name = options?.name;
   const tree = options?.tree;
 
   if (name) {
     const aliasValue = aliases[name];
     if (!aliasValue) {
-      printError(`Alias '${name}' not found`, 'NOT_FOUND');
+      printError(`Alias ${quotedName(name)} not found`, 'NOT_FOUND');
       return;
     }
     if (tree) {
       displayTree({ [name]: aliasValue });
     } else {
-      console.log(`${color.cyan(name)}: ${colorizePathByLevels(aliasValue)}`);
+      console.log(`${color.cyan(name)}: ${colorizePathByLevels(options?.plain ? aliasValue : printableName(aliasValue))}`);
     }
     return;
   }
@@ -134,7 +139,8 @@ export function displayAliases(aliases: Record<string, string>, options?: { tree
     displayTree(aliases);
   } else {
     Object.entries(aliases).forEach(([alias, path]) => {
-      console.log(`${color.cyan(alias)}: ${colorizePathByLevels(path)}`);
+      // #305 F83: a target holding a control character, spelled `$'…'`; -p prints it as it is.
+      console.log(`${color.cyan(alias)}: ${colorizePathByLevels(options?.plain ? path : printableName(path))}`);
     });
   }
 }

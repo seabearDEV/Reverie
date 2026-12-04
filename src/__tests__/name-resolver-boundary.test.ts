@@ -101,7 +101,12 @@ function inlineLookups(src: Source[]): string[] {
         [`Object.entries(${v}).find(…)`, new RegExp(`Object\\.(?:entries|keys|values)\\(\\s*${v}\\s*\\)${search}`)],
       ]),
     ];
-    for (const [what, re] of patterns) if (re.test(f.code)) out.push(`${f.rel}: ${what}`);
+    // #305 F2: every match counted, as aliasesReads counts its reads: one
+    // hit per kind hid a second lookup beside one the list allows.
+    for (const [what, re] of patterns) {
+      const n = [...f.code.matchAll(new RegExp(re.source, 'g'))].length;
+      if (n > 0) out.push(`${f.rel}: ${what}${n > 1 ? ` ×${n}` : ''}`);
+    }
   }
   return out.sort();
 }
@@ -157,6 +162,7 @@ describe('one name resolver', () => {
       'commands/context.ts: opts.aliases ×2',                 // the bootstrap's alias block, handed in
       'commands/context.ts: payload.aliases ×2',              // the same, rendered
       'commands/context.ts: result.aliases',                  // the --json result
+      'commands/data-management.ts: changes.aliases ×4',      // import: the preview's change list for the file's alias section (#305 F27), no lookup
       'commands/data-management.ts: current.aliases',         // import: the merge base under the lock
       'commands/data-management.ts: envelopePayload.aliases', // import: the file's section
       'commands/data-management.ts: validData.aliases',       // import: the file's section
@@ -178,9 +184,10 @@ describe('one name resolver', () => {
       'store.ts: sections.aliases ×2',                        // the store, writing an import
       'utils/directoryStore.ts: data.aliases ×5',             // the store's files; the aliases a failed delete puts back (#305 L21)
       'utils/directoryStore.ts: parsed.aliases',              // the store's files, migrating
-      'utils/importSections.ts: current.aliases ×2',          // import: the merge, and whether an imported alias is new
+      'utils/directoryStore.ts: sidecars.aliases',            // whether an import rewrites the alias map, to probe it before its backup (#305 F113), no lookup
+      'utils/importSections.ts: current.aliases ×5',          // import: the merge, whether an imported alias is new, and the aliases an imported entry must not be named by (#305 F8), both asked again before a replace's backup (S1, F105)
       'utils/importSections.ts: next.aliases',                // import: the merged section
-      'utils/importSections.ts: sections.aliases ×4',         // import: the file's section
+      'utils/importSections.ts: sections.aliases ×8',         // import: the file's section
     ]);
   });
 });
@@ -205,6 +212,11 @@ describe('the scan sees a lookup however it is written', () => {
     ['in on a loader called with nested calls', 'if (key in loadAliases(scopeFor(getOpts()))) use();'],
   ];
   for (const [what, code] of cases) it(`catches ${what}`, () => { expect(scan(code)).not.toEqual([]); });
+
+  it('counts the lookups of each kind in a file, so a second one beside an allowed one is new (#305 F2)', () => {
+    expect(scan('const a = loadAliases(s)[k];\nconst b = loadAliases(s)[j];')).toEqual(['x.ts: direct index ×2']);
+    expect(scan('const seen = aliasesSeen(view, ctx);\nconst t = seen[key];\nconst u = seen[other];')).toEqual(['x.ts: seen[…] ×2']);
+  });
 
   it('counts the reads of an `.aliases` expression, so a second read of a listed one is new', () => {
     expect(aliasesReads([{ rel: 'x.ts', code: codeOf('list(current.aliases);\nconst t = current.aliases[key];') }])).toEqual(['x.ts: current.aliases ×2']);

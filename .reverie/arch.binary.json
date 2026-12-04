@@ -1,7 +1,7 @@
 {
-  "value": "Production: rvr (Node.js SEA binary). Dev: rvr-dev (npm-linked). getBinaryName() auto-detects — never hardcode.",
+  "value": "Production: rvr (Bun-compiled binary; names itself from execPath). Dev: rvr-dev / rvr-dev-mcp, which npm links as sh launchers (bin/rvr-dev, bin/rvr-dev-mcp; #305 F101): under Bun a linked script sees its target as argv[1], so the launcher hands $0's name on in RVR_INVOKED_AS, which binaryName.ts reads once at load and deletes (a run must not inherit it). getBinaryName() is the CLI's name for hints — never hardcode; it maps a server entry to the CLI beside it (mcp-server.js -> index.js, rvr-dev-mcp -> rvr-dev, rvr-mcp -> rvr; F99). isDev() is getBinaryName() === 'rvr-dev', so both dev entries use the checkout's data/ and a server hint acts on its own stores; `bun dist/index.js` runs as index.js (~/.reverie).",
   "meta": {
     "created": 1775347252160,
-    "updated": 1778164818717
+    "updated": 1796418008116
   }
 }

@@ -166,6 +166,69 @@ describe('rvr init — flags', () => {
   });
 });
 
+// #305 F32: --dry-run printed "✓ Created: …/.reverie" and wrote nothing.
+// F49: it said "Would create CLAUDE.md:" for a file that exists, which init
+// leaves alone, and for a link, which init never writes. It says what init
+// would do with each file now, and still prints the template (the getting
+// started guide sends users to --dry-run for it).
+describe('rvr init --dry-run says what init would do (#305 F32, F49)', () => {
+  const claudeLine = '## Reverie store';
+  const agentsLine = '# Reverie — agent guide';
+  const snapshot = () => fs.readdirSync(tmpDir).sort().map(name => {
+    const p = path.join(tmpDir, name);
+    const st = fs.lstatSync(p);
+    return st.isSymbolicLink() ? `${name} -> ${fs.readlinkSync(p)}` : st.isFile() ? `${name}: ${fs.readFileSync(p, 'utf8')}` : `${name}/`;
+  });
+
+  it('a fresh directory: "Would create" for the store and both files, no "Created"', () => {
+    const before = snapshot();
+    const output = run('init --dry-run --no-scan');
+    expect(output).toMatch(/^Would create: .*\.reverie$/m);
+    expect(output).not.toContain('Created');
+    expect(output).toContain('Would create CLAUDE.md:');
+    expect(output).toContain('Would create AGENTS.md:');
+    expect(output).toContain(claudeLine);
+    expect(output).toContain(agentsLine);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('an existing store: no line about creating it', () => {
+    run('init --no-scan --no-claude --no-agents');
+    const output = run('init --dry-run --no-scan --no-claude --no-agents');
+    expect(output).not.toContain('Would create');
+    expect(output).not.toContain('Created');
+  });
+
+  it('CLAUDE.md a regular file, AGENTS.md a link: init leaves the one and never writes the other', () => {
+    fs.writeFileSync(path.join(tmpDir, 'CLAUDE.md'), 'mine\n');
+    fs.writeFileSync(path.join(tmpDir, 'notes.md'), 'linked\n');
+    fs.symlinkSync('notes.md', path.join(tmpDir, 'AGENTS.md'));
+    const before = snapshot();
+    const output = run('init --dry-run --no-scan');
+    expect(output).not.toContain('Would create CLAUDE.md');
+    expect(output).not.toContain('Would create AGENTS.md');
+    expect(output).toContain('CLAUDE.md exists; init leaves it (--force replaces it). Template:');
+    expect(output).toContain('AGENTS.md is a symbolic link: init does not write it, even with --force.');
+    expect(output).toContain(claudeLine);
+    expect(output).toContain(agentsLine);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('with --force: "Would replace" a regular file; a link is still never written', () => {
+    fs.writeFileSync(path.join(tmpDir, 'CLAUDE.md'), 'mine\n');
+    fs.writeFileSync(path.join(tmpDir, 'notes.md'), 'linked\n');
+    fs.symlinkSync('notes.md', path.join(tmpDir, 'AGENTS.md'));
+    const before = snapshot();
+    const output = run('init --dry-run --no-scan --force');
+    expect(output).toContain('Would replace CLAUDE.md:');
+    expect(output).not.toContain('Would create AGENTS.md');
+    expect(output).toContain('AGENTS.md is a symbolic link: init does not write it, even with --force.');
+    expect(output).toContain(claudeLine);
+    expect(output).toContain(agentsLine);
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 describe('rvr init — empty directory', () => {
   it('creates .codexcli/ and CLAUDE.md even with no project files', () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-init-empty-'));

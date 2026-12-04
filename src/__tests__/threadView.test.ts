@@ -76,6 +76,28 @@ describe('threadJson', () => {
   });
 });
 
+// #305 F58: `resolve` keeps the side it did not keep as a note, its value as
+// stored: ciphertext for an encrypted entry. A read masks its first line.
+describe('a reply that holds ciphertext', () => {
+  const NOTE = 'encrypted::v1:c2FsdGl2dGFnY2lwaGVy\n[the side `rvr resolve` did not keep: theirs (feature)]';
+
+  it('threadLines: [encrypted] for the first line; where it came from stays', () => {
+    expect(threadLines([reply({ text: NOTE })])).toEqual([
+      'Replies (1):',
+      '- 2026-08-28 23:30Z ada-e814 (note): [encrypted]',
+      '  [the side `rvr resolve` did not keep: theirs (feature)]',
+    ]);
+    expect(threadLines([reply({ text: 'encrypted::v1:abc' })])[1]).toBe('- 2026-08-28 23:30Z ada-e814 (note): [encrypted]');
+  });
+
+  it('threadJson: the same text; a reply that only mentions the prefix is shown as stored', () => {
+    expect(threadJson([reply({ text: NOTE }), reply({ text: 'set it with encrypted::v1: first' })]).map(r => r.text)).toEqual([
+      '[encrypted]\n[the side `rvr resolve` did not keep: theirs (feature)]',
+      'set it with encrypted::v1: first',
+    ]);
+  });
+});
+
 describe('threadPointer', () => {
   it('nothing to point at, nothing said', () => {
     expect(threadPointer('arch.api', [])).toBeUndefined();

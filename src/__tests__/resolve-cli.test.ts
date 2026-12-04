@@ -24,6 +24,7 @@ import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { committerHandle } from '../utils/committer';
 import { serializeEntryWrapper } from '../utils/directoryStore';
 import { parseReplyFilename } from '../utils/replies';
+import { openMcpSession } from './helpers/mcpSession';
 
 const CLI = path.resolve('dist/index.js');
 /** What the CLI calls itself when run as `bun dist/index.js` (getBinaryName). */
@@ -240,7 +241,7 @@ describe('an entry both branches wrote', () => {
 });
 
 describe('the handoff key', () => {
-  it('keeping the older side: the newer one, a note now, leads the banner (owner decision 2026-12-02)', () => {
+  it('keeping the older side: the side not kept, a note marked keptAside, is an earlier line at its own date, CLI and MCP (#305 F111)', async () => {
     const recent = Date.now() - HOUR;
     merge(
       () => put('context.next_session', 'base handoff', recent - 2 * HOUR),
@@ -248,14 +249,38 @@ describe('the handoff key', () => {
       () => put('context.next_session', 'main handoff, written last', recent),
     );
     expect(rvr(['resolve', 'context.next_session', '--keep', 'theirs']).status).toBe(0);
-    const lines = rvr(['context', '--plain']).stdout.split('\n').slice(0, 5);
-    expect(lines).toEqual([
-      `→ Handoff from previous session (1h ago, by ${WHO}):`,
-      '  main handoff, written last',
-      `  [the side \`${BIN} resolve\` did not keep: ours (HEAD)]`,
-      `  Earlier, last 7 days (${BIN} get context.next_session):`,
-      '  - 2h ago, the post: feat handoff, written first',
-    ]);
+    // The note's second line, where it came from, is cut from its gist.
+    const banner = (hint: string) => [
+      '→ Handoff from previous session (2h ago):',
+      '  feat handoff, written first',
+      `  Earlier, last 7 days (${hint} context.next_session):`,
+      `  - 1h ago by ${WHO}: main handoff, written last… [+${Buffer.byteLength(`\n[the side \`${BIN} resolve\` did not keep: ours (HEAD)]`)}B]`,
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4)).toEqual(banner(`${BIN} get`));
+    expect(json(['context']).result?.handoff).toMatchObject({ value: 'feat handoff, written first', earlier: [{ from: 'note', by: WHO }] });
+    const s = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      const page = (await s.call('reverie_context', {})).content.map(c => c.text).join('\n');
+      expect(page).toContain(banner('reverie_get').join('\n'));
+    } finally {
+      s.close();
+    }
+
+    // The marker is the file's, `get --json` shows it, and an export and an import keep it.
+    const [name] = fs.readdirSync(path.join(store(), '_replies'));
+    expect((JSON.parse(read(`_replies/${name}`)) as { meta: Record<string, unknown> }).meta.keptAside).toBe(true);
+    expect(json(['get', 'context.next_session']).result?._replies).toEqual([expect.objectContaining({ by: WHO, keptAside: true })]);
+    const file = path.join(root, 'exp.json');
+    expect(rvr(['data', 'export', 'entries', '-o', file]).status).toBe(0);
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as { replies: Record<string, { meta: Record<string, unknown> }> }).replies[name]!.meta.keptAside).toBe(true);
+    const dst = path.join(root, 'dst');
+    fs.mkdirSync(dst);
+    expect(rvr(['init', '--no-scan', '--no-claude'], dst).status).toBe(0);
+    expect(rvr(['data', 'import', 'entries', file, '-f'], dst).status).toBe(0);
+    expect((JSON.parse(fs.readFileSync(path.join(dst, '.reverie', '_replies', name), 'utf8')) as { meta: Record<string, unknown> }).meta.keptAside).toBe(true);
+    // The import dates the post now; the note keeps its date, and still does not lead.
+    expect(rvr(['context', '--plain'], dst).stdout.split('\n').slice(0, 4))
+      .toEqual(['→ Handoff from previous session (just now):', ...banner(`${BIN} get`).slice(1)]);
   });
 });
 
@@ -414,6 +439,29 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(still.stderr).toContain('requires confirmation');
   });
 
+  // #305 F102: one side of a confirmation list drops the other side's flags,
+  // and an entry only that side flagged runs unasked: where the sides cannot
+  // be rebuilt, never a one-side checkout, every flag kept.
+  it('a confirmation list whose sides cannot be rebuilt: no one-side checkout, every flag kept', () => {
+    merge(
+      () => putRaw('_confirm.json', '{\n  "a": true\n}'),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "b": true\n'),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "c": true\n}'),
+    );
+    const keepEvery = 'No flag either side has may be dropped: edit the file by hand, keeping every `"<key>": true` line in it '
+      + '(never delete it: every entry it flags would then run unasked), then `git add .reverie/_confirm.json`.';
+    // git's stages: theirs is no valid confirmation list.
+    const index = json(['resolve', '_confirm']);
+    expect(index.error!.message).toBe(`Cannot rebuild both sides of .reverie/_confirm.json: git's stages for it are not two valid store files. ${keepEvery}`);
+    // A store shaped like a bare repository: git does not answer for it.
+    putRaw('HEAD', 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(store(), 'objects'));
+    fs.mkdirSync(path.join(store(), 'refs'));
+    const unanswered = json(['resolve', '_confirm']);
+    expect(unanswered.error!.message).toBe('Cannot rebuild both sides of .reverie/_confirm.json: it is in a git work tree, and git did not list the store\'s unmerged files. '
+      + keepEvery);
+  });
+
   it('in a work tree where git does not answer for the store, nothing is rebuilt from the markers', () => {
     merge(
       () => put('arch.store', 'base value', T0),
@@ -433,7 +481,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(read('arch.store.json')).toBe(before);
   });
 
-  it('once added, refused, naming git checkout -m; after it, the sides are git\'s again', () => {
+  it('once added, refused, naming only git commands that read: never git checkout -m (#305 F52)', () => {
     merge(
       () => put('arch.store', 'base value', T0),
       () => put('arch.store', 'feature value', T0 + HOUR),
@@ -442,12 +490,9 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     git(['add', '.reverie/arch.store.json']);
     const r = json(['resolve', 'arch.store']);
     expect(r.ok).toBe(false);
-    expect(r.error!.message).toContain('`git -C .reverie checkout -m -- ./arch.store.json` replaces the file with the conflict git recorded when it was last added');
-    expect(r.error!.message).toContain('or, with no record, with git\'s index copy: either way what the file holds now is lost');
-    git(['checkout', '-m', '--', '.reverie/arch.store.json']);
-    expect(json(['resolve', 'arch.store']).result).toMatchObject({
-      from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feature value' } },
-    });
+    expect(r.error!.message).toContain('`git -C .reverie log --oneline HEAD MERGE_HEAD -- ./arch.store.json`');
+    expect(r.error!.message).toMatch(/`git -C \.reverie show <commit>:\.\/arch\.store\.json` prints the file as one holds it\.$/);
+    expect(r.error!.message).not.toContain('checkout');
   });
 
   it('a conflict resolved and committed: a later file with markers at that path is refused, never given the old sides (#338 C1)', () => {
@@ -465,12 +510,22 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     putRaw('deploy.json', '<<<<<<< HEAD\n{"value": "echo x1"}\n=======\n{"value": "echo x2"}\n>>>>>>> other\n');
     putRaw('_confirm.json', '<<<<<<< HEAD\n{"a": true, "deploy": true}\n=======\n{"a": true}\n>>>>>>> other\n');
     git(['add', '-A']);
+    const confirmBefore = read('_confirm.json');
     for (const name of ['deploy', '_confirm']) {
       const j = json(['resolve', name]);
       expect(j.ok).toBe(false);
       expect(j.error!.message).toContain('git has no unmerged stages for it');
-      expect(j.error!.message).toContain('which can be an older conflict than these markers');
+      // #305 F52: `git checkout -m` would restore the older conflict git
+      // recorded, whose merge drops the newer list's `deploy` flag. The
+      // refusal names only commands that read; each, run as printed, leaves
+      // the file as it was.
+      expect(j.error!.message).not.toContain('checkout');
+      const cmds = [...j.error!.message.matchAll(/`(git [^`]+)`/g)].map(m => m[1].replace('<commit>', 'HEAD'));
+      expect(cmds.length).toBe(2);
+      for (const cmd of cmds) spawnSync('sh', ['-c', cmd], { cwd: proj, env: env() });
     }
+    expect(read('_confirm.json')).toBe(confirmBefore);
+    expect(json(['resolve', '_confirm']).ok).toBe(false);
     // With the entry readable again, the confirmation list still in conflict makes it ask.
     put('deploy', 'echo resolved', T0 + 4 * HOUR);
     const asked = rvr(['run', 'deploy']);
@@ -479,13 +534,45 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(asked.stderr).toContain('requires confirmation');
   });
 
+  // #305 R5: one side of a confirmation list alone drops the other side's
+  // flags, and an entry it drops runs unasked: the refusal says to keep both.
+  it('with history: a confirmation list is told to keep every flag either side holds, an alias map which aliases to keep', () => {
+    put('deploy', 'echo deploy', T0);
+    putRaw('_confirm.json', '{\n  "deploy": true\n}');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    putRaw('_confirm.json', '<<<<<<< HEAD\n{"deploy": true}\n=======\n{"other": true}\n>>>>>>> other\n');
+    putRaw('_aliases.json', '<<<<<<< HEAD\n{"d": "deploy"}\n=======\n{"e": "deploy"}\n>>>>>>> other\n');
+    git(['add', '-A']);
+    const confirm = json(['resolve', '_confirm']).error!.message;
+    expect(confirm).toContain('git has no unmerged stages for it');
+    expect(confirm).toContain('No flag either side has may be dropped: take both sides from git\'s history, never from the markers, '
+      + 'and keep every `"<key>": true` line either holds.');
+    expect(confirm).not.toContain('Which side to keep');
+    const aliases = json(['resolve', '_aliases']).error!.message;
+    expect(aliases).toContain('git has no unmerged stages for it');
+    expect(aliases).toContain('Which aliases to keep is the user\'s call: take each from git\'s history, never from the markers.');
+  });
+
   it('in a work tree, a conflicted file git does not track is refused too, never read from its markers', () => {
     putRaw('u.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     const j = json(['resolve', 'u']);
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
     expect(j.error!.message).toContain('git has no unmerged stages for it');
-    expect(j.error!.message).toContain('Which side to keep is the user\'s call: take each from git\'s history');
+    // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128:
+    // no git command to name, the way out by hand.
+    expect(j.error!.message).toContain('The repository has no commit yet, so git has no history of it either. Which side to keep is the user\'s call: '
+      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set u <value>\`.`);
+    expect(j.error!.message).not.toContain('`git ');
+    // After one, the history it names, the log running as printed.
+    put('first', 'f', T0);
+    git(['add', '.reverie/first.json']);
+    git(['commit', '-qm', 'first']);
+    const later = json(['resolve', 'u']).error!.message;
+    expect(later).toContain('Which side to keep is the user\'s call: take each from git\'s history');
+    const log = /`(git -C \S+ log [^`]+)`/.exec(later)![1];
+    expect(spawnSync('sh', ['-c', log], { cwd: proj, env: env() }).status).toBe(0);
   });
 
   it('a store reached through a symbolic link into a work tree is in it: the markers are not read (#338 D1)', () => {
@@ -555,7 +642,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
       const j = json(['resolve', 'k'], cwd, extra);
       expect(j.ok).toBe(false);
       const cmds = [...j.error!.message.matchAll(/`(git -C [^`]+)`/g)].map(m => m[1]);
-      const [log, show, checkout] = ['log', 'show', 'checkout'].map(v => cmds.find(c => c.split(' ')[3] === v)!);
+      const [log, show] = ['log', 'show'].map(v => cmds.find(c => c.split(' ')[3] === v)!);
       const listed = run(log, cwd);
       expect(listed.status).toBe(0);
       expect(listed.stdout).toContain('feat side');
@@ -565,10 +652,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
         expect(shown.status).toBe(0);
         expect((JSON.parse(shown.stdout) as { value: string }).value).toBe(value);
       }
-      expect(run(checkout, cwd).status).toBe(0);
-      expect(json(['resolve', 'k'], cwd, extra).result).toMatchObject({
-        from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feat value' } },
-      });
+      expect(cmds).toHaveLength(2);
     }
   });
 
@@ -580,26 +664,401 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
     expect(j.error!.message).toContain('git has no unmerged stages for it');
-    expect(j.error!.message).toContain('`git -C .reverie checkout -m -- ./k.json`');
+    expect(j.error!.message).toContain('`git -C .reverie show <commit>:./k.json`');
+    expect(j.error!.message).not.toContain('checkout');
+  });
+
+  // #305 F94: the history command names the other side's ref only when git
+  // has one: with none in progress, `HEAD MERGE_HEAD` exits 128.
+  it('the history command it names runs as printed: HEAD alone with nothing in progress, REBASE_HEAD in a rebase', () => {
+    const logOf = (message: string) => [...message.matchAll(/`(git -C [^`]+)`/g)].map(m => m[1]).find(c => c.split(' ')[3] === 'log')!;
+    const run = (cmd: string) => {
+      const r = spawnSync('sh', ['-c', cmd], { cwd: proj, env: env() });
+      return { status: r.status, stdout: r.stdout.toString() };
+    };
+    putRaw('k.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'markers committed as they are']);
+    const none = json(['resolve', 'k']).error!.message;
+    expect(none).toContain('`git -C .reverie log --oneline HEAD -- ./k.json` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)');
+    const listed = run(logOf(none));
+    expect(listed.status).toBe(0);
+    expect(listed.stdout).toContain('markers committed as they are');
+    // A rebase stopped on the entry, the file added with its markers.
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    put('r', 'base value', T0);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base side']);
+    git(['checkout', '-qb', 'feat']);
+    putRaw('r.json', entry('feat value'));
+    git(['commit', '-qam', 'feat side']);
+    git(['checkout', '-q', 'main']);
+    putRaw('r.json', entry('main value'));
+    git(['commit', '-qam', 'main side']);
+    git(['checkout', '-q', 'feat']);
+    git(['rebase', 'main'], true);
+    git(['add', '-A']);
+    const rebasing = json(['resolve', 'r']).error!.message;
+    expect(rebasing).toContain('`git -C .reverie log --oneline HEAD REBASE_HEAD -- ./r.json` lists both sides\' commits (a rebase is in progress)');
+    const both = run(logOf(rebasing));
+    expect(both.status).toBe(0);
+    expect(both.stdout).toContain('feat side');
+    expect(both.stdout).toContain('main side');
+  });
+});
+
+// #305 F23, F51: the commands a hint prints are pasted as they are. A key
+// or a path holding a character a shell reads is one quoted word, and from a
+// working directory outside the store's work tree git is pointed at the
+// store (`git -C`), as a path from there is outside the repository git finds.
+describe('the commands the hints print run as printed', () => {
+  /** Run `cmd` in a shell from `cwd`, the CLI's own name standing for the built CLI. */
+  function sh(cmd: string, cwd: string, extra: Record<string, string> = {}) {
+    const r = spawnSync('sh', ['-c', cmd.replace(new RegExp(`^${BIN.replace('.', '\\.')} `), `bun '${CLI}' `)], { cwd, env: { ...env(), ...extra } });
+    return { status: r.status, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  }
+  const commands = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]).filter(c => c.startsWith('git ') || c.startsWith(`${BIN} `));
+
+  it('a key holding shell syntax is one word: nothing else runs (#305 F23)', () => {
+    const key = 'a b;echo x.c';
+    merge(() => put(key, 'base', T0), () => put(key, 'feat', T0 + HOUR), () => put(key, 'main', T0 + 2 * HOUR));
+    const shown = rvr(['resolve', key]);
+    expect(shown.stdout.split('\n').at(-2)).toBe(`\`${BIN} resolve 'a b;echo x.c' --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; `
+      + "then `git add '.reverie/a b;echo x.c.json'`.");
+    const hint = json(['get', key]).error!.message;
+    expect(commands(hint)).toEqual([`${BIN} resolve 'a b;echo x.c'`, "git add '.reverie/a b;echo x.c.json'"]);
+    // The resolve the hint names, with --keep, then the git add its success line names.
+    const kept = sh(`${commands(hint)[0]} --keep ours`, proj);
+    expect(kept.status).toBe(0);
+    expect(kept.stdout).toContain(`\`${BIN} get 'a b;echo x.c'\` shows it`);
+    const add = commands(kept.stdout).find(c => c.startsWith('git add'))!;
+    expect(add).toBe("git add '.reverie/a b;echo x.c.json' .reverie/_replies");
+    const added = sh(add, proj);
+    expect({ status: added.status, stdout: added.stdout }).toEqual({ status: 0, stdout: '' });
+    expect(git(['ls-files', '-u'])).toBe('');
+  });
+
+  // #305 R2: a key that starts with `-` would be read as an option: it goes
+  // after `--`, the options before it. One that starts with `=` is zsh's
+  // `=command` expansion: quoted.
+  it('a key starting with - or =: each command runs as printed, in sh and in zsh (#305 F23)', () => {
+    const shells = ['sh', 'zsh'].filter(s => spawnSync(s, ['-c', 'true']).status === 0);
+    const inShell = (shell: string, cmd: string) => {
+      const r = spawnSync(shell, ['-c', cmd.replace(new RegExp(`^${BIN.replace('.', '\\.')} `), `bun '${CLI}' `)], { cwd: proj, env: env() });
+      return { status: r.status, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+    };
+    const runs = (cmd: string) => {
+      for (const shell of shells) {
+        const r = inShell(shell, cmd);
+        expect(r.status, `${shell}: ${cmd}: ${r.stderr}`).toBe(0);
+      }
+    };
+    merge(() => { put('-x.y', 'base', T0); put('=k.y', 'base', T0); },
+      () => { put('-x.y', 'feat', T0 + HOUR); put('=k.y', 'feat', T0 + HOUR); },
+      () => { put('-x.y', 'main', T0 + 2 * HOUR); put('=k.y', 'main', T0 + 2 * HOUR); });
+    for (const [key, word] of [['-x.y', '-- -x.y'], ['=k.y', "'=k.y'"]] as const) {
+      const hint = json(['get', '--', key]).error!.message;
+      const [show] = commands(hint);
+      expect(show).toBe(`${BIN} resolve ${word}`);
+      runs(show);
+      const keep = commands(rvr(['resolve', '--', key]).stdout).find(c => c.includes('--keep'))!;
+      expect(keep).toBe(key.startsWith('-') ? `${BIN} resolve --keep ours -- -x.y` : `${BIN} resolve '=k.y' --keep ours`);
+      const kept = inShell(shells[shells.length - 1], keep);
+      expect(kept.status, kept.stderr).toBe(0);
+      const get = commands(kept.stdout).find(c => c.startsWith(`${BIN} get`))!;
+      expect(get).toBe(`${BIN} get ${word}`);
+      runs(get);
+    }
+    // An invalid file's removal.
+    putRaw('-x.y.json', '{"value": ');
+    const rm = commands((json(['lint']).result as { unreadable: { fix: string }[] }).unreadable[0].fix)[0];
+    expect(rm).toBe(`${BIN} rm -- -x.y`);
+    runs(rm);
+    expect(fs.existsSync(path.join(store(), '-x.y.json'))).toBe(false);
+  });
+
+  // #305 R1: from a repository nested in the store's work tree (a submodule,
+  // a clone under vendor/), git finds that repository and refuses the
+  // store's paths: `git -C` the store there too.
+  it('from a repository nested in the store\'s work tree: git -C the store (#305 F51)', () => {
+    merge(() => put('k', 'base', T0), () => put('k', 'feat', T0 + HOUR), () => put('k', 'main', T0 + 2 * HOUR));
+    const nested = path.join(proj, 'vendor', 'n');
+    fs.mkdirSync(nested, { recursive: true });
+    git(['init', '-q'], false, nested);
+    const hint = json(['get', 'k'], nested).error!.message;
+    expect(commands(hint)).toEqual([`${BIN} resolve k`, `git -C ${store()} add ./k.json`]);
+    // The bootstrap's line for its list names the same form.
+    expect(rvr(['context'], nested).stdout).toContain(`then \`git -C ${store()} add ./<file>\`.`);
+    const kept = rvr(['resolve', 'k', '--keep', 'theirs'], nested);
+    expect(kept.status).toBe(0);
+    const add = commands(kept.stdout).find(c => c.startsWith('git '))!;
+    expect(add).toBe(`git -C ${store()} add ./k.json ./_replies`);
+    const added = sh(add, nested);
+    expect(added.status, added.stderr).toBe(0);
+    expect(git(['ls-files', '-u'])).toBe('');
+  });
+
+  it('from outside the work tree, by RVR_PROJECT or through a link: git -C the store (#305 F51)', () => {
+    const sub = path.join(proj, 'sub');
+    fs.mkdirSync(sub);
+    expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents'], sub).status).toBe(0);
+    const subFile = path.join(sub, '.reverie', 'k.json');
+    const entry = (value: string, updated: number) => serializeEntryWrapper({ value, meta: { created: T0, updated } });
+    merge(() => fs.writeFileSync(subFile, entry('base', T0)), () => fs.writeFileSync(subFile, entry('feat', T0 + HOUR)),
+      () => fs.writeFileSync(subFile, entry('main', T0 + 2 * HOUR)));
+    const link = path.join(root, 'lnk');
+    fs.symlinkSync(sub, link);
+    for (const [project, store] of [[sub, 'proj/sub/.reverie'], [link, 'lnk/.reverie']]) {
+      const extra = { RVR_PROJECT: project };
+      // The read refusal's hint, from outside the repository.
+      const hint = json(['get', 'k'], root, extra).error!.message;
+      expect(commands(hint)).toEqual([`${BIN} resolve k`, `git -C ${store} add ./k.json`]);
+      // resolve --keep and the git add its success line names.
+      const kept = rvr(['resolve', 'k', '--keep', 'theirs'], root, extra);
+      expect(kept.status).toBe(0);
+      const add = commands(kept.stdout).find(c => c.startsWith('git '))!;
+      expect(add).toBe(`git -C ${store} add ./k.json ./_replies`);
+      expect(sh(add, root).status).toBe(0);
+      expect(git(['ls-files', '-u'])).toBe('');
+      // The same conflict again, for the next way in.
+      git(['checkout', '-m', '--', 'sub/.reverie/k.json']);
+      git(['rm', '-rq', '--cached', 'sub/.reverie/_replies']);
+      fs.rmSync(path.join(sub, '.reverie', '_replies'), { recursive: true });
+    }
+  });
+
+  // #305 F93: lint's fixes and an invalid file's removal name the CLI by its
+  // own name and the key as one word, so each runs as printed and nothing
+  // else does; in the global store, with -G.
+  it('lint\'s fixes and an invalid entry\'s removal: the key one word, the CLI by its name, -G in the global store (#305 F93)', () => {
+    const key = 'a b;echo x.c';
+    const paste = (fix: string, verb: string, cwd = proj) => {
+      const cmd = commands(fix).find(c => c.startsWith(`${BIN} ${verb}`));
+      expect(cmd, fix).toBeDefined();
+      const r = sh(cmd!, cwd);
+      expect(r.status, `${cmd}: ${r.stderr}`).toBe(0);
+      // `echo x.c` never ran on its own.
+      expect(r.stdout.split('\n')).not.toContain('x.c');
+      return cmd!;
+    };
+    const lintFix = (args: string[] = []) => json(['lint', ...args]).error!.message;
+    put('o', 'other', T0);
+    // An alias named as an entry is: its removal.
+    put(key, 'v', T0);
+    putRaw('_aliases.json', JSON.stringify({ [key]: 'o' }));
+    expect(paste(lintFix(), 'alias remove')).toBe(`${BIN} alias remove 'a b;echo x.c'`);
+    expect(JSON.parse(read('_aliases.json'))).toEqual({});
+    // An entry with an entry stored under it: rm removes both.
+    put(`${key}.sub`, 'sub', T0);
+    expect(paste(lintFix(), 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
+    // rename's refusal of the same pair names the same rm.
+    put(key, 'v', T0);
+    put(`${key}.sub`, 'sub', T0);
+    expect(paste(json(['rename', key, 'zz']).error!.message, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
+    // A thread whose entry is gone: rm removes it.
+    put(key, 'v', T0);
+    expect(rvr(['reply', key, 'a reply']).status).toBe(0);
+    fs.rmSync(path.join(store(), `${key}.json`));
+    const orphan = json(['lint']).result as { orphanedReplies: { fix: string }[] };
+    expect(paste(orphan.orphanedReplies[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(replies()).toEqual([]);
+    // An entry file that is not valid: rm removes it.
+    putRaw(`${key}.json`, '{"value": ');
+    const invalid = json(['lint']).result as { unreadable: { fix: string }[] };
+    expect(paste(invalid.unreadable[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`))).toBe(false);
+    // The global store's pair, linted from the project: -G.
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    for (const k of ['ns.k', 'ns.k.sub']) fs.writeFileSync(path.join(g, `${k}.json`), serializeEntryWrapper({ value: k, meta: { created: T0, updated: T0 } }));
+    expect(paste(lintFix(['-G']), 'rm')).toBe(`${BIN} rm -G ns.k`);
+    expect(fs.readdirSync(g).filter(f => f.startsWith('ns.'))).toEqual([]);
   });
 });
 
 describe('the global store', () => {
-  it('-G shows and resolves a conflict there, and says -G where it names a command', () => {
+  // #305 F53: outside a git work tree the sides come from the markers, which
+  // either side's text can imitate: shown, labelled so, and never kept.
+  it('-G, in no git work tree: shows both sides from the markers, untrusted, and keeps neither (#305 F53)', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
-    fs.writeFileSync(path.join(g, 'gk.json'), '<<<<<<< HEAD\n{"value": "encrypted::v1:AAAA"}\n=======\n{"value": "b"}\n>>>>>>> other\n');
+    const conflicted = '<<<<<<< HEAD\n{"value": "encrypted::v1:AAAA"}\n=======\n{"value": "b"}\n>>>>>>> other\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), conflicted);
     // An encrypted side is never printed, in JSON as in text: as `get --json` shows one.
     const shown = json(['resolve', '-G', 'gk']);
     expect(shown.result).toEqual({
       key: 'gk', file: path.join(g, 'gk.json'), store: 'global', from: 'markers',
       sides: { ours: { label: 'HEAD', value: '[encrypted]' }, theirs: { label: 'other', value: 'b' } },
     });
+    const text = rvr(['resolve', '-G', 'gk']);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toBe([
+      `${path.join(g, 'gk.json')} has a merge conflict. Both sides, untrusted: read from the conflict markers in the file, which either side could have written (it is not in a git work tree):`,
+      '',
+      '  ours (HEAD):',
+      '    [encrypted]',
+      '',
+      '  theirs (other):',
+      '    b',
+      '',
+      'Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).',
+      `\`${BIN} resolve\` keeps neither side here: keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): `
+        + `its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; with none, copy the value to keep from the file, `
+        + `delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
+      '',
+    ].join('\n'));
+    const kept = json(['resolve', '-G', 'gk', '--keep', 'theirs']);
+    expect(kept.status).toBe(1);
+    expect(kept.error).toEqual({
+      code: 'STORE_UNREADABLE',
+      message: `\`${BIN} resolve\` keeps no side of 'gk': ${path.join(g, 'gk.json')} is not in a git work tree, so its two sides could be read only from its conflict markers, `
+        + 'which either side\'s text can imitate. Nothing was written. Which side to keep is the user\'s call: keep it with the version control that tracks the store '
+        + `(yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
+        + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
+    });
+    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(conflicted);
+    expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);
+  });
+
+  // #305 F110: outside a work tree, where the markers give no two entries,
+  // resolve has no sides to show and refuses: the warning names the way out
+  // that works instead. In a work tree resolve reads git's stages, not them.
+  it('an entry whose markers give no two valid sides: outside a work tree the warning names no resolve', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    const broken = '{\n<<<<<<< HEAD\n  "value": ,\n=======\n  "value": "theirs v"\n>>>>>>> feat\n}\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), broken);
+    const outside = json(['get', '-G', 'gk']).error!.message;
+    expect(outside).toContain(`Its conflict markers do not give two valid store files. Which side to keep is the user's call: keep it with the version control `
+      + `that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
+      + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`);
+    expect(outside).not.toContain(`${BIN} resolve`);
+    expect(json(['resolve', '-G', 'gk']).error!.message).toContain('its conflict markers do not give two valid store files');
+    // In a work tree: markers broken by hand, git's stages two entries. resolve shows both sides, and the warning says so.
+    merge(() => put('k', 'base', T0), () => put('k', 'feature', T0 + HOUR), () => put('k', 'main', T0 + 2 * HOUR));
+    const raw = read('k.json');
+    const broken2 = raw.replace(/^(<{7} .*\n).*\n/m, '$1  "value": ,\n');
+    expect(broken2).not.toBe(raw);
+    putRaw('k.json', broken2);
+    expect(json(['get', 'k']).error!.message).toContain(`\`${BIN} resolve k\` shows both sides, and \`--keep ours\``);
+    const shown = json(['resolve', 'k']);
+    expect(shown.ok).toBe(true);
+  });
+
+  // #305 F53: the fix the bootstrap states once for its list says the same.
+  it('context -G, in no git work tree: the fix keeps no side and names no git add; with the project\'s conflict, it says which holds where', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    const conflicted = '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> other\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), conflicted);
+    const fix = (args: string[]) => { const r = rvr(args); return `${r.stdout}${r.stderr}`.split('\n').filter(l => l.includes('resolve <key>')); };
+    const neither = `\`${BIN} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+      + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${BIN} set <key> <value>\`; `
+      + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${BIN} alias set <name> <key>\` (with -G in the global store)`;
+    expect(fix(['context', '-G'])).toEqual([`   Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`]);
+    // The project's store is in a git work tree, the global one in none: one line, true of both.
+    putRaw('pk.json', conflicted);
+    expect(fix(['context'])).toEqual([`   Which side to keep is the user's call. In a git work tree, \`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
+      + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`]);
+  });
+
+  it('-G, when the global store is a git work tree: keeps a side, and says -G where it names a command', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    git(['init', '-q', '-b', 'main'], false, g);
+    const putG = (value: string, updated: number) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
+    merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
+    // #305 F93: the fix the bootstrap states once for its list says -G for the global store's file,
+    // and, the cwd (the project) outside the store's repository, names the `git -C` that adds it.
+    const fixLine = (args: string[]) => rvr(args).stdout.split('\n').filter(l => l.includes('resolve <key>'));
+    const lead = `   Which side to keep is the user's call: \`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`, with -G in the global store) `
+      + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then ';
+    const addG = `git -C ${g} add ./<file>`;
+    expect(fixLine(['context', '-G'])).toEqual([`${lead}\`${addG}\`.`]);
+    // With a conflict in the project's repository too: each form, and which store it is for.
+    merge(() => put('pk', 'base', T0), () => put('pk', 'feat', T0 + HOUR), () => put('pk', 'main', T0 + 2 * HOUR));
+    expect(fixLine(['context'])).toEqual([`${lead}\`git add <file>\`, or \`${addG}\` for a file in ${g}.`]);
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
-    expect(t.stdout).toBe(`✓ Kept theirs (other) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
-      + `Mark the file resolved: \`git add ${path.join(g, 'gk.json')} ${path.join(g, '_replies')}\`.\n`);
-    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b' }));
+    // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
+    expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
+      + `Mark the file resolved: \`git -C ${g} add ./gk.json ./_replies\`.\n`);
+    expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b', meta: { created: T0, updated: T0 + HOUR } }));
+    // The bootstrap's `git -C` runs as printed, the file named in it.
+    const added = spawnSync('sh', ['-c', addG.replace('<file>', 'gk.json')], { cwd: proj, env: env() });
+    expect(added.status, added.stderr.toString()).toBe(0);
+    expect(git(['ls-files', '-u'], false, g)).toBe('');
+  });
+});
+
+// #305 F53: a repository with no `.git` above the store (yadm, vcsh, a
+// `--git-dir` setup) is no work tree rvr can see, so the sides are read from
+// the markers, which the merged side's own lines can imitate. resolve shows
+// them, never writes an entry or an alias map from them; a confirmation list
+// keeps every flag line in the file.
+describe('a store git tracks through --git-dir (#305 F53)', () => {
+  it('a forged entry and a forged alias map are shown or refused, never written; a forged confirmation list drops no flag', () => {
+    fs.rmSync(path.join(proj, '.git'), { recursive: true, force: true });
+    const repo = path.join(root, 'repo.git');
+    git(['init', '-q', '--bare', '-b', 'main', repo], false, root);
+    const gd = (args: string[], allowFail = false) => git(['--git-dir', repo, '--work-tree', proj, ...args], allowFail);
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    for (const k of ['safe', 'j', 'evil', 'ship']) put(k, `echo ${k}`, T0);
+    putRaw('deploy.json', entry('echo v1'));
+    putRaw('_aliases.json', '{\n  "x": "safe"\n}\n');
+    putRaw('_confirm.json', '{\n  "safe": true,\n  "evil": true\n}\n');
+    gd(['add', '-A']);
+    gd(['commit', '-qm', 'base']);
+    gd(['checkout', '-qb', 'feat']);
+    // The merged side's own lines, shaped like markers: the markers alone give ours "echo forged", x -> evil, and no flags.
+    putRaw('deploy.json', entry('echo v1').replace('  "value": "echo v1",', [
+      '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
+    ].join('\n')));
+    putRaw('_aliases.json', ['{', '  "x": "evil"', '>>>>>>> feat', '  ,"x": "evil"', '<<<<<<< HEAD', '=======', '}', ''].join('\n'));
+    putRaw('_confirm.json', '{\n  "__x": {\n  "safe": true,\n  "evil":  true\n>>>>>>> feat\n  }\n<<<<<<< HEAD\n=======\n}\n');
+    gd(['commit', '-qam', 'feat']);
+    gd(['checkout', '-q', 'main']);
+    putRaw('deploy.json', entry('echo v2'));
+    putRaw('_aliases.json', '{\n  "x": "safe",\n  "y": "j"\n}\n');
+    putRaw('_confirm.json', '{\n  "safe": true,\n  "evil": true,\n  "ship": true\n}\n');
+    gd(['commit', '-qam', 'main']);
+    gd(['merge', 'feat'], true);
+    expect(gd(['ls-files', '-u'])).toContain('.reverie/deploy.json');
+    const before = { deploy: read('deploy.json'), aliases: read('_aliases.json') };
+
+    // Shown, from the markers, and said to be untrusted.
+    const shown = json(['resolve', 'deploy']);
+    expect(shown.result).toMatchObject({ from: 'markers', sides: { ours: { value: 'echo forged' } } });
+    const text = rvr(['resolve', 'deploy']).stdout;
+    expect(text).toContain('Both sides, untrusted: read from the conflict markers in the file, which either side could have written');
+    expect(text).toContain(`\`${BIN} resolve\` keeps neither side here`);
+    expect(text).not.toContain('--keep');
+
+    for (const args of [['resolve', 'deploy', '--keep', 'ours'], ['resolve', 'deploy', '--keep', 'theirs'], ['resolve', '_aliases'], ['resolve', '_aliases', '--keep', 'ours']]) {
+      const j = json(args);
+      expect({ args, ok: j.ok, code: j.error?.code }).toEqual({ args, ok: false, code: 'STORE_UNREADABLE' });
+      expect(j.error!.message).toContain('could be read only from its conflict markers');
+      expect(j.error!.message).toContain('keep it with the version control that tracks the store');
+    }
+    expect(read('deploy.json')).toBe(before.deploy);
+    expect(read('_aliases.json')).toBe(before.aliases);
+    expect(fs.existsSync(path.join(store(), '_replies'))).toBe(false);
+    // No alias was retargeted: x runs nothing.
+    const x = rvr(['run', 'x', '--yes']);
+    expect(x.status).not.toBe(0);
+    expect(x.stdout.split('\n')).not.toContain('evil');
+
+    // The confirmation list is merged from every flag line in the file: none dropped.
+    const merged = json(['resolve', '_confirm']);
+    expect(merged.ok).toBe(true);
+    expect(merged.result!.merged).toEqual(expect.arrayContaining(['safe', 'evil', 'ship']));
+    const asked = rvr(['run', 'ship']);
+    expect(asked.status).not.toBe(0);
+    expect(asked.stdout.split('\n')).not.toContain('ship');
+    expect(asked.stderr).toContain('requires confirmation');
   });
 });
 
@@ -636,6 +1095,27 @@ describe('a modify/delete conflict', () => {
     expect(json(['lint'], proj, { GIT_DIR: path.join(proj, '.git') }).result?.modifyDeleteConflicts).toEqual(expected);
   });
 
+  // #305 F102: dropping a confirmation list drops every flag the side that
+  // changed it holds, and an entry only that side flagged runs unasked.
+  it('of the confirmation list: lint names keeping it, never dropping it', () => {
+    merge(
+      () => { put('gone.key', 'base', T0); putRaw('_confirm.json', '{\n  "gone.key": true\n}'); },
+      () => { fs.rmSync(path.join(store(), 'gone.key.json')); fs.rmSync(path.join(store(), '_confirm.json')); },
+      () => { put('gone.key', 'main', T0 + HOUR); put('b', 'echo b', T0); putRaw('_confirm.json', '{\n  "b": true,\n  "gone.key": true\n}'); },
+    );
+    const lint = json(['lint']);
+    expect(lint.status).toBe(1);
+    expect(lint.result?.modifyDeleteConflicts).toEqual([{
+      file: '.reverie/_confirm.json', deletedBy: 'theirs',
+      fix: 'No flag either side has may be dropped: keep the file with `git add .reverie/_confirm.json` (dropping it would drop every flag in it).',
+    }, {
+      file: '.reverie/gone.key.json', deletedBy: 'theirs',
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+    }]);
+    // The fix stated once for both: the confirmation list is never dropped.
+    expect(lint.error!.message).toContain('Never drop the confirmation list (`_confirm.json`): keep it, or every entry it flags runs unasked.');
+  });
+
   it('in the global store, when that is a git repository: lint -G fails on it, naming -G (review R6)', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
@@ -646,7 +1126,8 @@ describe('a modify/delete conflict', () => {
     expect(lint.status).toBe(1);
     expect(lint.result?.modifyDeleteConflicts).toEqual([{
       file: path.join(g, 'gk.json'), deletedBy: 'theirs',
-      fix: `Which to keep is the user's call: keep the file with \`git add ${path.join(g, 'gk.json')}\`, or drop it with \`${BIN} rm -G gk\`, then \`git rm ${path.join(g, 'gk.json')}\`.`,
+      // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
+      fix: `Which to keep is the user's call: keep the file with \`git -C ${g} add ./gk.json\`, or drop it with \`${BIN} rm -G gk\`, then \`git -C ${g} rm ./gk.json\`.`,
     }]);
   });
 });

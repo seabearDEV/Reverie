@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { jsonName } from './keyCollision';
 
 export type EnvelopeType = 'entries' | 'aliases' | 'confirm' | 'all';
 
@@ -115,7 +116,7 @@ export function tryUnwrapImport(obj: Record<string, unknown>, currentVersion: st
 
   const type = env.type;
   if (type !== 'entries' && type !== 'aliases' && type !== 'confirm' && type !== 'all') {
-    throw new Error(`Malformed ${usedKey} envelope: type must be entries/aliases/confirm/all (got ${JSON.stringify(type)}).`);
+    throw new Error(`Malformed ${usedKey} envelope: type must be entries/aliases/confirm/all (got ${jsonName(type)}).`);
   }
   const version = env.version;
   if (typeof version !== 'string') {
@@ -123,7 +124,7 @@ export function tryUnwrapImport(obj: Record<string, unknown>, currentVersion: st
   }
   const scope = env.scope;
   if (scope !== 'project' && scope !== 'global') {
-    throw new Error(`Malformed ${usedKey} envelope: scope must be project or global (got ${JSON.stringify(scope)}).`);
+    throw new Error(`Malformed ${usedKey} envelope: scope must be project or global (got ${jsonName(scope)}).`);
   }
   const exportedAt = typeof env.exportedAt === 'string' ? env.exportedAt : '';
   const includesEncrypted = env.includesEncrypted === true;

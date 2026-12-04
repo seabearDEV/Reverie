@@ -71,7 +71,7 @@ The set is fixed: a new code is a breaking change.
 | `COMMAND_FAILED` | A command that `run` started exited non-zero, or could not be started. |
 | `INPUT_REQUIRED` | A value was needed and none came: `set` with no value and no flag that stands alone. |
 | `IO` | A store write failed, or could not get the store's lock within a second. The store is as it was. |
-| `STORE_UNREADABLE` | A store file exists but does not parse, usually a git conflict. Reads of it fail and writes over it are refused; see [Sharing a store through git](../concepts/git.md). |
+| `STORE_UNREADABLE` | A store file exists but does not parse, usually a git conflict. Reads of it fail and writes over it are refused; see [Sharing a store through git](../concepts/git.md). A name that is no entry, while an alias map its lookup reads is such a file, gets this code too, not `NOT_FOUND`, from `get`, `run`, `rm`, `copy`, `rename`, `edit`, `reply`, `confirm set`, `confirm remove` and a `set` (with a value, or with only `-a`, `--confirm` or `--no-confirm`), and from their MCP tools: it may be an alias there. |
 | `RUNTIME` | Anything else, such as a reference cycle in a value or a `${key:?message}` guard. |
 
 ## Warning codes

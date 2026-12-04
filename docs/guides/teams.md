@@ -42,7 +42,7 @@ rvr set commands.dbUrl 'op read op://dev/my-app/database-url'
 
 ## CI
 
-`rvr lint` exits 1 when the store has a problem a merge can leave behind: a file with conflict markers, two keys that differ only by case, an alias in front of an entry, a thread whose entry is gone. A GitHub Actions job:
+`rvr lint` exits 1 when the store has a problem a merge can leave behind: a file with conflict markers, two keys that differ only by case or that a Mac stores as one file, an alias in front of an entry, a thread whose entry is gone. A GitHub Actions job:
 
 ```yaml
 lint-reverie:

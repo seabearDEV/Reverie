@@ -2,6 +2,7 @@ import { getEntriesFlat, entryStoreOf } from '../storage';
 import { setNestedValue } from '../utils/objectPath';
 import { formatKeyValue, displayTree, highlightMatch } from '../formatting';
 import { color } from '../formatting';
+import { printableName } from '../utils/keyCollision';
 import { loadAliases, buildKeyToAliasMap } from '../alias';
 import { SearchOptions } from '../types';
 import { isEncrypted } from '../utils/crypto';
@@ -87,8 +88,9 @@ function displaySearchResults(
         setNestedValue(matchesObj, key, options.keys ? '' : dataMatches[key]);
       });
       // The values are interpolated already, each in its own store (#280):
-      // shown as they are, not resolved a second time.
-      displayTree(matchesObj, buildKeyToAliasMap(aliases), '', '', false, searchTerm, true);
+      // shown as they are, not resolved a second time. A carriage return
+      // breaks a line (#305 F54): this is not --source's exact output.
+      displayTree(matchesObj, buildKeyToAliasMap(aliases), '', '', false, searchTerm, true, false, undefined, 'project', true);
     } else {
       Object.entries(dataMatches).forEach(([key, value]) => {
         if (options.keys) console.log(highlightMatch(key, searchTerm));
@@ -102,7 +104,8 @@ function displaySearchResults(
 
     Object.entries(aliasMatches).forEach(([aliasName, targetPath]) => {
       const highlightedName = highlightMatch(aliasName, searchTerm);
-      const highlightedPath = highlightMatch(targetPath, searchTerm);
+      // #305 F83: a target holding a control character, spelled `$'…'` before it is highlighted.
+      const highlightedPath = highlightMatch(printableName(targetPath), searchTerm);
       console.log(`${color.cyan(highlightedName)} ${color.gray('->')} ${color.yellow(highlightedPath)}`);
     });
   }
@@ -160,7 +163,7 @@ export function searchEntries(searchTerm: string, options: SearchOptions = {}): 
     return { dataCount, aliasCount };
   }
 
-  console.log(`Found ${totalMatches} matches for '${searchTerm}':`);
+  console.log(`Found ${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} for '${searchTerm}':`);
   displaySearchResults(dataMatches, aliasMatches, aliases, options, searchTerm);
   return { dataCount, aliasCount };
 }

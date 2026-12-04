@@ -1,6 +1,47 @@
  
 
 import { mockNameView, resolutionOver } from './helpers/resolverMocks';
+import * as realMcpSdk from '@modelcontextprotocol/sdk/server/mcp.js';
+import * as realStdioSdk from '@modelcontextprotocol/sdk/server/stdio.js';
+import * as realChildProcess from 'child_process';
+import * as realFs from 'fs';
+import * as realStorage from '../storage';
+import * as realAlias from '../alias';
+import * as realConfirm from '../confirm';
+import * as realAutoBackup from '../utils/autoBackup';
+import * as realPaths from '../utils/paths';
+import * as realStore from '../store';
+import * as realEntryIdentity from '../utils/entryIdentity';
+import * as realFormatting from '../formatting';
+import * as realConfig from '../config';
+import * as realTelemetry from '../utils/telemetry';
+import * as realAudit from '../utils/audit';
+import * as realDeepMerge from '../utils/deepMerge';
+import { registerReplyStoreDirs } from '../utils/replyStoreDirs';
+
+// #305 F96: the modules this file mocks, as they are before it does (vi.mock
+// runs in source order, after these copies), to put back after it. A `bun
+// test` run without --isolate takes the next file in this process, which
+// would otherwise read these mocks: mcp-integration's own fs, and
+// concurrent-writers-mcp's real store.
+const realModules: Record<string, Record<string, unknown>> = {
+  '@modelcontextprotocol/sdk/server/mcp.js': { ...realMcpSdk },
+  '@modelcontextprotocol/sdk/server/stdio.js': { ...realStdioSdk },
+  child_process: { ...realChildProcess },
+  fs: { ...realFs },
+  '../storage': { ...realStorage },
+  '../alias': { ...realAlias },
+  '../confirm': { ...realConfirm },
+  '../utils/autoBackup': { ...realAutoBackup },
+  '../utils/paths': { ...realPaths },
+  '../store': { ...realStore },
+  '../utils/entryIdentity': { ...realEntryIdentity },
+  '../formatting': { ...realFormatting },
+  '../config': { ...realConfig },
+  '../utils/telemetry': { ...realTelemetry },
+  '../utils/audit': { ...realAudit },
+  '../utils/deepMerge': { ...realDeepMerge },
+};
 
 type ToolHandler = (params: any) => Promise<any>;
 // Was vi.hoisted (#112) — bun:test has no equivalent, but doesn't need
@@ -153,6 +194,8 @@ vi.mock('../alias', () => ({
   aliasOverEntryFor: (): undefined => undefined,
   aliasesOverEntriesIn: (): never[] => [],
   restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
   loadAliases: vi.fn(() => ({ ...mockAliases })),
   saveAliases: vi.fn((a: any) => {
     Object.keys(mockAliases).forEach(k => delete mockAliases[k]);
@@ -196,6 +239,9 @@ vi.mock('../alias', () => ({
   removeAliasesForKey: vi.fn(),
   // #303, #305 L13: no store here, so no unreadable alias map.
   unreadableAliasMapsFor: vi.fn(() => []),
+  assertAliasMapsReadable: vi.fn(),
+  // #305 F7: every name these tests set is one a key may have.
+  aliasSetRefusal: (): undefined => undefined,
   unreadableGlobalAliasesFor: vi.fn(() => undefined),
   unreadableGlobalAliasesReason: vi.fn(() => ''),
   // #305 L31: the rename's answer, over this suite's one map — no global alias.
@@ -440,6 +486,18 @@ import { unsetConfigSetting } from '../config';
 // Import the module which triggers tool registrations
 beforeAll(async () => {
   await import('../mcp-server');
+});
+
+// #305 F96: a `bun test` run without --isolate takes the next file in this
+// process, with this module cache. The server module registered its tools
+// with this file's McpServer mock; drop it, so the next file's import
+// registers them with its own. Then put back the real modules (copied
+// above) and the real store's directories for reply threads.
+afterAll(() => {
+  const require = createRequire(import.meta.url);
+  delete require.cache[require.resolve('../mcp-server')];
+  for (const [id, exports] of Object.entries(realModules)) vi.mock(id, () => exports);
+  registerReplyStoreDirs(realStore.storeDirOf);
 });
 
 describe('MCP Server Tools', () => {
@@ -820,6 +878,36 @@ describe('MCP Server Tools', () => {
       const result = await toolHandlers['reverie_run']({ key: 'hi', dry: true });
       expect(result.content[0].text).toBe('$ echo hello');
       expect(mockExecSync).not.toHaveBeenCalled();
+    });
+
+    // #305 F97: the preview was a live read made before the gate's walk,
+    // and the run executes the walk's record. Here every read of cfg.v
+    // answers otherwise than the one before it, as a store written between
+    // two reads would.
+    it('what a run shows, and what its confirm_token approves, is what it runs (#305 F97)', async () => {
+      let reads = 0;
+      Object.assign(mockData, { cmd: 'echo ${cfg.v}', cfg: {} });
+      Object.defineProperty(mockData.cfg, 'v', { get: () => (reads++ % 2 === 0 ? 'one' : 'changed'), enumerable: true, configurable: true });
+      mockExecSync.mockReturnValue('out\n');
+      const shownIn = (text: string) => /^\$ (.*)$/m.exec(text)?.[1];
+
+      const run = await toolHandlers['reverie_run']({ key: 'cmd' });
+      expect(mockExecSync).toHaveBeenCalledTimes(1);
+      expect(shownIn(run.content[0].text)).toBe(mockExecSync.mock.calls[0][0]);
+
+      // Gated: the token approves the command its prompt showed. The next
+      // call reads the other value, so it runs nothing and asks again,
+      // showing that. It ran the other value under the first prompt's token.
+      mockConfirmKeys.cmd = true;
+      mockExecSync.mockClear();
+      const ask = await toolHandlers['reverie_run']({ key: 'cmd' });
+      const approved = shownIn(ask.content[0].text);
+      const token = /confirm_token: "([0-9a-f]+)"/.exec(ask.content[0].text)?.[1];
+      expect(token).toBeDefined();
+      const second = await toolHandlers['reverie_run']({ key: 'cmd', confirm_token: token });
+      expect(mockExecSync).not.toHaveBeenCalled();
+      expect(second.content[0].text).toContain("The command for 'cmd' changed after that confirm_token was issued, so it was not run.");
+      expect(shownIn(second.content[0].text)).not.toBe(approved);
     });
 
     it('returns error when value is encrypted', async () => {
@@ -1457,6 +1545,16 @@ describe('MCP Server Tools', () => {
       expect(result.content[0].text).toContain('+ new');
     });
 
+    // #305 F71: "Audit Log (1 entries)".
+    it('the header counts one row as "1 entry"', async () => {
+      const { queryAuditLog } = await import('../utils/audit');
+      const row = { ts: Date.now(), session: 'abc', src: 'mcp', tool: 'reverie_get', op: 'read', key: 'arch.mcp', scope: 'project', success: true };
+      (queryAuditLog as any).mockReturnValueOnce([row]);
+      expect((await toolHandlers['reverie_audit']({})).content[0].text).toContain('Audit Log (1 entry)\n');
+      (queryAuditLog as any).mockReturnValueOnce([row, { ...row, key: 'arch.cli' }]);
+      expect((await toolHandlers['reverie_audit']({})).content[0].text).toContain('Audit Log (2 entries)\n');
+    });
+
     it('passes filter params to queryAuditLog', async () => {
       const { queryAuditLog } = await import('../utils/audit');
       await toolHandlers['reverie_audit']({ key: 'arch', period: '7d', writes_only: true, limit: 10 });
@@ -1742,6 +1840,18 @@ describe('MCP Server Tools', () => {
       const result = await toolHandlers['reverie_context']({});
       expect(result.content[0].text).toContain('still exceeds budget');
       expect(result.content[0].text).toContain('bootstrap_max_response_bytes');
+      // #305 F89: what is on the page, a never-shed namespace too.
+      expect(result.content[0].text).toContain('or audit project.* and context.next_session for over-long entries.]');
+    });
+
+    it('reverie_context: the overflow notice names what is still on the page (#305 F89)', async () => {
+      mockConfig.bootstrap_max_response_bytes = 50;
+      Object.assign(mockData, {
+        api: { spec: 'x'.repeat(500) },
+        files: { shedme: 'x'.repeat(100) },
+      });
+      const result = await toolHandlers['reverie_context']({});
+      expect(result.content[0].text).toContain('or audit api.* and context.next_session for over-long entries.]');
     });
 
     it('reverie_context narrows index gists before dropping lines and reports the width (#211)', async () => {

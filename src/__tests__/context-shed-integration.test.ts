@@ -16,6 +16,8 @@ vi.mock('../alias', () => ({
   aliasOverEntryFor: (): undefined => undefined,
   aliasesOverEntriesIn: (): never[] => [],
   restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
   loadAliases: vi.fn(() => ({})),
 }));
 vi.mock('../store', () => ({
@@ -47,6 +49,7 @@ vi.mock('../formatting', () => ({
 }));
 vi.mock('../utils/binaryName', () => ({
   getBinaryName: () => 'rvr',
+  getInvokedName: () => 'rvr',
 }));
 
 import type { Mock } from 'bun:test';
@@ -107,7 +110,9 @@ describe('showContext shed integration (#100)', () => {
     const output = logged.join('\n');
     expect(output).toContain('[trimmed:');
     expect(output).toContain('files.*');
-    expect(output).toContain('reverie_get');
+    // #305: the CLI's notice names CLI commands, not MCP tools.
+    expect(output).toContain('fetch via rvr get <key> or rvr context --tier full]');
+    expect(output).not.toContain('reverie_');
     // project.name preserved (never-shed)
     expect(output).toContain('project.name');
     // files.* shed
@@ -160,7 +165,31 @@ describe('showContext shed integration (#100)', () => {
     const output = logged.join('\n');
     expect(output).toContain('still exceeds budget');
     expect(output).toContain('bootstrap_max_response_bytes');
-    expect(output).toContain('reverie_config_set');
+    // #305: the CLI's warning names CLI commands, not MCP tools.
+    expect(output).toContain('[warning: rvr context output still exceeds budget');
+    expect(output).toContain('Increase bootstrap_max_response_bytes (rvr config set)');
+    expect(output).not.toContain('reverie_');
+  });
+
+  it('the overflow notice names what is still on the page (#305 F89)', () => {
+    mockLoadConfig.mockReturnValue({ bootstrap_max_response_bytes: 50 } as ReturnType<typeof loadConfig>);
+    const audit = (flat: Record<string, string>): string => {
+      logged = [];
+      mockGetEntriesFlat.mockReturnValue(flat);
+      showContext({ plain: true });
+      const warning = logged.find(l => l.startsWith('[warning: rvr context output still exceeds budget'));
+      return warning!.replace(/^.* or audit /, '');
+    };
+    // Only never-shed namespaces left: those on the page, not all four.
+    expect(audit({ 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
+      .toBe('project.* and context.next_session for over-long entries.]');
+    // Another namespace left: what is on the page, in page order.
+    expect(audit({ 'notes.big': 'x'.repeat(500), 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
+      .toBe('notes.*, project.*, and context.next_session for over-long entries.]');
+    expect(audit({ 'api.spec': 'x'.repeat(500), 'arch.shed': 'x'.repeat(100) }))
+      .toBe('api.* and context.next_session for over-long entries.]');
+    // Nothing left: the handoff.
+    expect(audit({ 'arch.shed': 'x'.repeat(100) })).toBe('context.next_session for over-long entries.]');
   });
 
   it('--json output includes pathologicalOverflow flag when triggered', () => {
@@ -272,10 +301,16 @@ describe('showContext index-first (#188)', () => {
   it('essential tier renders the pinned namespaces only, no index', () => {
     mockGetEntriesFlat.mockReturnValue({ 'project.name': 'reverie', 'arch.store': LONG });
     showContext({ plain: true, tier: 'essential' });
-    expect(logged.join('\n')).toContain('[tier: essential (1 entries) — use --tier full for complete context]');
+    expect(logged.join('\n')).toContain('[tier: essential (1 entry) — use --tier full for complete context]');
     const parsed = contextJson({ tier: 'essential' });
     expect(parsed.entries).toEqual({ 'project.name': 'reverie' });
     expect(parsed.index).toBeUndefined();
+  });
+
+  it('the footer counts one entry in the singular (#305 F71)', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'arch.store': LONG });
+    showContext({ plain: true });
+    expect(logged.join('\n')).toContain('[tier: standard (1 entry: 0 in full, 1 indexed) — open an entry with');
   });
 
   it('full tier renders every value with no index and no footer', () => {

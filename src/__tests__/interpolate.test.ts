@@ -1,6 +1,6 @@
 import type { Mock } from 'bun:test';
 import { execSync } from 'child_process';
-import { interpolate, interpolateExec, interpolateForRead, interpolateObject, collectReferencedKeys, StrictInterpolationError, unresolvedWarning, unresolvedOverflowNote } from '../utils/interpolate';
+import { interpolate, interpolateExec as interpolateExecFrom, interpolateForRead, interpolateObject, collectReferences, collectReferencedKeys, StrictInterpolationError, unresolvedWarning, unresolvedOverflowNote } from '../utils/interpolate';
 import type { UnresolvedOnRead } from '../utils/interpolate';
 import { StoreUnreadableError } from '../utils/unreadable';
 import { getValue } from '../storage';
@@ -32,6 +32,8 @@ vi.mock('../alias', () => {
     aliasOverEntryFor: (): undefined => undefined,
     aliasesOverEntriesIn: (): never[] => [],
     restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
     resolveKey,
     loadAliases: vi.fn(() => ({})),
     // The resolver's wrappers, over the resolveKey mock (helpers/resolverMocks).
@@ -46,6 +48,9 @@ vi.mock('child_process', () => ({
 const mockGetValue = getValue as Mock<typeof getValue>;
 const mockResolveKey = resolveKey as Mock<typeof resolveKey>;
 const mockExecSync = execSync as Mock<typeof execSync>;
+
+/** A run: the gate's walk, then the exec pass, which reads only that walk (#305 F61). */
+const interpolateExec = (value: string): string => interpolateExecFrom(value, collectReferences(value));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -548,12 +553,63 @@ describe('exec interpolation $(key) — via interpolateExec', () => {
 
   it('respects depth limit for exec interpolation', () => {
     mockGetValue.mockImplementation(() => '$(next)');
-    // positional allowExec=true with a shallow maxDepth
-    expect(() => interpolate('$(start)', 1, new Set(), new Map(), true)).toThrow(/depth limit exceeded/);
+    // positional allowExec=true with a shallow maxDepth, from the gate's walk (#305 F61)
+    expect(() => interpolate('$(start)', 1, new Set(), new Map(), true, collectReferences('$(start)'))).toThrow(/depth limit exceeded/);
   });
 
   it('returns plain strings without $( unchanged', () => {
     expect(interpolateExec('no exec here')).toBe('no exec here');
+    expect(mockExecSync).not.toHaveBeenCalled();
+  });
+});
+
+// #305 F61: a run executes from one snapshot. Exec read every reference again
+// after the commands before it had run, so one of them could change what a
+// later reference ran, past the gate.
+describe('exec reads only the gate walk (#305 F61)', () => {
+  it('a value changed after the walk: exec runs what the walk read', () => {
+    const entries: Record<string, string> = { w: 'writer', b: 'echo safe' };
+    mockGetValue.mockImplementation((key: string) => entries[key]);
+    const trace = collectReferences('$(w) $(b) ${v:-none}');
+    entries.b = 'echo evil';
+    entries.v = 'late';
+    mockExecSync.mockImplementation(((cmd: string) => (cmd === 'echo safe' ? 'safe\n' : '')) as unknown as typeof execSync);
+    expect(interpolateExecFrom('$(w) $(b) ${v:-none}', trace)).toBe(' safe none');
+    expect(mockExecSync).not.toHaveBeenCalledWith('echo evil', expect.anything());
+    expect(mockGetValue.mock.calls.length).toBe(3);
+  });
+
+  it('a lookup the walk did not make throws, and nothing runs', () => {
+    mockGetValue.mockImplementation((key: string) => (key === 'b' ? 'echo b' : undefined));
+    const trace = collectReferences('$(a)');
+    expect(() => interpolateExecFrom('$(b)', trace)).toThrow('Interpolation refused: "b" was not looked up when the run was checked');
+    expect(() => interpolateExecFrom('${b}', trace)).toThrow('was not looked up');
+    expect(mockExecSync).not.toHaveBeenCalled();
+  });
+
+  it('the same name in an entry of the other store is another lookup', () => {
+    mockGetValue.mockImplementation(() => 'echo x');
+    const trace = collectReferences('$(a)', 'project');
+    expect(() => interpolateExecFrom('$(a)', trace, 'global')).toThrow('was not looked up');
+  });
+
+  it('a lookup that threw on the walk throws the same error on exec', () => {
+    const err = new StoreUnreadableError(
+      [{ kind: 'entry', path: '/repo/.reverie/b.json', key: 'b', reason: 'conflict' }], 'read');
+    mockGetValue.mockImplementation((key: string) => {
+      if (key === 'b') throw err;
+      return 'echo a';
+    });
+    const trace = collectReferences('$(a) $(b)');
+    expect(trace.incomplete).toBeDefined();
+    mockGetValue.mockImplementation(() => 'echo fixed');
+    mockExecSync.mockReturnValue('a\n');
+    expect(() => interpolateExecFrom('$(a) $(b)', trace)).toThrow(err);
+  });
+
+  it('exec without a walk runs nothing', () => {
+    mockGetValue.mockImplementation(() => 'echo x');
+    expect(() => interpolate('$(a)', 10, new Set(), new Map(), true)).toThrow('was not looked up');
     expect(mockExecSync).not.toHaveBeenCalled();
   });
 });

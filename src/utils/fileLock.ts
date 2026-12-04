@@ -11,8 +11,10 @@ const LOCK_STALE_MS = 10_000; // Consider lock stale after 10 seconds
  */
 /**
  * How long a caller waits for a busy lock before giving up. The default is
- * main's old budget (five backoff steps, about 31ms): session bookkeeping and
- * the startup migration check skip their work rather than stall a command.
+ * main's old budget (five backoff steps, about 31ms): session bookkeeping
+ * skips its work rather than stall a command. The startup migration check
+ * returns at once when there is nothing to migrate; with a legacy store there,
+ * it waits as a store write does (#305 F11).
  * Store writes pass STORE_LOCK_WAIT_MS (#254): a store transaction holds the
  * lock across read, change and write, and parallel writers queue behind it.
  */

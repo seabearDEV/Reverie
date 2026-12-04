@@ -12,8 +12,13 @@
  *   scope (handoffStoreOf), notes with no post included.
  * - An import writes each reply the store lacks under the name it had, so
  *   the writer, time and type stay, and importing a file twice adds nothing.
- *   It never deletes a reply its post keeps (owner decision 2026-12-02); a
- *   replace takes the threads of the posts it removes, as `rm` does.
+ *   It never deletes a reply its post keeps (owner decision 2026-12-02),
+ *   with one exception: a superseded reply (owner decision 2026-12-04, #305
+ *   F59). An import never brings back a reply a newer one supersedes (an
+ *   older `verified` reply on the thread, a writer's older handoff note),
+ *   and the replies it writes retire the stored ones they supersede, as a
+ *   write does (reply.ts retireOlder). A replace takes the threads of the
+ *   posts it removes, as `rm` does.
  * - Refused before anything is written (INVALID_INPUT): a reply the store
  *   would not read, the `[encrypted]` placeholder, and a reply on a key that
  *   will hold no entry once the import is done, the handoff key aside (owner
@@ -21,11 +26,11 @@
  */
 import path from 'path';
 import { isEncrypted } from './crypto';
-import { HANDOFF_KEY } from './handoff';
+import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
 import { flattenObject } from './objectPath';
 import {
-  addReplyFiles, allReplyNames, cascadeNotRun, foldReplyKey, parseExportedReply, readThreads, removeReplyFiles,
-  repliesGoingWith, repliesPhrase, replyFileOf,
+  addReplyFiles, allReplyNames, cascadeNotRun, foldReplyKey, notesRetiredBy, parseExportedReply, parseReplyFilename, readThreads,
+  removeReplyFiles, repliesGoingWith, repliesPhrase, replyFileOf, supersededOnArrival, verifiedRetiredBy,
   type CascadeOutcome, type ReplyAddOutcome, type ReplyFile, type UnreadableReply,
 } from './replies';
 import { displayPath, type UnreadableFile } from './unreadable';
@@ -122,9 +127,11 @@ function someOf(names: readonly string[]): string {
  * The replies of an import's `replies` section, each checked as the store
  * would read it (parseExportedReply). Throws ReplyImportRefusal naming every
  * one that is not a reply, or that holds the `[encrypted]` placeholder an
- * export writes in place of ciphertext.
+ * export writes in place of ciphertext, unless the file's envelope says it
+ * carries the ciphertext (`includesEncrypted`, #305 F60): a reply that says
+ * `[encrypted]` then says just that.
  */
-export function parseRepliesSection(section: Record<string, unknown>): ImportedReply[] {
+export function parseRepliesSection(section: Record<string, unknown>, includesEncrypted = false): ImportedReply[] {
   const out: ImportedReply[] = [];
   const invalid: string[] = [];
   const masked: string[] = [];
@@ -136,7 +143,7 @@ export function parseRepliesSection(section: Record<string, unknown>): ImportedR
       invalid.push(name);
       continue;
     }
-    if (parsed.file.reply === MASKED) {
+    if (parsed.file.reply === MASKED && !includesEncrypted) {
       masked.push(name);
       continue;
     }
@@ -233,19 +240,60 @@ export function repliesToAdd(dir: string | undefined, replies: readonly Imported
   return replies.filter(r => !present.has(r.name)).map(r => r.name);
 }
 
+/**
+ * The replies an import writes (#305 F59): every one but those the store
+ * lacks that a newer reply, stored or imported, supersedes (`superseded`,
+ * names, not written). A reply the store has stays `present`, as before.
+ */
+export function repliesArriving(dir: string | undefined, replies: readonly ImportedReply[]): { write: ImportedReply[]; superseded: string[] } {
+  if (replies.length === 0) return { write: [], superseded: [] };
+  const fresh = new Set(repliesToAdd(dir, replies));
+  const superseded = supersededOnArrival(dir, replies.map(r => ({ name: r.name, parts: parseReplyFilename(r.name)! })))
+    .filter(n => fresh.has(n));
+  const skip = new Set(superseded);
+  return { write: replies.filter(r => !skip.has(r.name)), superseded };
+}
+
+/**
+ * The stored replies that the replies an import writes (`written`, none the
+ * store had) retire, as a write's retire them (reply.ts retireOlder, #305
+ * F59): a `verified` reply every older `verified` one on its thread, a
+ * handoff note its writer's older notes. Names only, in order. One dated
+ * more than HANDOFF_FUTURE_SKEW_MS after `now` retires nothing (#305 F59, F48).
+ */
+export function retiredByImport(dir: string, written: readonly ImportedReply[], now: number = Date.now()): string[] {
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const out = new Set<string>();
+  for (const r of written) {
+    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS) continue;
+    const w = { key: r.key, name: r.name, created: r.file.meta.created, by: r.file.meta.by };
+    if (r.file.type === 'verified') for (const n of verifiedRetiredBy(dir, w)) out.add(n);
+    else if (r.file.type === 'note' && foldReplyKey(r.key) === handoff) for (const n of notesRetiredBy(dir, w)) out.add(n);
+  }
+  return [...out].sort();
+}
+
 /** What an import did to the replies once its store write committed. */
 export interface ReplyImportOutcome {
   removed: CascadeOutcome;
   added: ReplyAddOutcome;
+  /** Replies the store lacked that a newer one supersedes: not written (#305 F59). */
+  superseded: number;
+  /** Stored replies the written ones supersede, removed as a write removes them (#305 F59). */
+  retired: CascadeOutcome;
 }
 
 /**
  * After the store write: remove what a replace took (planReplyImport), then
- * write the replies the store lacks. Never throws: what it could not do is in
- * the outcome, for the caller to name.
+ * write the replies the store lacks but those a newer one supersedes, then
+ * retire the stored replies the written ones supersede, after them, as a
+ * write does: a failure leaves an extra reply, never none. Never throws:
+ * what it could not do is in the outcome, for the caller to name.
  */
 export function applyReplyImport(dir: string | undefined, remove: readonly string[], replies: readonly ImportedReply[]): ReplyImportOutcome {
-  const outcome: ReplyImportOutcome = { removed: { done: 0, left: [] }, added: { added: 0, present: 0, left: [] } };
+  const outcome: ReplyImportOutcome = {
+    removed: { done: 0, left: [] }, added: { added: 0, present: 0, left: [] }, superseded: 0, retired: { done: 0, left: [] },
+  };
   if (dir === undefined) {
     outcome.added.left = replies.map(r => ({ path: r.name, reason: 'no store to write replies to' }));
     return outcome;
@@ -258,10 +306,24 @@ export function applyReplyImport(dir: string | undefined, remove: readonly strin
     }
   }
   if (replies.length > 0) {
+    const arriving = repliesArriving(dir, replies);
+    outcome.superseded = arriving.superseded.length;
+    const fresh = new Set(repliesToAdd(dir, arriving.write));
     try {
-      outcome.added = addReplyFiles(dir, replies);
+      outcome.added = addReplyFiles(dir, arriving.write);
     } catch (err) {
-      outcome.added = { added: 0, present: 0, left: cascadeNotRun(dir, replies.map(r => r.name), err).left };
+      outcome.added = { added: 0, present: 0, left: cascadeNotRun(dir, arriving.write.map(r => r.name), err).left };
+    }
+    // Only a reply written retires: one left out, or one the store had, does not.
+    const left = new Set(outcome.added.left.map(l => path.basename(l.path)));
+    const taken = new Set(remove);
+    const retire = retiredByImport(dir, arriving.write.filter(r => fresh.has(r.name) && !left.has(r.name))).filter(n => !taken.has(n));
+    if (retire.length > 0) {
+      try {
+        outcome.retired = removeReplyFiles(dir, retire);
+      } catch (err) {
+        outcome.retired = cascadeNotRun(dir, retire, err);
+      }
     }
   }
   return outcome;
@@ -282,16 +344,44 @@ function countByKey(names: readonly string[]): [string, number][] {
  * lacks) and what a replace removes with its entries. Uncolored; the CLI
  * colors them as it colors the entry lines. Empty when neither has any.
  */
-export function previewReplyLines(adding: readonly string[], removing: readonly string[]): { add: string[]; remove: string[] } {
+export function previewReplyLines(adding: readonly string[], removing: readonly string[], retiring: readonly string[] = []): {
+  add: string[]; remove: string[]; retire: string[];
+} {
   return {
     remove: countByKey(removing).map(([key, n]) => `  [remove] ${key}: ${repliesPhrase(n)} (the entry goes)`),
+    // #305 F59: the stored replies the imported ones supersede.
+    retire: countByKey(retiring).map(([key, n]) => `  [retire] ${key}: ${repliesPhrase(n)} (an imported one supersedes ${n === 1 ? 'it' : 'them'})`),
     add: countByKey(adding).map(([key, n]) => `  [add]    ${key}: ${repliesPhrase(n)}`),
   };
 }
 
-/** What an import says of the replies it wrote. */
-export function addedRepliesLine(added: number, present: number): string {
-  return `Replies imported: ${repliesPhrase(added)} added${present > 0 ? `, ${present} already there` : ''}`;
+/** The replies of a preview as `--json` carries them (#305 F27): the lines' keys and counts. */
+export interface ReplyPreviewCounts {
+  add: { key: string; count: number }[];
+  remove: { key: string; count: number }[];
+  retire: { key: string; count: number }[];
+}
+
+/** What previewReplyLines says, as counts by key. */
+export function previewReplyCounts(adding: readonly string[], removing: readonly string[], retiring: readonly string[] = []): ReplyPreviewCounts {
+  const counted = (names: readonly string[]) => countByKey(names).map(([key, count]) => ({ key, count }));
+  return { add: counted(adding), remove: counted(removing), retire: counted(retiring) };
+}
+
+/** What an import says of the replies it wrote, and of those it did not bring back (#305 F59). */
+export function addedRepliesLine(added: number, present: number, superseded = 0): string {
+  return `Replies imported: ${repliesPhrase(added)} added${present > 0 ? `, ${present} already there` : ''}`
+    + `${superseded > 0 ? `, ${superseded} superseded by newer ones` : ''}`;
+}
+
+/** What an import says of the stored replies the imported ones superseded (#305 F59). */
+export function retiredRepliesLine(retired: number): string {
+  return `Removed ${retired} older repl${retired === 1 ? 'y' : 'ies'} that imported ones supersede`;
+}
+
+/** What an import says of a superseded reply it could not remove. */
+export function retiredLeftImportNote(left: { path: string; reason: string }): string {
+  return `${displayPath(left.path)} was left: ${left.reason}. An imported reply supersedes it; the newer one is there.`;
 }
 
 /** What an import says of the replies a replace took with the entries it removed. */
