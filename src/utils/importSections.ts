@@ -1,6 +1,6 @@
 import { deepMerge } from './deepMerge';
 import { expandFlatKeys, flattenObject } from './objectPath';
-import { assertKeysWritable } from './keyCollision';
+import { assertKeysWritable, keyTooLong } from './keyCollision';
 import { aliasHiding, assertAliasNamesFree, assertNoAliasHides, entryKeysIn, type StoreAliases } from './aliasNames';
 import { entryNamedBy } from './entryIdentity';
 import type { CodexData } from '../types';
@@ -178,6 +178,48 @@ export function assertImportedEntriesUnhidden(
   if (named.length === 0) return;
   const stored = new Set(entryKeysIn({ entries: current.entries(), hidden: current.hidden?.() }));
   assertNoAliasHides(named.filter(k => !stored.has(k)), maps);
+}
+
+/**
+ * #305 S1: what the apply refuses of a replace's entries, asked of the
+ * written store as it stands, before the replace's backup: a refused file
+ * leaves no backup behind and rotates none out. In the apply's order: an
+ * entry under an alias's name (F8), then a key whose file name would not
+ * fit (F12). The write refuses that key only when it writes it, so a key
+ * the store holds at the same value, with its timestamp, is not asked
+ * about (stampImportMeta keeps the timestamp, and the write skips the
+ * file). `stored`: every key the store holds, the hidden ones too. The
+ * apply decides again under the lock.
+ */
+export function assertReplaceStorable(
+  sections: { entries?: Record<string, unknown> | undefined; aliases?: Record<string, unknown> | undefined },
+  current: {
+    entries: () => CodexData;
+    meta: () => Record<string, number>;
+    aliases: () => Record<string, string>;
+    stored: () => readonly string[];
+    written: 'project' | 'global';
+    otherAliases: () => StoreAliases | undefined;
+  },
+): void {
+  if (!sections.entries) return;
+  assertImportedEntriesUnhidden(sections, false, {
+    entries: current.entries,
+    aliases: current.aliases,
+    hidden: current.stored,
+    written: current.written,
+    otherAliases: current.otherAliases,
+  });
+  let held: Record<string, unknown> | undefined;
+  let meta: Record<string, number> | undefined;
+  for (const [key, value] of Object.entries(flattenObject(expandFlatKeys(sections.entries)))) {
+    const tooLong = keyTooLong(key);
+    if (!tooLong) continue;
+    held ??= flattenObject(current.entries());
+    meta ??= current.meta();
+    if (held[key] === value && meta[key] !== undefined) continue;
+    throw tooLong;
+  }
 }
 
 /**

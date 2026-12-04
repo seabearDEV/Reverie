@@ -241,6 +241,37 @@ describe('data import', () => {
     expect(listed(backups)).toEqual(before);
   });
 
+  it('a replace the apply would refuse for an entry makes no backup and rotates none out, CLI and reverie_import (#305 S1)', async () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    ok(['alias', 'set', 'deploy', 'arch.api'], dst);
+    const long = `k.${'a'.repeat(228)}`;   // 230 bytes: one over ENTRY_KEY_MAX_BYTES
+    const refused = [
+      [{ deploy: 'echo hi' }, /it is the name of the project alias 'deploy'/],   // F8
+      [{ [long]: 'v' }, /it is 230 bytes in UTF-8, and a key may be at most 229/],   // F12
+    ] as const;
+    const d = await server(dst);
+    for (const [body, message] of refused) {
+      fs.writeFileSync(out('bad-s1.json'), JSON.stringify(body));
+      const r = json(['data', 'import', 'entries', out('bad-s1.json'), '-f'], dst);
+      expect(r.error?.code).toBe('INVALID_INPUT');
+      expect(r.error?.message).toMatch(message);
+      expect(listed(backups), 'cli').toEqual(before);
+      const m = await d.call('reverie_import', { data: body, type: 'entries', merge: false });
+      expect(m.isError).toBe(true);
+      expect(text(m)).toMatch(message);
+      expect(listed(backups), 'mcp').toEqual(before);
+    }
+    // A long key the store holds at the same value is not written, so not refused.
+    fs.copyFileSync(path.join(dst, '.reverie', 'arch.db.json'), path.join(dst, '.reverie', `${long}.json`));
+    ok(['data', 'export', 'entries', '-o', out('held.json')], dst);
+    ok(['data', 'import', 'entries', out('held.json'), '-f'], dst);
+    expect(listed(backups)).not.toEqual(before);
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;

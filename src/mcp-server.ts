@@ -64,7 +64,7 @@ import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
-import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
 import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName, shownCommand } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
@@ -1967,6 +1967,15 @@ server.tool(
       if (!merge) {
         const target = resolveScopeForWrite(scope);
         if (repliesSection) previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
+        // #305 S1: as the CLI does (commands/data-management.ts importData).
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection }, {
+          entries: () => loadData(target),
+          meta: () => loadMeta(target),
+          aliases: () => loadAliases(target),
+          stored: () => storedKeysOf(target),
+          written: target,
+          otherAliases: () => otherStoreAliases(target),
+        });
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {

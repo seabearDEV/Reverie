@@ -8,7 +8,7 @@ import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
-import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from '../utils/importSections';
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from '../utils/importSections';
 import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { isEncrypted, maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
@@ -23,7 +23,7 @@ import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
 import type { CodexData } from '../types';
 import { assertNotTestCheckout } from '../utils/directoryStore';
 import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
-import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope } from '../store';
+import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope, loadMeta } from '../store';
 import { ProjectResolutionError, resolveScopeForWrite } from '../projectResolution';
 import { wrapExport, tryUnwrapImport } from '../utils/envelope';
 import { version as pkgVersion } from '../../package.json';
@@ -436,6 +436,20 @@ export async function importData(type: string, file: string, options: ImportOpti
     // backup throws, abort — a destructive import with no rollback point
     // is exactly the failure mode #74 was filed to prevent.
     if (!options.merge) {
+      // #305 S1: and an entry the apply would refuse (F8, F12), refused
+      // before the backup too; thrown as the apply throws it. Where no store
+      // resolves, the backup refuses as before.
+      const target = writtenStoreOf(scope);
+      if (target !== undefined) {
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection }, {
+          entries: () => loadData(target),
+          meta: () => loadMeta(target),
+          aliases: () => loadAliases(target),
+          stored: () => storedKeysOf(target),
+          written: target,
+          otherAliases: () => otherStoreAliases(target),
+        });
+      }
       try {
         createAutoBackup('pre-import', scope);
       } catch (err) {
