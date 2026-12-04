@@ -801,6 +801,7 @@ export function computeContextSizes(
   tier: ContextTier,
   overheadBytes = 0,
   gistChars: number = resolveGistChars(),
+  tagOf: (k: string) => string = () => '',
 ): ContextSizeReport {
   const pinned = resolvePinnedNamespaces(flat);
   const { full, rest } = partitionByTier(flat, tier, pinned.prefixes);
@@ -808,8 +809,9 @@ export function computeContextSizes(
   let totalBytes = 0;
   const add = (k: string, text: string, shape: 'full' | 'index'): void => {
     // Byte cost as rendered in a bootstrap response: "key: text\n", the
-    // text page's (#305 F54: a value's further lines indented).
-    const bytes = Buffer.byteLength(`${k}: ${indentValue(text)}\n`, 'utf8');
+    // text page's (#305 F54: a value's further lines indented), with the
+    // tags the line prints after it (#305 F108).
+    const bytes = Buffer.byteLength(`${k}: ${indentValue(text)}${tagOf(k)}\n`, 'utf8');
     const ns = namespaceOf(k);
     const agg = byNs.get(ns) ?? { entries: 0, bytes: 0, shape };
     agg.entries += 1;
@@ -864,10 +866,17 @@ export function computeContextSizeReport(
   // The open questions as listed (#226), every one at full: the bootstrap
   // collapses them before anything else when it does not fit, so a page
   // that EXCEEDs here may only lose its question list.
-  const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threadLookup(scope));
+  const threads = threadLookup(scope);
+  const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threads);
   const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints)
     + questionSectionBytes(tier === 'full' ? questionSectionLines(questions, questions.length) : questionSectionLines(questions));
-  const report = computeContextSizes(entries, tier, overhead);
+  // #305 F108: each line with the tags it prints, the age tag and the reply
+  // tag, at every tier, as composeContext sizes and prints them.
+  const tagOf = (k: string): string => {
+    const t = threads?.(k);
+    return getStalenessTag(k, meta) + (t ? formatReplyTag(isFoldDue(k, t, pinned.prefixes) ? { ...t, due: true } : t) : '');
+  };
+  const report = computeContextSizes(entries, tier, overhead, resolveGistChars(), tagOf);
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
 

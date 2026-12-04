@@ -614,6 +614,23 @@ describe('the size report at full (#305 F57)', () => {
     expect(rvr(['context', '--size-only', '--tier', 'full']).stdout)
       .toContain(`Budget: ${full.budgetBytes}B (tier "full" bypasses the budget) — entries + ~${full.overheadBytes}B overhead\n`);
   });
+
+  it('counts each entry line as printed, its reply tag and age tag too, at every tier, CLI and MCP (#305 F108)', async () => {
+    ok(['set', 'project.name', 'proj']);
+    put(projectReplies(), 'arch.api', 'still true', T0);
+    put(projectReplies(), 'project.name', 'a note', T0 + MINUTE);
+    fs.writeFileSync(path.join(proj, '.reverie', 'arch.bare.json'), JSON.stringify({ value: 'no meta' }));   // [untracked]
+    const s = await server();
+    for (const tier of ['full', 'standard', 'essential'] as const) {
+      const lines = rvr(['context', '--plain', '--tier', tier]).stdout.split('\n').filter(l => /^(arch\.\w+|project\.name): /.test(l));
+      expect(lines.length, tier).toBe(tier === 'essential' ? 1 : 3);
+      expect(lines.join('\n'), tier).toContain(' (1 reply, last 2026-08-28 by ');
+      const printed = lines.reduce((n, l) => n + Buffer.byteLength(`${l}\n`), 0);
+      expect(json(['context', '--size-only', '--tier', tier]).result?.totalBytes, tier).toBe(printed);
+      const report = text(await s.call('reverie_context', { sizeOnly: true, tier }));
+      expect(report, tier).toMatch(new RegExp(`\\n  total +\\d+ entr(y|ies) +${printed}B\\n`));
+    }
+  });
 });
 
 describe('get of the handoff key with notes and no post (owner decision 2026-12-01)', () => {
