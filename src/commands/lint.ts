@@ -560,7 +560,9 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       }
     }
     console.log(color.gray(`\nAllowed namespaces: ${allowedNamespaces.join(', ')}`));
-    console.log(color.gray('Add custom namespaces via _schema.namespaces in the legacy .codexcli.json (directory-format stores do not yet support custom namespaces)'));
+    // #305 F34: loadCustomSchema reads only a legacy .codexcli.json, which
+    // no store has after migration: say what is true of a .reverie/ store.
+    console.log(color.gray('.reverie/ stores have no custom namespaces; these are warnings only.'));
     console.log('');
   }
 

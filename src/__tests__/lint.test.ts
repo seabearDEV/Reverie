@@ -87,6 +87,16 @@ describe('lintEntries', () => {
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('random'));
   });
 
+  // #305 F34: the note pointed at custom namespaces in a legacy
+  // .codexcli.json, a file no store has after migration.
+  it('the namespace note says what is true of a .reverie/ store', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'custom.key': 'value' });
+    lintEntries();
+    const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).toContain('.reverie/ stores have no custom namespaces; these are warnings only.');
+    expect(out).not.toContain('.codexcli.json');
+  });
+
   it('groups issues by namespace', () => {
     mockGetEntriesFlat.mockReturnValue({
       'bad.one': 'a',
