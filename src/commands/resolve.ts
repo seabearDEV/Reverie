@@ -249,8 +249,10 @@ function mergeSidecarFile(c: SidecarConflict, side: Side | undefined): unknown {
     decided = ` ${c.clashes.length} clash${c.clashes.length === 1 ? '' : 'es'} went to ${sideName(c, r.kept)}`
       + `${r.dropped.length > 0 ? `; left out of ${sideName(c, other)}: ${quote(r.dropped)}` : ''}.`;
   }
-  // Outside a git work tree (a confirmation list, merged from its markers) there is no `git add` to name (#305 F72).
-  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided}${c.from === 'markers' ? '' : ` Mark the file resolved: ${gitAdd(c)}.`}`);
+  // Outside a git work tree (a confirmation list, merged from its markers) there is no `git add` to name (#305 F72):
+  // the version control that tracks the store, if any, is told (R4).
+  const mark = c.from === 'markers' ? ' Mark it resolved with the version control that tracks the store, if any (its `add`).' : ` Mark the file resolved: ${gitAdd(c)}.`;
+  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided}${mark}`);
   if (isJsonMode()) setResult(result);
   return result;
 }

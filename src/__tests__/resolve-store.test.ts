@@ -204,14 +204,16 @@ describe('sides that cannot be rebuilt', () => {
     expect(fs.readFileSync(file('_confirm.json'), 'utf8')).toBe(confirm);
   });
 
-  it('outside git, a confirmation list merged from its markers names no git add (#305 F72)', () => {
+  it('outside git, a confirmation list merged from its markers names no git add, and says to mark it resolved (#305 F72, R4)', () => {
     seed({ entries: { a: 'x', c: 'z' } });
     fs.writeFileSync(file('_confirm.json'), '{\n<<<<<<< HEAD\n  "a": true\n=======\n  "c": true\n>>>>>>> feat\n}');
     const said: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
     resolveConflict('_confirm', { global: true });
     vi.restoreAllMocks();
-    expect(said.join('\n')).toContain(`Merged both sides of ${file('_confirm.json')}: 2 flags, every one either side had.`);
+    // #305 R4: the version control that tracks the store, if any, still has to be told.
+    expect(said.join('\n')).toContain(`Merged both sides of ${file('_confirm.json')}: 2 flags, every one either side had. `
+      + 'Mark it resolved with the version control that tracks the store, if any (its `add`).');
     expect(said.join('\n')).not.toContain('git');
     expect(onDisk().confirm).toEqual({ a: true, c: true });
   });
