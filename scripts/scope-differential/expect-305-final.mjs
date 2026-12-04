@@ -25,6 +25,12 @@
 //        not "Restore each" (reverie_context in the unreadable worlds; the
 //        CLI's context runs with --json there). Its rows change only by
 //        responseSize, by the text's change in bytes.
+//   F93, F99  hints name the CLI as it was run: the resolver's refusal
+//        says `index.js init` (the differential's CLI) where main said
+//        `rvr init`, and over MCP every hint that named the server
+//        (`mcp-server.js`) names the CLI. Main's record is rewritten so, its
+//        rows' responseSize moved by the bytes that changes, and the other
+//        rules judge what still differs.
 //   F53  the _README.md a store is born with says `--keep` holds in a git
 //        work tree only, and names the way out elsewhere. Every store a
 //        world's command creates gets the new text, so that file differs by
@@ -33,6 +39,7 @@
 // Each predicate checks what changed as well as where, word for word.
 
 import path from 'node:path';
+import { compareRecords } from './lib/exec.mjs';
 
 const parse = s => { try { return JSON.parse(s); } catch { return undefined; } };
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
@@ -48,7 +55,7 @@ const UNRESOLVED_OUT = [
   '  4. Walk up from <ROOT>/out: reached filesystem root without finding .reverie/ or .codexcli.json',
   '',
   'Choose one to proceed:',
-  '  - run `rvr init` here, in a shell, to create a project store',
+  '  - run `index.js init` here, in a shell, to create a project store',
   '  - retry with explicit scope:"global" (MCP) or -G / --global (CLI) for an',
   '    intentional global-store write',
 ].join('\n');
@@ -292,8 +299,46 @@ function rules(inv, a, b, diffs) {
     ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs) ?? f24Cli(inv, a, b, diffs) ?? f24Mcp(inv, a, b, diffs) ?? f93Restore(inv, a, b, diffs);
 }
 
+/** F93, F99: main's text with the CLI's name where it named `rvr init`, or (over MCP) the server. */
+const RENAMES = [['`rvr init`', '`index.js init`']];
+const MCP_RENAMES = [...RENAMES, ['mcp-server.js', 'index.js']];
+function renamed(text, renames) {
+  let out = text, delta = 0;
+  for (const [from, to] of renames) {
+    const n = out.split(from).length - 1;
+    if (n > 0) { out = out.split(from).join(to); delta += n * (Buffer.byteLength(to) - Buffer.byteLength(from)); }
+  }
+  return { out, delta };
+}
+function deepRenamed(v, renames) {
+  if (typeof v === 'string') return renamed(v, renames).out;
+  if (Array.isArray(v)) return v.map(x => deepRenamed(x, renames));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deepRenamed(x, renames)]));
+  return v;
+}
+/** Main's record as this build names the CLI, and the bytes that moved its responses. */
+function asNamedNow(inv, b) {
+  const renames = inv.surface === 'mcp' ? MCP_RENAMES : RENAMES;
+  const shown = inv.surface === 'mcp' ? (b.result?.text ?? '') : JSON.stringify(b.result?.stdout ?? '');
+  const { delta } = renamed(shown, renames);
+  const rows = list => list.map(r => {
+    const o = parse(r);
+    if (!o) return r;
+    const n = deepRenamed(o, renames);
+    // The row that carried the response moves by its bytes; one that carried
+    // none (a batch's earlier pairs, at 0) stays.
+    if (typeof n.responseSize === 'number' && n.responseSize > 0) n.responseSize += delta;
+    return JSON.stringify(n);
+  });
+  return { ...b, result: deepRenamed(b.result, renames), audit: rows(b.audit), telemetry: rows(b.telemetry) };
+}
+
 export default function expect305final(inv, a, b, diffs) {
-  const { readme, rest } = besideReadme(diffs);
+  const named = asNamedNow(inv, b);
+  const left = compareRecords(a, named);
+  const renamedOnly = left.length === 0 && diffs.length > 0;
+  if (renamedOnly) return 'F93/F99: a hint names the CLI as it was run';
+  const { readme, rest } = besideReadme(left);
   if (rest.length === 0) return readme ? "F53: a new store's _README.md names --keep for a git work tree only" : null;
-  return rules(inv, a, b, rest);
+  return rules(inv, a, named, rest);
 }
