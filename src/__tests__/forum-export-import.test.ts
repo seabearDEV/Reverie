@@ -497,6 +497,55 @@ describe('an import and superseded replies (#305 F59)', () => {
     expect(threads(dst).sort()).toEqual(after);
   });
 
+  // #305 F59 with F48 (owner decision 2026-12-04): a reply dated more than
+  // 5 minutes ahead is imported and supersedes nothing, so a file a clone
+  // shipped from 2030 cannot delete the real ones.
+  const AHEAD = (Date.UTC(2030, 0, 1) - T) / HOUR;
+  function stageAhead(name: string): { dest: string; file: string; stored: string[] } {
+    fs.rmSync(repliesOf(src), { recursive: true, force: true });
+    put(src, 'arch.api', 'checked in 2030', AHEAD, 'verified', KORY);
+    put(src, HK, 'handoff from 2030', AHEAD, 'note');
+    ok(['data', 'export', 'entries', '-o', out(`imp-${name}.json`)]);
+    const dest = path.join(root, name);
+    fs.mkdirSync(dest);
+    ok(['init', '--no-scan', '--no-claude'], dest);
+    ok(['set', 'arch.api', 'arch.api in dest'], dest);
+    put(dest, 'arch.api', 'checked today', 0, 'verified');
+    put(dest, HK, 'my real handoff', 0, 'note');
+    return { dest, file: out(`imp-${name}.json`), stored: threads(dest) };
+  }
+  const brought2030 = [`arch.api: ${KORY} verified checked in 2030`, `${HK}: ${WHO} note handoff from 2030`];
+  const addedLines = ['  [add]    arch.api: 1 reply', `  [add]    ${HK}: 1 reply`];
+
+  it('CLI: a reply dated in 2030 is imported and retires nothing, merge or replace', () => {
+    for (const mode of ['merge', 'replace'] as const) {
+      const { dest, file, stored } = stageAhead(`ahead-cli-${mode}`);
+      const flags = mode === 'merge' ? ['--merge'] : [];
+      const preview = ok(['data', 'import', 'entries', file, '--preview', ...flags], dest);
+      expect(preview).not.toContain('[retire]');
+      expect(preview).toContain(addedLines.join('\n'));
+      expect((json(['data', 'import', 'entries', file, '--preview', ...flags], dest) as { result?: { replies: { retire: unknown } } }).result?.replies.retire).toEqual([]);
+      expect(ok(['data', 'import', 'entries', file, '-f', ...flags], dest)).toContain('✓ Replies imported: 2 replies added\n');
+      expect(threads(dest).sort()).toEqual([...stored, ...brought2030].sort());
+    }
+  });
+
+  it('MCP: the same, preview and apply, merge or replace', async () => {
+    for (const merge of [true, false]) {
+      const { dest, file, stored } = stageAhead(`ahead-mcp-${merge ? 'merge' : 'replace'}`);
+      const data = fs.readFileSync(file, 'utf8');
+      const s = await server(dest);
+      const preview = text(await s.call('reverie_import', { type: 'entries', data, merge, preview: true }));
+      expect(preview).not.toContain('[retire]');
+      expect(preview).toContain(addedLines.join('\n'));
+      const r = await s.call('reverie_import', { type: 'entries', data, merge });
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(text(r)).toContain('Replies imported: 2 replies added.');
+      expect(text(r)).not.toContain('Removed');
+      expect(threads(dest).sort()).toEqual([...stored, ...brought2030].sort());
+    }
+  });
+
   it('MCP: the same preview lines and the same store', async () => {
     const dst2 = path.join(root, 'dst2');
     fs.mkdirSync(dst2);

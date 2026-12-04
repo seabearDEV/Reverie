@@ -34,7 +34,7 @@ import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
 import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
-import { HANDOFF_KEY } from './handoff';
+import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
 import { foldForDisk } from './keyCollision';
 
 /** The replies directory inside a store. */
@@ -599,11 +599,18 @@ export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' 
  * writer has a newer note on the handoff thread (notesRetiredBy, which
  * `reply` asks only there; never for `unknown`). Newer in the store at
  * `dir` or among `incoming`, in the order replies sort. Names only; no file
- * is read.
+ * is read. A reply dated more than HANDOFF_FUTURE_SKEW_MS after `now`
+ * supersedes nothing, and nothing supersedes it (#305 F59, F48): a clone can
+ * ship one, and a write, dated now, would never retire it.
  */
-export function supersededOnArrival(dir: string | undefined, incoming: readonly { name: string; parts: ReplyName }[]): string[] {
+export function supersededOnArrival(
+  dir: string | undefined,
+  incoming: readonly { name: string; parts: ReplyName }[],
+  now: number = Date.now(),
+): string[] {
   const handoff = foldReplyKey(HANDOFF_KEY);
   const groupOf = (p: ReplyName): string | undefined => {
+    if (p.created - now > HANDOFF_FUTURE_SKEW_MS) return undefined;
     const k = foldReplyKey(p.key);
     if (p.type === 'verified') return `v\0${k}`;
     return p.type === 'note' && k === handoff && p.by !== UNKNOWN_COMMITTER ? `n\0${k}\0${p.by}` : undefined;

@@ -344,6 +344,25 @@ describe('superseded replies on import (#305 F59)', () => {
     expect(listed(store)).toEqual([...keep, ...incoming.map(r => r.name)].sort());
   });
 
+  it('one dated more than 5 minutes ahead supersedes nothing, and nothing supersedes it (#305 F59, F48)', () => {
+    const AHEAD = 40_000;   // hours: 2031
+    const v = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
+    const n = at(store, HK, 1, 'note');
+    const ahead = [brought('arch.api', AHEAD, 'verified'), brought(HK, AHEAD, 'note'), brought(HK, AHEAD + 1, 'note')];
+    expect(repliesArriving(store, ahead)).toEqual({ write: ahead, superseded: [] });
+    expect(retiredByImport(store, ahead)).toEqual([]);
+    // One stored ahead does not keep a real one out either.
+    const real = [brought('arch.api', 2, 'verified'), brought(HK, 2, 'note')];
+    at(store, 'arch.api', AHEAD, 'verified');
+    expect(repliesArriving(store, real)).toEqual({ write: real, superseded: [] });
+    expect(retiredByImport(store, real)).toEqual([v, n].sort());
+    // Within 5 minutes of now it is clock skew, and supersedes as any reply does.
+    const skew = { ...brought('arch.db', 0, 'verified'), file: fileFor({ type: 'verified' }, { created: T0 + 4 * HOUR, by: WHO }) };
+    const older = at(store, 'arch.db', 1, 'verified', 'kory-3fa2');
+    expect(retiredByImport(store, [skew], T0 + 4 * HOUR - 5 * 60_000)).toEqual([older]);
+    expect(retiredByImport(store, [skew], T0 + 4 * HOUR - 5 * 60_000 - 1)).toEqual([]);
+  });
+
   it('only a reply written retires: one the store has, or one it could not write, does not', () => {
     const older = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
     const had = at(store, 'arch.api', 2, 'verified');   // a leftover pair: the import does not tidy it

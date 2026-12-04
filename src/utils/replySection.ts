@@ -26,7 +26,7 @@
  */
 import path from 'path';
 import { isEncrypted } from './crypto';
-import { HANDOFF_KEY } from './handoff';
+import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
 import { flattenObject } from './objectPath';
 import {
   addReplyFiles, allReplyNames, cascadeNotRun, foldReplyKey, notesRetiredBy, parseExportedReply, parseReplyFilename, readThreads,
@@ -258,12 +258,14 @@ export function repliesArriving(dir: string | undefined, replies: readonly Impor
  * The stored replies that the replies an import writes (`written`, none the
  * store had) retire, as a write's retire them (reply.ts retireOlder, #305
  * F59): a `verified` reply every older `verified` one on its thread, a
- * handoff note its writer's older notes. Names only, in order.
+ * handoff note its writer's older notes. Names only, in order. One dated
+ * more than HANDOFF_FUTURE_SKEW_MS after `now` retires nothing (#305 F59, F48).
  */
-export function retiredByImport(dir: string, written: readonly ImportedReply[]): string[] {
+export function retiredByImport(dir: string, written: readonly ImportedReply[], now: number = Date.now()): string[] {
   const handoff = foldReplyKey(HANDOFF_KEY);
   const out = new Set<string>();
   for (const r of written) {
+    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS) continue;
     const w = { key: r.key, name: r.name, created: r.file.meta.created, by: r.file.meta.by };
     if (r.file.type === 'verified') for (const n of verifiedRetiredBy(dir, w)) out.add(n);
     else if (r.file.type === 'note' && foldReplyKey(r.key) === handoff) for (const n of notesRetiredBy(dir, w)) out.add(n);
