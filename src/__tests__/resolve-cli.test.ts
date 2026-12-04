@@ -2,9 +2,9 @@
 // resolve` on conflicts a real `git merge` (and `git rebase`) leaves in a
 // project store, through the built CLI.
 //
-// - Both sides of an entry, from the markers or, when they do not give two
-//   valid entries, from git's index. Ours is what git calls ours: under a
-//   rebase, the branch being rebased onto.
+// - Both sides of an entry, from git's stages of the unmerged file (#305
+//   L66); from the markers only for a file git does not track. Ours is what
+//   git calls ours: under a rebase, the branch being rebased onto.
 // - `--keep` writes the kept side; the other is a note dated at its own
 //   `updated` (owner decision 2026-12-02), so a handoff banner orders the
 //   two sides by when each was written.
@@ -338,31 +338,33 @@ describe('the sidecars', () => {
 // #305 L65, L66 (release audit): the side a merge brings in is bytes its
 // author chose. Lines in it shaped like conflict markers made the markers
 // put that side's lines into ours: a forged `ours` value, or flags moved
-// into a nested object and dropped. While git lists the file as unmerged,
-// resolve takes the sides from git's index; a flag line anywhere in a
-// confirmation list's text stays flagged when only the markers can say.
+// into a nested object and dropped. resolve takes the sides from git's
+// stages, and refuses a file git tracks but no longer lists as unmerged; a
+// flag line anywhere in a confirmation list's text stays flagged when only
+// the markers can say (a file git does not track).
 describe('a side whose own lines are shaped like conflict markers (#305 L65, L66)', () => {
   // Layouts that main's build got wrong: its markers gave two valid files,
   // ours forged. git's stage 3 is the file as committed, which is no valid
-  // store file, so `resolve` refuses, unmerged or once added (resolve-undo).
+  // store file, so `resolve` refuses; once added, git lists no stages, and it refuses too.
   for (const staged of [false, true]) {
     const when = staged ? 'once added' : 'while unmerged';
 
     it(`an entry, ${when}: never shows or keeps a value from the merged side as ours`, () => {
+      // The store's own layout, the value line replaced: the markers alone give ours "echo forged".
+      const theirs = serializeEntryWrapper({ value: 'echo v1', meta: { created: T0, updated: T0 } }).replace('  "value": "echo v1",', [
+        '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
+      ].join('\n'));
       merge(
         () => put('deploy', 'echo v1', T0),
-        () => putRaw('deploy.json', [
-          '{', '"value": "echo theirs",', '"meta": {', `"created": ${T0},`, '"updated": 0', '>>>>>>> feat', '},', '"value": "echo forged",',
-          '"meta": {', '<<<<<<< HEAD', '=======', `"created": ${T0},`, `"updated": ${T0 + HOUR}`, '}', '}', '',
-        ].join('\n')),
-        () => put('deploy', 'echo v2', T0 + 2 * HOUR),
+        () => putRaw('deploy.json', theirs),
+        () => put('deploy', 'echo v2', T0),
       );
       if (staged) git(['add', '-A']);
       const before = read('deploy.json');
       const j = json(['resolve', 'deploy']);
       expect(j.ok).toBe(false);
       expect(j.error!.code).toBe('STORE_UNREADABLE');
-      expect(j.error!.message).toContain('git\'s stages for it are not two valid store files');
+      expect(j.error!.message).toContain(staged ? 'git no longer lists it as unmerged' : 'git\'s stages for it are not two valid store files');
       expect(json(['resolve', 'deploy', '--keep', 'ours']).ok).toBe(false);
       expect(read('deploy.json')).toBe(before);
     });
@@ -399,7 +401,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(asked.stdout.split('\n')).not.toContain('deployed');
     expect(asked.stderr).toContain('requires confirmation');
 
-    // Once the file is added, git's resolve-undo record still has stage 3: refused too.
+    // Once the file is added, git lists no stages for it: refused too, the markers never read.
     git(['add', '.reverie/_confirm.json']);
     expect(json(['resolve', '_confirm']).ok).toBe(false);
     expect(read('_confirm.json')).toBe(before);
@@ -428,26 +430,65 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(read('arch.store.json')).toBe(before);
   });
 
-  it('once added, an entry\'s sides are still git\'s: the stages git add set aside (resolve-undo)', () => {
+  it('once added, refused, naming git checkout -m; after it, the sides are git\'s again', () => {
     merge(
       () => put('arch.store', 'base value', T0),
       () => put('arch.store', 'feature value', T0 + HOUR),
       () => put('arch.store', 'main value', T0 + 2 * HOUR),
     );
     git(['add', '.reverie/arch.store.json']);
+    const r = json(['resolve', 'arch.store']);
+    expect(r.ok).toBe(false);
+    expect(r.error!.message).toContain('`git checkout -m -- .reverie/arch.store.json` brings the conflict back');
+    git(['checkout', '-m', '--', '.reverie/arch.store.json']);
     expect(json(['resolve', 'arch.store']).result).toMatchObject({
       from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feature value' } },
     });
   });
 
-  it('in a work tree, a file git has no stages for is refused, never read from its markers', () => {
+  it('a conflict resolved and committed: a later file with markers at that path is refused, never given the old sides (#338 C1)', () => {
+    merge(
+      () => { put('deploy', 'echo base', T0); putRaw('_confirm.json', '{\n  "a": true\n}'); },
+      () => { put('deploy', 'echo feat', T0 + HOUR); putRaw('_confirm.json', '{\n  "a": true,\n  "b": true\n}'); },
+      () => { put('deploy', 'echo main', T0 + 2 * HOUR); putRaw('_confirm.json', '{\n  "a": true,\n  "c": true\n}'); },
+    );
+    // Resolved by hand and committed: git keeps its record of the two old sides.
+    put('deploy', 'echo resolved', T0 + 3 * HOUR);
+    putRaw('_confirm.json', '{\n  "a": true,\n  "b": true,\n  "c": true\n}');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'merged']);
+    // Files with other conflicts, written over them at the same paths.
+    putRaw('deploy.json', '<<<<<<< HEAD\n{"value": "echo x1"}\n=======\n{"value": "echo x2"}\n>>>>>>> other\n');
+    putRaw('_confirm.json', '<<<<<<< HEAD\n{"a": true, "deploy": true}\n=======\n{"a": true}\n>>>>>>> other\n');
+    git(['add', '-A']);
+    for (const name of ['deploy', '_confirm']) {
+      const j = json(['resolve', name]);
+      expect(j.ok).toBe(false);
+      expect(j.error!.message).toContain('git no longer lists it as unmerged');
+    }
+    // With the entry readable again, the confirmation list still in conflict makes it ask.
+    put('deploy', 'echo resolved', T0 + 4 * HOUR);
+    const asked = rvr(['run', 'deploy']);
+    expect(asked.status).not.toBe(0);
+    expect(asked.stdout.split('\n')).not.toContain('resolved');
+    expect(asked.stderr).toContain('requires confirmation');
+  });
+
+  it('a conflicted file git does not track is read from its markers, and the text says so', () => {
+    putRaw('u.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+    expect(json(['resolve', 'u']).result).toMatchObject({ from: 'markers', sides: { ours: { value: 'a' }, theirs: { value: 'b' } } });
+    expect(rvr(['resolve', 'u']).stdout)
+      .toStartWith('.reverie/u.json has a merge conflict. Both sides (from the conflict markers in the file: git does not track it):\n');
+  });
+
+  it('a tracked file committed with its markers is refused, never read from them', () => {
     putRaw('k.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     git(['add', '-A']);
     git(['commit', '-qm', 'markers committed as they are']);
     const j = json(['resolve', 'k']);
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
-    expect(j.error!.message).toContain('git has no stages for it');
+    expect(j.error!.message).toContain('git no longer lists it as unmerged');
     expect(j.error!.message).toContain('git checkout -m -- .reverie/k.json');
   });
 });
