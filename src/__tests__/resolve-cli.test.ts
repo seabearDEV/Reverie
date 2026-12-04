@@ -694,6 +694,24 @@ describe('the global store', () => {
     expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);
   });
 
+  // #305 F53: the fix the bootstrap states once for its list says the same.
+  it('context -G, in no git work tree: the fix keeps no side and names no git add; with the project\'s conflict, it says which holds where', () => {
+    const g = path.join(dataDir, 'store');
+    fs.mkdirSync(g, { recursive: true });
+    const conflicted = '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> other\n';
+    fs.writeFileSync(path.join(g, 'gk.json'), conflicted);
+    const fix = (args: string[]) => { const r = rvr(args); return `${r.stdout}${r.stderr}`.split('\n').filter(l => l.includes('resolve <key>')); };
+    const neither = `\`${BIN} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+      + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${BIN} set <key> <value>\`; `
+      + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${BIN} alias set <name> <key>\` (with -G in the global store)`;
+    expect(fix(['context', '-G'])).toEqual([`   Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`]);
+    // The project's store is in a git work tree, the global one in none: one line, true of both.
+    putRaw('pk.json', conflicted);
+    expect(fix(['context'])).toEqual([`   Which side to keep is the user's call. In a git work tree, \`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
+      + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`]);
+  });
+
   it('-G, when the global store is a git work tree: keeps a side, and says -G where it names a command', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });

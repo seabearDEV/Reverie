@@ -219,11 +219,24 @@ function gitConflictHint(file: string): string {
   return `Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [file])}\` (or \`--theirs\`), then \`${gitCommand('add', [file])}\`.`;
 }
 
-/** The fix for conflicts named in one list: `resolve`, by key or sidecar name. */
-function sharedConflictHint(): string {
+/**
+ * The fix for conflicts named in one list: `resolve`, by key or sidecar name.
+ * #305 F53: outside a git work tree `resolve` keeps no side of an entry and
+ * merges no alias map, so there the fix is the way out conflictHint names;
+ * a list with files on both sides of that line says which holds where.
+ */
+function sharedConflictHint(files: UnreadableFile[]): string {
   const bin = getBinaryName();
-  return `Which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file, `
-    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`.`;
+  const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file, `
+    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\``;
+  const sided = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
+  const outside = sided.filter(f => !inWorkTree(path.dirname(f.path))).length;
+  if (outside === 0) return `Which side to keep is the user's call: ${settles}.`;
+  const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+    + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+    + `with none, for an entry, ${byHandWayOut('entry', undefined, false)}; for the alias map, ${byHandWayOut('aliases', undefined, false)} (with -G in the global store)`;
+  if (outside === sided.length) return `Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`;
+  return `Which side to keep is the user's call. In a git work tree, ${settles}. Outside one, ${neither}.`;
 }
 
 /**
@@ -269,7 +282,7 @@ function readHint(lead: string, it: string): string {
  */
 function sharedHints(files: UnreadableFile[]): string[] {
   const hints: [UnreadableReason, string, string][] = [
-    ['conflict', 'With conflict markers', sharedConflictHint()],
+    ['conflict', 'With conflict markers', sharedConflictHint(files)],
     ['parse', 'Not a valid store file', restoreHint('Restore each', `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
     ['read', 'Not a regular file', readHint('Replace each', 'it')],
   ];

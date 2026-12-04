@@ -538,7 +538,10 @@ describe('messages', () => {
     const bin = getBinaryName();
     const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
-    for (const lines of [unreadableWarningBlock([entry, truncated]), bootstrapUnreadableLines([entry, truncated])]) {
+    // The conflict in a git work tree (a `.git` above it); the invalid file, in none, does not change its fix.
+    fs.mkdirSync(path.join(dir, '.git'));
+    const tracked: UnreadableFile = { ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') };
+    for (const lines of [unreadableWarningBlock([tracked, truncated]), bootstrapUnreadableLines([tracked, truncated])]) {
       const fixes = lines.slice(-2).map(l => l.trim());
       expect(fixes[0]).toBe(`With conflict markers: which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.');
@@ -587,6 +590,26 @@ describe('messages', () => {
     expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve _aliases\` `
       + `does not merge it): ${vcs('/repo/.reverie/_aliases.json')}delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\`.`);
     expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag.`);
+  });
+
+  // #305 F53: the fix a list states once says the same, and a list with
+  // conflicts on both sides of a work tree's edge says which holds where.
+  it('the shared conflict fix outside a git work tree: resolve keeps no side of an entry, merges no alias map, and names no git add', () => {
+    const bin = getBinaryName();
+    const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+      + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${bin} set <key> <value>\`; `
+      + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\` (with -G in the global store)`;
+    const outside = [entry, aliases];
+    for (const lines of [unreadableWarningBlock(outside), bootstrapUnreadableLines(outside)]) {
+      expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`);
+    }
+    fs.mkdirSync(path.join(dir, '.git'));
+    const mixed = [{ ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') }, aliases];
+    for (const lines of [unreadableWarningBlock(mixed), bootstrapUnreadableLines(mixed)]) {
+      expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call. In a git work tree, \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
+        + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`);
+    }
   });
 
   it('a warning says what the store is doing without the file', () => {
