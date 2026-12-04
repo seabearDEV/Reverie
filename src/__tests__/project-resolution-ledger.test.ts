@@ -18,6 +18,8 @@
 //   anything.
 // - L53: `rvr init` with RVR_PROJECT naming another project refuses before
 //   creating anything, and seeds nothing there.
+// - #305 F17: a default-scope `rm` outside a project, of a name no store
+//   holds, refuses as every other default-scope write does.
 //
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME, RVR_DATA_DIR and working directory.
@@ -533,6 +535,34 @@ describe('L59: the global data directory is never a project store', () => {
       });
     });
   }
+});
+
+// #305 F17: it warned "not found" and exited 0. There is no store for it to
+// remove from, so it refuses as every other default-scope write does; MCP
+// reverie_remove already did.
+describe('F17: rm outside a project, of a name no store holds', () => {
+  it('CLI: refuses PROJECT_UNRESOLVED, exit 1, in JSON and in text; MCP as before', async () => {
+    const r = json(['rm', 'nope']);
+    expect(r.status).toBe(1);
+    expect(r.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+    const t = rvr(['rm', 'nope']);
+    expect(t.status).toBe(1);
+    expect(t.stderr).toContain('Project resolution failed');
+    expect(t.stdout).not.toContain('not found');
+    // A name the global store holds was refused already, and stays.
+    expect(json(['rm', 'ent.a']).envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+    expect(json(['get', 'ent.a']).envelope.ok).toBe(true);
+    // -G names a store: a name it does not hold is "not found", a warning, as before.
+    const g = json(['rm', '-G', 'nope']);
+    expect(g.status).toBe(0);
+    expect(g.envelope.ok).toBe(true);
+    const session = await openMcpSession({ cwd, env: env() });
+    try {
+      expect(mcpBlock(await session.call('reverie_remove', { key: 'nope' })).code).toBe('PROJECT_UNRESOLVED');
+    } finally {
+      session.close();
+    }
+  }, 30_000);
 });
 
 // What PR 7 must leave as it was.

@@ -1457,6 +1457,9 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     // by `rm` of their key, though the other store may hold an entry there.
     if (orphanedRepliesUnder(key, scope) > 0) return removeOrphaned(key, force, scope, existing !== undefined);
     if (existing === undefined) {
+      // #305 F17: outside a project there is no store to remove it from: the
+      // refusal every other default-scope write gives, not "not found".
+      resolveScopeForWrite(scope);
       printWarning(`Entry '${key}' not found.`);
       return;
     }
