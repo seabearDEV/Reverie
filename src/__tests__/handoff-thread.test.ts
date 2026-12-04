@@ -537,15 +537,21 @@ describe('a front page with nothing to list says what the store holds (#305 F55,
     const j = json(['context'], { env: tiny });
     expect(j.result).toMatchObject({ tier: 'standard', degraded: true, shedNamespaces: ['arch.*'] });
     expect(j.warnings?.map(w => w.message)).toEqual([trimmed, overflow]);
-    // A custom pinned namespace the budget sheds at essential, the same.
+    // A custom pinned namespace the budget sheds at essential, the same; the
+    // overflow names the pinned namespace in place of the default list (#305 F89).
     ok(['set', 'system.bootstrap.pinned', 'arch']);
+    const overflowArch = overflow.replace('project.*, conventions.*, commands.*, deps.*, and', 'arch.* and');
     expect(rvr(['context', '--tier', 'essential'], { env: tiny }).stdout)
-      .toBe(`\n${trimmed}\n${overflow}\n\n[tier: essential (0 entries) — use --tier full for complete context]\n`);
+      .toBe(`\n${trimmed}\n${overflowArch}\n\n[tier: essential (0 entries) — use --tier full for complete context]\n`);
 
     const s = await server(tiny);
     const page = text(await s.call('reverie_context', { tier: 'essential' })).split('\n');
     expect(page.slice(1, 3)).toEqual(['', '']);
-    expect(page.slice(3, 4)).toEqual([`[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]`]);
+    expect(page.slice(3, 5)).toEqual([
+      `[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]`,
+      '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. '
+        + 'Increase bootstrap_max_response_bytes (reverie_config_set) or audit arch.* and context.next_session for over-long entries.]',
+    ]);
     expect(page.at(-1)).toBe('[tier: essential (0 entries) — pass tier:"full" for complete context]');
     const telemetry = path.join(dataDir, 'telemetry.jsonl');
     const rows = (): { tool: string; src?: string; hit?: boolean }[] => (fs.existsSync(telemetry)

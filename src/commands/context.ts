@@ -661,7 +661,12 @@ export function contextNotices(payload: ContextPayload, hints: SurfaceHints): st
   if (payload.demoted.length > 0) notices.push(formatDemoteNotice(payload.demoted, hints.get));
   // #305: each surface names its own commands.
   if (payload.shed.length > 0) notices.push(formatShedNotice(payload.shed, hints.get, hints.fetchFull));
-  if (payload.pathologicalOverflow) notices.push(pathologicalOverflowNotice(hints.page, hints.configSet));
+  if (payload.pathologicalOverflow) {
+    // #305 F89: a store that pins other namespaces is told to audit those.
+    const pinsDefault = payload.pinnedNamespaces.length === DEFAULT_PINNED_NAMESPACES.length
+      && DEFAULT_PINNED_NAMESPACES.every(n => payload.pinnedNamespaces.includes(n));
+    notices.push(pathologicalOverflowNotice(hints.page, hints.configSet, pinsDefault ? undefined : payload.pinnedNamespaces));
+  }
   return notices;
 }
 
