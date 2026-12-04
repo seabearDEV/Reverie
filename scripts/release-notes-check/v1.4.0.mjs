@@ -751,7 +751,7 @@ await check('Refused (#305): a key=value set with a flag it cannot apply to each
   const b = box('batch-flags');
   const p = b.proj();
   const pw = path.join(b.dir, 'pw');
-  fs.writeFileSync(pw, 'hunter2\n');
+  fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
   const flagSets = [['--encrypt', '--password-file', pw], ['-e'], ['--alias', 'bf'], ['--confirm'], ['--no-confirm'], ['--prompt'], ['--show'], ['--password-file', pw]];
   for (const flags of flagSets) {
     for (const pairs of [['bf.one=v1', 'bf.two=v2'], ['bf.one=v1']]) {
@@ -902,7 +902,7 @@ await check('Security (#305): a value set with --encrypt is not in the audit log
   const b = box('audit-encrypt');
   const p = b.proj();
   const pw = path.join(b.dir, 'pw');
-  fs.writeFileSync(pw, 'hunter2\n');
+  fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
   b.r(['set', 'enc.ok', 'secret-written', '--encrypt', '--password-file', pw], { cwd: p });
   b.r(['set', 'enc.no', 'secret-refused', '--encrypt', '--password-file', path.join(b.dir, 'missing')], { cwd: p });
   const log = read(path.join(b.data, 'audit.jsonl'));

@@ -58,7 +58,7 @@ beforeEach(() => {
   dataDir = path.join(root, 'data');
   proj = path.join(root, 'proj');
   for (const d of [home, dataDir, proj]) fs.mkdirSync(d);
-  fs.writeFileSync(path.join(root, 'pw'), 'hunter2\n');
+  fs.writeFileSync(path.join(root, 'pw'), 'hunter2\n', { mode: 0o600 }); // --password-file refuses a world-readable file
   expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents']).status).toBe(0);
 });
 
