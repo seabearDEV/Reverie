@@ -41,7 +41,7 @@ import {
 } from '../utils/contextBudget';
 import { loadConfig, DEFAULT_BOOTSTRAP_MAX_RESPONSE_BYTES } from '../config';
 import { isJsonMode, setResult, addWarning, recordSignals } from '../utils/output';
-import { spelledName } from '../utils/keyCollision';
+import { jsonName, spelledName } from '../utils/keyCollision';
 import { printError } from './helpers';
 
 // ── Tiers and pinning (#188) ─────────────────────────────────────────
@@ -90,7 +90,7 @@ export function resolvePinnedNamespaces(flat: Record<string, string>): PinnedRes
   if (!valid) {
     return {
       ...defaults,
-      warning: `${PINNED_CONFIG_KEY} is not a comma-separated namespace list (${JSON.stringify(raw)}); using the default pinned set (${DEFAULT_PINNED_NAMESPACES.join(', ')}).`,
+      warning: `${PINNED_CONFIG_KEY} is not a comma-separated namespace list (${jsonName(raw)}); using the default pinned set (${DEFAULT_PINNED_NAMESPACES.join(', ')}).`,
     };
   }
   const unique = [...new Set(names)];

@@ -20,7 +20,7 @@ import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { HANDOFF_KEY } from './utils/handoff';
-import { quotedName, storedKeysOf, storedSpellingOf } from './utils/keyCollision';
+import { jsonName, quotedName, storedKeysOf, storedSpellingOf } from './utils/keyCollision';
 import { StoreUnreadableError, displayPath, listUnreadableFiles } from './utils/unreadable';
 import { isSystemError, toStoreWriteError } from './utils/storeWriteError';
 import {
@@ -146,7 +146,7 @@ export function threadTwins(store: 'project' | 'global', key: string): string[] 
 export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutcome {
   const type = req.type ?? 'note';
   if (!isReplyType(type)) {
-    throw new ReplyRefusal(`Invalid reply type: ${JSON.stringify(type)}. Use one of: ${REPLY_TYPES.join(', ')}.`, 'INVALID_INPUT');
+    throw new ReplyRefusal(`Invalid reply type: ${jsonName(type)}. Use one of: ${REPLY_TYPES.join(', ')}.`, 'INVALID_INPUT');
   }
   if (typeof req.text !== 'string' || !req.text.trim()) throw new ReplyRefusal('A reply needs text.', 'INVALID_INPUT');
   if (type === 'verified' && (req.commit === undefined || !/^[0-9a-f]{7,64}$/.test(req.commit))) {

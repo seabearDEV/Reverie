@@ -12,6 +12,7 @@ import { printError, printSuccess } from './helpers';
 import { handleError } from '../storage';
 import { isJsonMode, setResult, addWarning } from '../utils/output';
 import { getBinaryName } from '../utils/binaryName';
+import { jsonName } from '../utils/keyCollision';
 import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
@@ -94,7 +95,7 @@ export function resolveConflict(name: string, options: ResolveOptions = {}): unk
   let side: Side | undefined;
   if (options.keep !== undefined) {
     if (options.keep !== 'ours' && options.keep !== 'theirs') {
-      printError(`--keep takes ours or theirs, not ${JSON.stringify(options.keep)}.`, 'INVALID_INPUT');
+      printError(`--keep takes ours or theirs, not ${jsonName(options.keep)}.`, 'INVALID_INPUT');
       return undefined;
     }
     side = options.keep;

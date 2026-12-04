@@ -108,12 +108,14 @@ export function hasControlCharacter(s: string): boolean {
 }
 
 /**
- * #305 F106: JSON.stringify(s) as a refusal quotes a name, with the C1
- * controls escaped as well: JSON escapes U+0000 to U+001F only, and printed
- * raw U+009B begins a terminal escape.
+ * #305 F106: JSON.stringify(value) as a refusal quotes a name or a value
+ * it was given, with the C1 controls escaped as well: JSON escapes U+0000 to
+ * U+001F only, and printed raw U+009B begins a terminal escape. A value JSON
+ * has no text for (undefined) is named as a template literal names it.
  */
-export function jsonName(s: string): string {
-  return JSON.stringify(s).replace(/[\x80-\x9f]/g, c => `${BACKSLASH}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+export function jsonName(value: unknown): string {
+  const json = JSON.stringify(value) as string | undefined;
+  return (json ?? String(value)).replace(/[\x80-\x9f]/g, c => `${BACKSLASH}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /**

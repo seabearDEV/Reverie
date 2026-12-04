@@ -23,6 +23,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createDirectoryStore, hasControlCharacter, isValidEntryKey } from '../utils/directoryStore';
+import { replyFilename, writeReply, type ReplyType } from '../utils/replies';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession, type McpSession } from './helpers/mcpSession';
 
@@ -320,4 +321,68 @@ describe('the commands (#305 F70)', () => {
     }
     expect(entryFiles()).toEqual(['src.json']);
   }, SLOW_TEST_MS);
+
+  // #305 F106: the other messages that quote a name or a value with
+  // JSON.stringify quote it with jsonName, C1 escaped too. Content a clone
+  // or a file ships: the pinned-namespaces entry, an import's envelope.
+  it("C1 in a cloned store's pinned list: context's warning quotes it escaped; CLI, --json and MCP (#305 F106)", async () => {
+    fs.writeFileSync(path.join(storeDir(), 'system.bootstrap.pinned.json'), JSON.stringify({ value: `arch,x${CSI}2J` }));
+    const quoted = `("arch,x${BACKSLASH}u009b2J")`;
+    const text = rvr(['context']);
+    const line = text.stderr.split(NL).find(l => l.includes('system.bootstrap.pinned')) ?? '';
+    expect(line).toContain(`system.bootstrap.pinned is not a comma-separated namespace list ${quoted}`);
+    expect(rawC1(line)).toEqual([]);
+    const warnings = (JSON.parse(rvr(['context', '--json']).stdout) as { warnings: { code: string; message: string }[] }).warnings.filter(w => w.code === 'CONFIG');
+    expect(warnings.map(w => rawC1(w.message))).toEqual([[]]);
+    expect(warnings[0]?.message).toContain(quoted);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const page = (await session.call('reverie_context', {})).content.map(c => c.text).join(NL);
+    const notice = page.split(NL).find(l => l.includes('system.bootstrap.pinned is not')) ?? '';
+    expect(notice).toContain(quoted);
+    expect(rawC1(notice)).toEqual([]);
+  }, SLOW_TEST_MS);
+
+  it("C1 in an import file's envelope: data import and reverie_import refuse, quoting it escaped (#305 F106)", async () => {
+    const files = [
+      [path.join(root, 'type.json'), { $reverie: { type: `e${CSI}`, version: '1', scope: 'project' }, entries: {} }, `type must be entries/aliases/confirm/all (got "e${BACKSLASH}u009b")`],
+      [path.join(root, 'scope.json'), { $reverie: { type: 'entries', version: '1', scope: `p${CSI}` }, entries: {} }, `scope must be project or global (got "p${BACKSLASH}u009b")`],
+    ] as const;
+    session = await openMcpSession({ cwd: proj, env: env() });
+    for (const [file, body, says] of files) {
+      fs.writeFileSync(file, JSON.stringify(body));
+      const text = rvr(['data', 'import', 'entries', file, '--force']);
+      expect(text.status, file).toBe(1);
+      expect(text.stderr, file).toContain(says);
+      expect(rawC1(text.stdout + text.stderr), file).toEqual([]);
+      const r = await session.call('reverie_import', { data: JSON.stringify(body) });
+      const out = r.content.map(c => c.text).join(NL);
+      expect(out, file).toContain(says);
+      expect(rawC1(out), file).toEqual([]);
+    }
+  }, SLOW_TEST_MS);
+
+  // The user's own argument or environment, echoed in the refusal.
+  it('C1 in a reply type, a --keep side or RVR_DATA_DIR: the refusal quotes it escaped (#305 F106)', () => {
+    for (const [args, says] of [
+      [['reply', 'src', 'hi', '--type', `t${CSI}`], `Invalid reply type: "t${BACKSLASH}u009b"`],
+      [['resolve', 'src', '--keep', `o${CSI}`], `--keep takes ours or theirs, not "o${BACKSLASH}u009b"`],
+    ] as const) {
+      const text = rvr([...args]);
+      expect(text.status, args[0]).toBe(1);
+      expect(text.stderr, args[0]).toContain(says);
+      expect(rawC1(text.stdout + text.stderr), args[0]).toEqual([]);
+    }
+    const r = spawnSync('bun', [CLI, 'get'], { cwd: proj, env: { ...env(), RVR_DATA_DIR: `rel${CSI}dir` }, input: '' });
+    const out = r.stdout.toString() + r.stderr.toString();
+    expect(out).toContain(`RVR_DATA_DIR must be an absolute path. Got: "rel${BACKSLASH}u009bdir".`);
+    expect(rawC1(out)).toEqual([]);
+  }, SLOW_TEST_MS);
+
+  it('replyFilename and writeReply quote a C1 reply type escaped (#305 F106)', () => {
+    const type = `t${CSI}` as unknown as ReplyType;
+    const says = `Invalid reply type: "t${BACKSLASH}u009b"`;
+    expect(() => replyFilename({ key: 'src', created: 1, type, by: 'alice-1a2b', id: 'abc123' })).toThrow(says);
+    expect(() => writeReply(storeDir(), { key: 'src', type, text: 'hi', by: 'alice-1a2b' })).toThrow(says);
+  });
 });
+

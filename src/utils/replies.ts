@@ -118,7 +118,7 @@ export interface ReplyName {
 /** The filename for a reply. Throws when the parts cannot make one. */
 export function replyFilename(r: ReplyName): string {
   if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${jsonName(r.key)}`);
-  if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${JSON.stringify(r.type)}`);
+  if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${jsonName(r.type)}`);
   if (!COMMITTER_HANDLE_RE.test(r.by)) throw new Error(`Invalid reply writer: ${JSON.stringify(r.by)}`);
   if (!/^[0-9a-f]{6}$/.test(r.id)) throw new Error(`Invalid reply id: ${JSON.stringify(r.id)}`);
   if (!Number.isInteger(r.created) || parseStamp(stamp(r.created)) !== r.created) {
@@ -443,7 +443,7 @@ function ensureRepliesDir(dir: string): string {
  */
 export function writeReply(dir: string, input: NewReply): Reply {
   if (typeof input.text !== 'string' || !input.text.trim()) throw new Error('A reply needs text');
-  if (!isReplyType(input.type)) throw new Error(`Invalid reply type: ${JSON.stringify(input.type)}`);
+  if (!isReplyType(input.type)) throw new Error(`Invalid reply type: ${jsonName(input.type)}`);
   if (input.type === 'verified') {
     if (input.commit === undefined || !COMMIT_RE.test(input.commit)) {
       throw new Error('A verified reply names the commit it checked: 7 to 64 lower-case hex digits');

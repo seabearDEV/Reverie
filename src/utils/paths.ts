@@ -2,6 +2,7 @@ import path from 'path';
 import os from 'os';
 import * as fs from 'fs';
 import { getBinaryName } from './binaryName';
+import { jsonName } from './keyCollision';
 
 /**
  * Determines if the application is running in development mode.
@@ -68,7 +69,7 @@ export function getDataDirectory(): string {
   if (fromEnv !== undefined && fromEnv !== '') {
     if (!path.isAbsolute(fromEnv)) {
       throw new Error(
-        `RVR_DATA_DIR must be an absolute path. Got: ${JSON.stringify(fromEnv)}. ` +
+        `RVR_DATA_DIR must be an absolute path. Got: ${jsonName(fromEnv)}. ` +
         `Relative paths are rejected because the resolved location would depend on ` +
         `process.cwd() at first call.`
       );
