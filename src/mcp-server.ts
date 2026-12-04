@@ -33,6 +33,7 @@ import {
   nameView,
   resolveNameNow,
   unreadableAliasMapsFor,
+  assertAliasMapsReadable,
   unreadableGlobalAliasesFor,
   unreadableGlobalAliasesReason,
   assertNoAliasHidesNow,
@@ -941,6 +942,9 @@ server.tool(
       let replies: CascadeOutcome | undefined;
       const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined, onReplies: o => { replies = o; } });
       if (!removed) {
+        // #305 F6: the name may be an alias in a map that cannot be read.
+        // After the removal, whose unresolved project stays the answer.
+        assertAliasMapsReadable(scope);
         return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
       }
       // The aliases for this key or its children went with it, in the same
@@ -1027,6 +1031,7 @@ server.tool(
       const value = getValue(resolvedSource, scope);
 
       if (value === undefined) {
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
         return errorResponse(`Key '${source}' not found.`, 'NOT_FOUND');
       }
 
@@ -1106,6 +1111,7 @@ server.tool(
       assertSubtreeReadable(() => resolveScopeForWrite(scope), resolvedOld, 'rename');
       const value = getValue(resolvedOld, scope);
       if (value === undefined) {
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
         return errorResponse(`Key '${oldKey}' not found.`, 'NOT_FOUND');
       }
 
@@ -1423,6 +1429,7 @@ server.tool(
     };
 
     if (found === undefined || value === undefined) {
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
       return warned(errorResponse(`Key '${key}' not found.`, 'NOT_FOUND'));
     }
     // #279: the key as typed is gated as well as the key its alias names.
@@ -1453,7 +1460,11 @@ server.tool(
         const member = resolveNameNow(members, ck);
         const memberFound = getValueWithStore(member.key, member.scope);
         const cv = memberFound?.value;
-        if (memberFound === undefined || cv === undefined) return errorResponse(`Chain key '${ck}' not found.`, 'NOT_FOUND');
+        if (memberFound === undefined || cv === undefined) {
+          // #305 F6: with the scope the member's own lookup had (L35).
+          assertAliasMapsReadable(member.scope);
+          return errorResponse(`Chain key '${ck}' not found.`, 'NOT_FOUND');
+        }
         if (typeof cv !== 'string') return errorResponse(`Chain key '${ck}' is not a string command.`);
         if (isEncrypted(cv)) return errorResponse(`Chain key '${ck}' is encrypted.`);
         // #279: each member as typed and as its alias resolves.

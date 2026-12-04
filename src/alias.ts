@@ -3,7 +3,7 @@ import { Scope, loadAliasMap, saveAliasMap, updateAliasMap, updateStore, loadAli
 import { assertAliasNamesFree, assertNoAliasHides, aliasesOverEntries, entryKeysIn, otherStoreEntryKeys, type AliasOverEntry, type StoreAliases } from './utils/aliasNames';
 import { isValidEntryKey } from './utils/directoryStore';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
-import { assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
 import { flattenObject, storedKindAt } from './utils/objectPath';
 import { type AliasMap, type NameContext, type NameView, type Resolution, type StoreName, aliasListedIn, aliasTarget, aliasStoresSeen, aliasesPointingAt, aliasesSeen, defaultScopeInProject, readsProjectAliases, referenceContext, resolveName, typedContext, withAlias } from './utils/nameResolver';
 
@@ -62,6 +62,18 @@ export function unreadableAliasMapsFor(scope?: Scope): UnreadableFile[] {
   // are scanned: no new scan.
   return aliasStoresSeen(nameView(), typedContext(scope))
     .flatMap(store => listUnreadableFiles(store).filter(f => f.kind === 'aliases'));
+}
+
+/**
+ * #305 F6: L13's answer for every other command that looks a name typed with
+ * `scope` up and finds nothing: run (a chain's members with the scope their
+ * lookup had), rm, copy, rename, edit, confirm set, the flag- or alias-only
+ * set, and their MCP tools. The name may be an alias in a map that cannot be
+ * read: STORE_UNREADABLE, never NOT_FOUND. Returns while every map is read.
+ */
+export function assertAliasMapsReadable(scope?: Scope): void {
+  const maps = unreadableAliasMapsFor(scope);
+  if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
 }
 
 /** What `written` means in `ctx`, as the stores stand now. */

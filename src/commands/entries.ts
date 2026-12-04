@@ -13,7 +13,7 @@ import { displayTree } from '../formatting';
 import { color } from '../formatting';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
-import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
+import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, assertAliasMapsReadable, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
@@ -144,6 +144,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       const chainFound = getValueWithStore(chain.key, scope);
       const chainValue = chainFound?.value;
       if (chainValue === undefined) {
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
         printError(`Entry '${chainKey}' not found.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
@@ -209,6 +210,9 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         if (gateAlso.length === 0) warnAliasOverEntry(segment, scope);
 
         if (value === undefined) {
+          // #305 F6: the name may be an alias in a map that cannot be read.
+          // A chain's members are looked up here too, with their own scope.
+          assertAliasMapsReadable(scope);
           printError(`Entry '${segment}' not found.`, 'NOT_FOUND');
           process.exitCode = 1;
           return;
@@ -595,6 +599,9 @@ export interface ConfirmSetResult {
  */
 export function flagEntry(key: string, scope?: Scope): { message: string; warning?: string; result: ConfirmSetResult } | undefined {
   const problem = confirmTargetProblem(key, undefined, true, true);
+  // #305 F6: the entry is looked up in both stores, but the name was typed
+  // with `scope`: it may be an alias in a map of that lookup that cannot be read.
+  if (problem?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);
   if (problem) {
     printError(problem.message, problem.code);
     return undefined;
@@ -731,6 +738,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
         // whatever -G says (-G picks the list, not where the entry is), an
         // unreadable entry included: the list is written, not the entry.
         const problem = confirmTargetProblem(key, undefined, confirm, true);
+        if (problem?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);   // #305 F6, as flagEntry
         if (problem) {
           printError(problem.message, problem.code);
           process.exitCode = 1;
@@ -811,6 +819,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
       }
       const existing = getValue(key, scope);
       if (existing === undefined) {
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
         printError(`Entry '${key}' not found. Cannot set alias on a non-existent entry.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
@@ -1359,6 +1368,7 @@ export async function editEntry(key: string, options: { decrypt?: boolean, globa
     let value = getValue(key, scope);
 
     if (value === undefined) {
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
       printError(`Entry '${key}' not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
@@ -1460,6 +1470,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
       // #305 F17: outside a project there is no store to remove it from: the
       // refusal every other default-scope write gives, not "not found".
       resolveScopeForWrite(scope);
+      // #305 F6: then the name may be an alias in a map that cannot be read.
+      assertAliasMapsReadable(scope);
       printWarning(`Entry '${key}' not found.`);
       return;
     }
@@ -1587,6 +1599,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
   try {
     const value = getValue(sourceKey, scope);
     if (value === undefined) {
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
       printError(`Entry '${sourceKey}' not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
@@ -1660,6 +1673,7 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
   assertSubtreeReadable(() => resolveScopeForWrite(scope), oldKey, 'rename');
   const value = getValue(oldKey, scope);
   if (value === undefined) {
+    assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
     printError(`Entry '${oldKey}' not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
