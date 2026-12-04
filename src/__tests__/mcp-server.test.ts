@@ -481,7 +481,6 @@ function resetMocks() {
 // Import crypto for test data
 import { encryptValue, decryptValue } from '../utils/crypto';
 import { registerUnreadableSource } from '../utils/unreadable';
-import { PATHOLOGICAL_OVERFLOW_NOTICE } from '../utils/contextBudget';
 import { unsetConfigSetting } from '../config';
 
 // Import the module which triggers tool registrations
@@ -1841,8 +1840,8 @@ describe('MCP Server Tools', () => {
       const result = await toolHandlers['reverie_context']({});
       expect(result.content[0].text).toContain('still exceeds budget');
       expect(result.content[0].text).toContain('bootstrap_max_response_bytes');
-      // #305 F89: only the default list's namespaces are left, so it reads as before.
-      expect(result.content[0].text).toContain(PATHOLOGICAL_OVERFLOW_NOTICE);
+      // #305 F89: what is on the page, a never-shed namespace too.
+      expect(result.content[0].text).toContain('or audit project.* and context.next_session for over-long entries.]');
     });
 
     it('reverie_context: the overflow notice names what is still on the page (#305 F89)', async () => {

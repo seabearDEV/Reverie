@@ -180,9 +180,9 @@ describe('showContext shed integration (#100)', () => {
       const warning = logged.find(l => l.startsWith('[warning: rvr context output still exceeds budget'));
       return warning!.replace(/^.* or audit /, '');
     };
-    // Only the default list's namespaces left: as before, byte for byte.
+    // Only never-shed namespaces left: those on the page, not all four.
     expect(audit({ 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
-      .toBe('project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]');
+      .toBe('project.* and context.next_session for over-long entries.]');
     // Another namespace left: what is on the page, in page order.
     expect(audit({ 'notes.big': 'x'.repeat(500), 'project.name': 'x'.repeat(500), 'files.shedme': 'x'.repeat(100) }))
       .toBe('notes.*, project.*, and context.next_session for over-long entries.]');

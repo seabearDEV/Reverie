@@ -157,21 +157,15 @@ export function formatShedNotice(
  *
  * `left`: what is still on the page after shedding, one `ns.*` (or a key
  * with no namespace) each, in page order, to audit (#305 F89, owner
- * 2026-12-04): none leaves `context.next_session` alone. Undefined, or only
- * namespaces the default list names, reads as it always has.
+ * 2026-12-04): none leaves `context.next_session` alone. A page left with
+ * only the never-shed namespaces names those it holds, not all four.
  */
-export function pathologicalOverflowNotice(page: string, configSet: string, left?: readonly string[]): string {
-  const asBefore = left === undefined || (left.length > 0 && left.every(n => NEVER_SHED_PREFIXES.includes(n.slice(0, -1))));
-  const audit = asBefore
-    ? 'project.*, conventions.*, commands.*, deps.*, and context.next_session'
-    : left.length === 0 ? 'context.next_session'
+export function pathologicalOverflowNotice(page: string, configSet: string, left: readonly string[]): string {
+  const audit = left.length === 0 ? 'context.next_session'
     : `${left.join(', ')}${left.length > 1 ? ',' : ''} and context.next_session`;
   return `[warning: ${page} still exceeds budget after shedding all sheddable namespaces. ` +
     `Increase bootstrap_max_response_bytes (${configSet}) or audit ${audit} for over-long entries.]`;
 }
-
-/** The MCP surface's overflow notice. */
-export const PATHOLOGICAL_OVERFLOW_NOTICE = pathologicalOverflowNotice('reverie_context payload', 'reverie_config_set');
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n}B`;

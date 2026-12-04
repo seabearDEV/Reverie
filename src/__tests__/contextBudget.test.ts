@@ -2,7 +2,6 @@ import {
   shedToFitBudget,
   formatShedNotice,
   entryRenderBytes,
-  PATHOLOGICAL_OVERFLOW_NOTICE,
   pathologicalOverflowNotice,
   gistOf,
   indexEntryOf,
@@ -198,19 +197,19 @@ describe('formatShedNotice', () => {
   });
 });
 
-describe('PATHOLOGICAL_OVERFLOW_NOTICE', () => {
+describe('pathologicalOverflowNotice', () => {
   it('names the config key + recovery actions', () => {
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('bootstrap_max_response_bytes');
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('reverie_config_set');
-    expect(PATHOLOGICAL_OVERFLOW_NOTICE).toContain('warning');
+    const notice = pathologicalOverflowNotice('reverie_context payload', 'reverie_config_set', ['project.*']);
+    expect(notice).toContain('bootstrap_max_response_bytes');
+    expect(notice).toContain('reverie_config_set');
+    expect(notice).toContain('warning');
   });
 
-  it('names what is still on the page; only default namespaces read as before; none leaves the handoff (#305 F89)', () => {
-    const tail = (left?: string[]) => pathologicalOverflowNotice('p', 'c', left).replace(/^.* or audit /, '');
-    const asBefore = 'project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]';
-    expect(tail()).toBe(asBefore);
-    expect(tail(['project.*'])).toBe(asBefore);
-    expect(tail(['commands.*', 'deps.*', 'project.*', 'conventions.*'])).toBe(asBefore);
+  it('names what is still on the page, never-shed namespaces as any other; none leaves the handoff (#305 F89)', () => {
+    const tail = (left: string[]) => pathologicalOverflowNotice('p', 'c', left).replace(/^.* or audit /, '');
+    expect(tail(['project.*'])).toBe('project.* and context.next_session for over-long entries.]');
+    expect(tail(['commands.*', 'deps.*', 'project.*', 'conventions.*']))
+      .toBe('commands.*, deps.*, project.*, conventions.*, and context.next_session for over-long entries.]');
     expect(tail([])).toBe('context.next_session for over-long entries.]');
     expect(tail(['api.*'])).toBe('api.* and context.next_session for over-long entries.]');
     expect(tail(['project.*', 'notes.*', 'top'])).toBe('project.*, notes.*, top, and context.next_session for over-long entries.]');
@@ -433,7 +432,8 @@ describe('contextNotices names the surface\'s commands', () => {
     } as unknown as Parameters<typeof contextNotices>[0];
     expect(contextNotices(payload, MCP_HINTS)).toEqual([
       '[trimmed: files.* (1 entry, 300B) — fetch via reverie_get <key> or reverie_context tier:"full"]',
-      PATHOLOGICAL_OVERFLOW_NOTICE,
+      '[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. ' +
+        'Increase bootstrap_max_response_bytes (reverie_config_set) or audit project.* and context.next_session for over-long entries.]',
     ]);
     const cli = contextNotices(payload, cliHints());
     expect(cli[0]).toMatch(/^\[trimmed: files\.\* \(1 entry, 300B\) — fetch via \S+ get <key> or \S+ context --tier full\]$/);
