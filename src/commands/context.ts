@@ -706,6 +706,8 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
           created: new Date(e.created).toISOString(),
           ...(e.by !== undefined && { by: e.by }),
           gist: e.gist,
+          // #305 F48: dated past the skew allowance, so it does not lead.
+          ...(e.future && { future: true }),
         })),
       }),
       ...(payload.handoff.earlierMore > 0 && { earlierMore: payload.handoff.earlierMore }),

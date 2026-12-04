@@ -308,6 +308,47 @@ describe('the banner leads with the newest of the post and the notes', () => {
     ]);
   });
 
+  it('a note or post dated in 2030 never leads: an earlier line, dated in the future, in text, JSON and MCP (#305 F48)', async () => {
+    const y2030 = Date.UTC(2030, 0, 1, 12, 0, 0, 0);
+    // A clone can ship a note file named, and dated, in the future.
+    put(projectReplies(), HK, 'shipped from 2030', y2030, { by: KORY });
+    putPost('the post from 2030', y2030 + HOUR);
+    put(projectReplies(), HK, 'today\'s note', Date.now() - 5 * MINUTE);
+    const banner = [
+      `→ Handoff from previous session (5m ago, by ${WHO}):`,
+      '  today\'s note',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      '  - dated in the future, the post: the post from 2030',
+      `  - dated in the future by ${KORY}: shipped from 2030`,
+      '',
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 6)).toEqual(banner);
+    expect(json(['context']).result?.handoff).toEqual({
+      value: 'today\'s note',
+      ageDays: 0,
+      stale: false,
+      by: WHO,
+      earlier: [
+        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
+        { from: 'note', created: new Date(y2030).toISOString(), by: KORY, gist: 'shipped from 2030', future: true },
+      ],
+    });
+    const s = await server();
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 8))
+      .toEqual([...banner.slice(0, 2), `  Earlier, last 7 days (reverie_get ${HK}):`, ...banner.slice(3)]);
+
+    // With only the future ones, none leads: the banner is the earlier lines alone.
+    fs.rmSync(path.join(projectReplies(), fs.readdirSync(projectReplies()).find(n => n.includes('-n-') && !n.includes(KORY))!));
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4)).toEqual(banner.slice(2));
+    expect(json(['context']).result?.handoff).toEqual({
+      stale: false,
+      earlier: [
+        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
+        { from: 'note', created: new Date(y2030).toISOString(), by: KORY, gist: 'shipped from 2030', future: true },
+      ],
+    });
+  });
+
   it('a post the banner does not show stays an entry line, with its thread\'s count (review N4: nothing hidden)', () => {
     putPost('the old post', Date.now() - 10 * DAY);
     put(projectReplies(), HK, 'a new note', Date.now() - MINUTE);

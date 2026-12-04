@@ -250,6 +250,65 @@ describe('buildHandoffBanner with handoff notes', () => {
     expect(buildHandoffBanner({}, {}, now, { notes: [note('n', 0)] })!.showsPost).toBe(false);
   });
 
+  describe('one dated more than 5 minutes after now never leads (#305 F48)', () => {
+    const Y2030 = Date.UTC(2030, 0, 1, 12, 0, 0);
+
+    it('a note a clone shipped from 2030 is an earlier line, dated in the future; the newest real one leads', () => {
+      const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: now - 2 * DAY }, now, {
+        notes: [{ text: 'from 2030', created: Y2030, by: 'kory-3fa2' }, note('the real note', HOUR)], getHint: HINT,
+      });
+      expect(b!.lines).toEqual([
+        '→ Handoff from previous session (1h ago, by ada-e814):',
+        '  the real note',
+        `  Earlier, last 7 days (${HINT}):`,
+        '  - dated in the future by kory-3fa2: from 2030',
+        '  - 2d ago, the post: the post',
+      ]);
+      expect(b!.value).toBe('the real note');
+      expect(b!.earlier).toEqual([
+        { from: 'note', created: Y2030, by: 'kory-3fa2', gist: 'from 2030', future: true },
+        { from: 'post', created: now - 2 * DAY, gist: 'the post' },
+      ]);
+    });
+
+    it('a post dated in 2030 does not lead either, and the banner still shows it', () => {
+      const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 }, now, {
+        notes: [note('a note', 3 * DAY)], getHint: HINT,
+      });
+      expect(b!.lines).toEqual([
+        '→ Handoff from previous session (3d ago, by ada-e814):',
+        '  a note',
+        `  Earlier, last 7 days (${HINT}):`,
+        '  - dated in the future, the post: the post',
+      ]);
+      expect(b!.showsPost).toBe(true);
+    });
+
+    it('up to 5 minutes ahead is clock skew: it leads as just now; a millisecond more does not', () => {
+      const skew = 5 * 60_000;
+      expect(buildHandoffBanner({}, {}, now, { notes: [note('old', HOUR), { text: 'skewed', created: now + skew, by: 'kory-3fa2' }] })!.value)
+        .toBe('skewed');
+      expect(buildHandoffBanner({}, {}, now, { notes: [note('old', HOUR), { text: 'ahead', created: now + skew + 1, by: 'kory-3fa2' }] })!.value)
+        .toBe('old');
+    });
+
+    it('when every handoff is dated in the future, none leads: the banner is the earlier lines alone', () => {
+      const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 + HOUR }, now, {
+        notes: [{ text: 'from 2030', created: Y2030, by: 'kory-3fa2' }], getHint: HINT,
+      });
+      expect(b!.lines).toEqual([
+        `  Earlier, last 7 days (${HINT}):`,
+        '  - dated in the future, the post: the post',
+        '  - dated in the future by kory-3fa2: from 2030',
+      ]);
+      expect(b!.value).toBeUndefined();
+      expect(b!.by).toBeUndefined();
+      expect(b!.ageDays).toBeUndefined();
+      expect(b!.isStale).toBe(false);
+      expect(b!.showsPost).toBe(true);
+    });
+  });
+
   it('notes in any order; equal times keep the order given', () => {
     const t = now - HOUR;
     const b = buildHandoffBanner({}, {}, now, { notes: [{ text: 'a', created: t, by: 'x-0001' }, { text: 'b', created: t, by: 'y-0002' }] });

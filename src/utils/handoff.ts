@@ -27,6 +27,14 @@ export const HANDOFF_STALE_DAYS = 7;
  */
 export const HANDOFF_EARLIER_MAX = 5;
 
+/**
+ * How far after now a handoff may be dated and still lead the banner: clock
+ * skew between machines (#305 F48). One dated later never leads (a note
+ * retires only older ones, so it would lead for good) and is listed under
+ * Earlier as dated in the future; a cloned store can ship one.
+ */
+export const HANDOFF_FUTURE_SKEW_MS = 5 * 60_000;
+
 /** Format an age-in-milliseconds as a short human-readable string. */
 export function formatHandoffAge(ageMs: number): string {
   if (ageMs < 60_000) return 'just now';
@@ -57,6 +65,8 @@ export interface HandoffEarlier {
   by?: string | undefined;
   /** Its first line, cut (the caller's gist). */
   gist: string;
+  /** Dated more than HANDOFF_FUTURE_SKEW_MS after now (#305 F48). */
+  future?: true;
 }
 
 export interface HandoffBanner {
@@ -64,10 +74,14 @@ export interface HandoffBanner {
   lines: string[];
   /** True when the handoff crossed the staleness threshold. */
   isStale: boolean;
-  /** Age in whole days, or undefined when the entry has no meta timestamp. */
+  /** Age in whole days, or undefined when the entry has no meta timestamp (or nothing leads). */
   ageDays: number | undefined;
-  /** The handoff that leads: the post's value, or the newest note's text. */
-  value: string;
+  /**
+   * The handoff that leads: the post's value, or the newest note's text.
+   * Undefined when every handoff is dated in the future (#305 F48): none
+   * leads, and the banner is the Earlier lines alone.
+   */
+  value: string | undefined;
   /** The writer, when a note leads; undefined when the post does. */
   by: string | undefined;
   /** The other handoffs from the last 7 days, newest first, at most HANDOFF_EARLIER_MAX. */
@@ -113,7 +127,10 @@ const DAY_MS = 86_400_000;
  * leads in full (#215 step 2, O3), and the others from the last 7 days follow
  * as one line each, newest first: at most HANDOFF_EARLIER_MAX, then a line
  * counting the rest. A post with no meta timestamp loses to any note and,
- * having no age, is not listed; a note wins a tie with the post.
+ * having no age, is not listed; a note wins a tie with the post. One dated
+ * more than HANDOFF_FUTURE_SKEW_MS after `now` never leads (#305 F48): it is
+ * an earlier line, dated in the future, and when every one is, nothing leads
+ * and the banner is the earlier lines alone.
  *
  * Returns undefined when there is neither a post nor a note, so callers can
  * skip the banner block entirely. A post alone renders as it always has.
@@ -140,47 +157,54 @@ export function buildHandoffBanner(
   const notes: Candidate[] = [...(opts.notes ?? [])]
     .sort((a, b) => a.created - b.created)
     .map(n => ({ from: 'note', text: n.text, created: n.created, by: n.by }));
-  const newestNote = notes.at(-1);
-  const lead = newestNote === undefined || (post?.created !== undefined && newestNote.created !== undefined && post.created > newestNote.created)
-    ? post
+  // #305 F48: one dated past the skew allowance never leads.
+  const future = (c: Candidate): boolean => c.created !== undefined && c.created - now > HANDOFF_FUTURE_SKEW_MS;
+  const newestNote = notes.filter(n => !future(n)).at(-1);
+  const leadPost = post !== undefined && !future(post) ? post : undefined;
+  const lead = newestNote === undefined || (leadPost?.created !== undefined && newestNote.created !== undefined && leadPost.created > newestNote.created)
+    ? leadPost
     : newestNote;
-  if (lead === undefined) return undefined;
+  if (lead === undefined && post === undefined && notes.length === 0) return undefined;
 
-  const ts = lead.created;
+  const ts = lead?.created;
   const ageMs = ts !== undefined ? now - ts : undefined;
   const ageDays = ageMs !== undefined ? Math.floor(ageMs / DAY_MS) : undefined;
   const isStale = ageDays !== undefined && ageDays >= HANDOFF_STALE_DAYS;
 
   const ageTag = ageMs !== undefined ? formatHandoffAge(ageMs) : 'untracked';
   const staleMarker = isStale ? ` [likely stale — ${ageDays}d]` : '';
-  const by = lead.from === 'note' ? lead.by : undefined;
+  const by = lead?.from === 'note' ? lead.by : undefined;
   const header = `→ Handoff from previous session (${ageTag}${by !== undefined ? `, by ${by}` : ''})${staleMarker}:`;
 
   // Indent each line of the value so the banner visually groups. Multi-line
   // handoffs are common — agents write paragraphs, not one-liners. A note's
   // carriage return breaks a line, as in a thread (threadView.ts): on a
   // terminal it would put what follows at the start of the line.
-  const valueLines = (lead.from === 'note' ? lead.text.split(/\r\n|\r|\n/) : lead.text.split('\n')).map(l => `  ${l}`);
+  const leadLines = lead === undefined ? []
+    : [header, ...(lead.from === 'note' ? lead.text.split(/\r\n|\r|\n/) : lead.text.split('\n')).map(l => `  ${l}`)];
 
   const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
   const others: HandoffEarlier[] = [...(post ? [post] : []), ...notes]
     .filter((c): c is Candidate & { created: number } => c !== lead && c.created !== undefined
       && Math.floor((now - c.created) / DAY_MS) < HANDOFF_STALE_DAYS)
     .sort((a, b) => b.created - a.created)
-    .map(c => ({ from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n')) }));
+    .map(c => ({
+      from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n')),
+      ...(future(c) && { future: true as const }),
+    }));
   const earlier = others.slice(0, HANDOFF_EARLIER_MAX);
   const earlierMore = others.length - earlier.length;
   const earlierLines = earlier.length === 0 ? [] : [
     `  Earlier, last ${HANDOFF_STALE_DAYS} days${opts.getHint ? ` (${opts.getHint})` : ''}:`,
-    ...earlier.map(e => `  - ${formatHandoffAge(now - e.created)}${e.by !== undefined ? ` by ${e.by}` : ', the post'}: ${e.gist}`),
+    ...earlier.map(e => `  - ${e.future ? 'dated in the future' : formatHandoffAge(now - e.created)}${e.by !== undefined ? ` by ${e.by}` : ', the post'}: ${e.gist}`),
     ...(earlierMore > 0 ? [`  … and ${earlierMore} more`] : []),
   ];
 
   return {
-    lines: [header, ...valueLines, ...earlierLines],
+    lines: [...leadLines, ...earlierLines],
     isStale,
     ageDays,
-    value: lead.text,
+    value: lead?.text,
     by,
     earlier,
     earlierMore,
