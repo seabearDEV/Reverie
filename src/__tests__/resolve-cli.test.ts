@@ -433,7 +433,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(read('arch.store.json')).toBe(before);
   });
 
-  it('once added, refused, naming git checkout -m; after it, the sides are git\'s again', () => {
+  it('once added, refused, naming only git commands that read: never git checkout -m (#305 F52)', () => {
     merge(
       () => put('arch.store', 'base value', T0),
       () => put('arch.store', 'feature value', T0 + HOUR),
@@ -442,12 +442,9 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     git(['add', '.reverie/arch.store.json']);
     const r = json(['resolve', 'arch.store']);
     expect(r.ok).toBe(false);
-    expect(r.error!.message).toContain('`git -C .reverie checkout -m -- ./arch.store.json` replaces the file with the conflict git recorded when it was last added');
-    expect(r.error!.message).toContain('or, with no record, with git\'s index copy: either way what the file holds now is lost');
-    git(['checkout', '-m', '--', '.reverie/arch.store.json']);
-    expect(json(['resolve', 'arch.store']).result).toMatchObject({
-      from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feature value' } },
-    });
+    expect(r.error!.message).toContain('`git -C .reverie log --oneline HEAD MERGE_HEAD -- ./arch.store.json`');
+    expect(r.error!.message).toMatch(/`git -C \.reverie show <commit>:\.\/arch\.store\.json` prints the file as one holds it\.$/);
+    expect(r.error!.message).not.toContain('checkout');
   });
 
   it('a conflict resolved and committed: a later file with markers at that path is refused, never given the old sides (#338 C1)', () => {
@@ -465,12 +462,22 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     putRaw('deploy.json', '<<<<<<< HEAD\n{"value": "echo x1"}\n=======\n{"value": "echo x2"}\n>>>>>>> other\n');
     putRaw('_confirm.json', '<<<<<<< HEAD\n{"a": true, "deploy": true}\n=======\n{"a": true}\n>>>>>>> other\n');
     git(['add', '-A']);
+    const confirmBefore = read('_confirm.json');
     for (const name of ['deploy', '_confirm']) {
       const j = json(['resolve', name]);
       expect(j.ok).toBe(false);
       expect(j.error!.message).toContain('git has no unmerged stages for it');
-      expect(j.error!.message).toContain('which can be an older conflict than these markers');
+      // #305 F52: `git checkout -m` would restore the older conflict git
+      // recorded, whose merge drops the newer list's `deploy` flag. The
+      // refusal names only commands that read; each, run as printed, leaves
+      // the file as it was.
+      expect(j.error!.message).not.toContain('checkout');
+      const cmds = [...j.error!.message.matchAll(/`(git [^`]+)`/g)].map(m => m[1].replace('<commit>', 'HEAD'));
+      expect(cmds.length).toBe(2);
+      for (const cmd of cmds) spawnSync('sh', ['-c', cmd], { cwd: proj, env: env() });
     }
+    expect(read('_confirm.json')).toBe(confirmBefore);
+    expect(json(['resolve', '_confirm']).ok).toBe(false);
     // With the entry readable again, the confirmation list still in conflict makes it ask.
     put('deploy', 'echo resolved', T0 + 4 * HOUR);
     const asked = rvr(['run', 'deploy']);
@@ -555,7 +562,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
       const j = json(['resolve', 'k'], cwd, extra);
       expect(j.ok).toBe(false);
       const cmds = [...j.error!.message.matchAll(/`(git -C [^`]+)`/g)].map(m => m[1]);
-      const [log, show, checkout] = ['log', 'show', 'checkout'].map(v => cmds.find(c => c.split(' ')[3] === v)!);
+      const [log, show] = ['log', 'show'].map(v => cmds.find(c => c.split(' ')[3] === v)!);
       const listed = run(log, cwd);
       expect(listed.status).toBe(0);
       expect(listed.stdout).toContain('feat side');
@@ -565,10 +572,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
         expect(shown.status).toBe(0);
         expect((JSON.parse(shown.stdout) as { value: string }).value).toBe(value);
       }
-      expect(run(checkout, cwd).status).toBe(0);
-      expect(json(['resolve', 'k'], cwd, extra).result).toMatchObject({
-        from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feat value' } },
-      });
+      expect(cmds).toHaveLength(2);
     }
   });
 
@@ -580,7 +584,8 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
     expect(j.error!.message).toContain('git has no unmerged stages for it');
-    expect(j.error!.message).toContain('`git -C .reverie checkout -m -- ./k.json`');
+    expect(j.error!.message).toContain('`git -C .reverie show <commit>:./k.json`');
+    expect(j.error!.message).not.toContain('checkout');
   });
 });
 
