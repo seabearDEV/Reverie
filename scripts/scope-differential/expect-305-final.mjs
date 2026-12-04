@@ -122,7 +122,9 @@ function f6Cli(inv, a, b, diffs) {
   const ra = a.result, rb = b.result;
   if (typeof rb.stdout !== 'object' || rb.stderr !== '') return null;
   const wasNotFound = rb.exit === 1 && rb.stdout.ok === false && rb.stdout.error?.code === 'NOT_FOUND';
-  const wasOk = rb.exit === 0 && rb.stdout.ok === true;
+  // Only rm (a "not found" warning) and confirm remove ("no flag is listed") answered ok.
+  const wasOk = rb.exit === 0 && rb.stdout.ok === true
+    && (inv.argv[0] === 'remove' || (inv.argv[0] === 'confirm' && inv.argv[1] === 'remove'));
   if (!wasNotFound && !wasOk) return null;
   const all = rb.stdout.warnings ?? [];
   const maps = all.filter(w => w.code === 'STORE_UNREADABLE');

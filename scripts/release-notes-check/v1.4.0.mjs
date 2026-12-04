@@ -716,6 +716,16 @@ await check('Reads: context is a front page — handoff first, index lines, foot
   expect(/Handoff/.test(tight[0]) && notice > lastEntry && notice >= tight.length - 4, `budget notices not at the end: ${tight.slice(-6).join(' / ')}`);
 });
 
+await check('Reads (#305): an essential page of unpinned entries says what the store holds, not "No entries stored"', () => {
+  const b = box('essential-unpinned');
+  const p = b.proj();
+  b.r(['data', 'reset', 'entries', '--force'], { cwd: p });
+  b.r(['set', 'arch.a', 'hello'], { cwd: p });
+  const out = b.r(['context', '--tier', 'essential'], { cwd: p }).out;
+  expect(!out.includes('No entries stored') && out.includes('1 other entry: use --tier standard'), `essential: ${out.slice(0, 300)}`);
+  if (OLD) expect(b.o(['context', '--tier', 'essential'], { cwd: p }).out.includes('No entries stored'), '1.3.0 did not say No entries stored');
+});
+
 await check('Reads: get of a conflicted entry, or a name an unreadable alias map might hold, is STORE_UNREADABLE', () => {
   const b = box('unreadable-reads');
   const p = b.proj();

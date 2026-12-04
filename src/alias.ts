@@ -67,8 +67,8 @@ export function unreadableAliasMapsFor(scope?: Scope): UnreadableFile[] {
 /**
  * #305 F6: L13's answer for every other command that looks a name typed with
  * `scope` up and finds nothing: run (a chain's members with the scope their
- * lookup had), rm, copy, rename, edit, confirm set, the flag- or alias-only
- * set, and their MCP tools. The name may be an alias in a map that cannot be
+ * lookup had), rm, copy, rename, edit, reply, confirm set, confirm remove,
+ * the flag- or alias-only set, and their MCP tools. The name may be an alias in a map that cannot be
  * read: STORE_UNREADABLE, never NOT_FOUND. Returns while every map is read.
  */
 export function assertAliasMapsReadable(scope?: Scope): void {
