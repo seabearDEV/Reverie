@@ -117,7 +117,7 @@ function showEntry(c: EntryConflict): unknown {
     setResult(result);
     return result;
   }
-  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'index' ? ' (from git\'s index: the markers in the file do not give two valid entries)' : ''}:`, ''];
+  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'markers' ? ' (from the conflict markers in the file: it is not in a git work tree)' : ''}:`, ''];
   for (const side of ['ours', 'theirs'] as const) {
     const s = c[side];
     lines.push(`  ${sideName(c, side)}${s.updated !== undefined ? `, updated ${minute(s.updated)}` : ''}:`);

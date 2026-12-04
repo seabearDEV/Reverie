@@ -89,7 +89,9 @@ verifies every finding (refute-by-default, confidence ≥ 8 to confirm). Run it:
 It is an **advisory gate**: run it, triage every confirmed finding, but it does
 not hard-block the release. Confirmed findings either get fixed before release
 or are explicitly accepted with a rationale. Surfaces audited: exec/interpolation,
-import/export, MCP params, store/path resolution. Keep the threat model and
+the run gate, import/export, MCP params, store/path resolution, the Forum
+(replies, threads, the front page), and `resolve` with every git command rvr
+starts (since the 1.4.0 audit). Keep the threat model and
 surface list in the workflow current as the code grows.
 
 ## Leg C — Release integrity
