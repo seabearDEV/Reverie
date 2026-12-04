@@ -385,6 +385,25 @@ describe('the banner leads with the newest of the post and the notes', () => {
   });
 });
 
+describe('the size report at full (#305 F57)', () => {
+  it('counts the banner, the aliases and every question as overhead, and the post the banner shows leaves the entries', () => {
+    putPost('the post', Date.now() - 2 * HOUR);
+    put(projectReplies(), HK, 'x'.repeat(500), Date.now() - HOUR);
+    ok(['alias', 'set', 'api', 'arch.api']);
+    const full = json(['context', '--size-only', '--tier', 'full']).result as { overheadBytes: number; totalEntries: number; fitsBudget: boolean; budgetBytes: number };
+    // The banner (the note in full, the post as an earlier line) and the aliases; no footer, no notice allowance.
+    expect(full.overheadBytes).toBeGreaterThan(500);
+    expect(full.overheadBytes).toBeLessThan(500 + 512);
+    expect(full.totalEntries).toBe(1);
+    expect(full.fitsBudget).toBe(true);
+    const page = rvr(['context', '--plain', '--tier', 'full']).stdout;
+    expect(page).not.toContain(`${HK}: the post`);
+    expect(Math.abs(Buffer.byteLength(page) - Buffer.byteLength('arch.api: the api\n') - full.overheadBytes)).toBeLessThan(8);
+    expect(rvr(['context', '--size-only', '--tier', 'full']).stdout)
+      .toContain(`Budget: ${full.budgetBytes}B (tier "full" bypasses the budget) — entries + ~${full.overheadBytes}B overhead\n`);
+  });
+});
+
 describe('get of the handoff key with notes and no post (owner decision 2026-12-01)', () => {
   it('text: the thread alone; --json: _replies only; -p and --copy: NOT_FOUND, -p pointing at the notes', () => {
     const none = rvr(['get', HK]);

@@ -160,6 +160,7 @@ const GIST_NOTE_LONGEST = gistNote(80);
 // ── Bootstrap overhead estimate (shared by shed + size projection) ───
 // Non-entry bytes of a rendered bootstrap: handoff banner, aliases
 // section, tier footer, and a conservative allowance for the notice lines.
+// Tier `full` prints no footer and no notice, so it counts neither (#305 F57).
 // Uses Buffer.byteLength for accurate UTF-8 counts.
 
 export function estimateBootstrapOverheadBytes(
@@ -180,6 +181,7 @@ export function estimateBootstrapOverheadBytes(
       bytes += Buffer.byteLength(`  ${a} -> ${t}\n`, 'utf8');
     }
   }
+  if (tier === 'full') return bytes;
   // Tier footer (present whenever tier !== 'full'); sized on its longest
   // form — indexed, with the #211 gist-width note — and the pre-shed entry
   // count as an upper bound.
@@ -775,7 +777,9 @@ export function computeContextSizes(
  * handoff banner bytes move from the entry list to the overhead estimate
  * (mirroring the HANDOFF_KEY drop in composeContext), and `fitsBudget`
  * answers "would a bootstrap at this tier demote, shorten gists, or shed?" — the same
- * `entries + fixed overhead <= budget` check the budget step runs.
+ * `entries + fixed overhead <= budget` check the budget step runs. At
+ * `full`, which bypasses the budget, the overhead is still the banner, the
+ * aliases and every question (#305 F57), and `fitsBudget` is true.
  */
 export function computeContextSizeReport(
   flat: Record<string, string>,
@@ -783,7 +787,6 @@ export function computeContextSizeReport(
   scope?: Scope,
   hints: SurfaceHints = cliHints(),
 ): ContextSizeReport {
-  if (tier === 'full') return computeContextSizes(flat, tier);
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
   const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope));
   const aliases = loadAliases(scope);
@@ -792,12 +795,12 @@ export function computeContextSizeReport(
   const pinned = resolvePinnedNamespaces(entries);
   const { full, rest } = partitionByTier(entries, tier, pinned.prefixes);
   const entryCount = Object.keys(full).length + Object.keys(rest).length;
-  // The open questions as listed (#226): the bootstrap collapses them before
-  // anything else when it does not fit, so a page that EXCEEDs here may only
-  // lose its question list.
+  // The open questions as listed (#226), every one at full: the bootstrap
+  // collapses them before anything else when it does not fit, so a page
+  // that EXCEEDs here may only lose its question list.
   const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threadLookup(scope));
   const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints)
-    + questionSectionBytes(questionSectionLines(questions));
+    + questionSectionBytes(tier === 'full' ? questionSectionLines(questions, questions.length) : questionSectionLines(questions));
   const report = computeContextSizes(entries, tier, overhead);
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
@@ -813,7 +816,7 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
     lines.push(`Pinned (rendered in full): ${report.pinned.join(', ')}`);
   }
   lines.push(report.tier === 'full'
-    ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget)`
+    ? `Budget: ${report.budgetBytes}B (tier "full" bypasses the budget) — entries + ~${report.overheadBytes}B overhead`
     : `Budget: ${report.budgetBytes}B — entries + ~${report.overheadBytes}B overhead ${report.fitsBudget ? 'fit'
       : report.questions !== undefined
         // The section collapses first when that makes it shorter (review of #332, R4).

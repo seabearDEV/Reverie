@@ -389,6 +389,23 @@ describe('openQuestionsFor: the store in view, and what answers a key', () => {
     }
   });
 
+  it('--size-only at full counts every question, and still fits (#305 F57)', () => {
+    seed({ entries: { project: { p: 'x'.repeat(900) }, arch: { a: 'y'.repeat(400) } } });
+    const flat = { 'project.p': 'x'.repeat(900), 'arch.a': 'y'.repeat(400) };
+    const before = computeContextSizeReport(flat, 'full', undefined, cliHints());
+    writeRows([1, 2, 3, 4, 5, 6, 7].flatMap(i => missed(`open.q${i}`)));
+    const report = computeContextSizeReport(flat, 'full', undefined, cliHints());
+    expect(report.questions).toBe(7);
+    const all = openQuestionsFor(undefined, Object.keys(flat), undefined);
+    expect(report.overheadBytes - before.overheadBytes).toBe(questionSectionBytes(questionSectionLines(all, all.length)));
+    process.env.RVR_BOOTSTRAP_MAX_BYTES = '10';
+    try {
+      expect(computeContextSizeReport(flat, 'full', undefined, cliHints()).fitsBudget).toBe(true);
+    } finally {
+      delete process.env.RVR_BOOTSTRAP_MAX_BYTES;
+    }
+  });
+
   it('no miss log, or one that cannot be read: no question, and no failure', () => {
     seed({ entries: { a: { b: 'c' } } });
     expect(openQuestionsFor(undefined, [], undefined)).toEqual([]);
