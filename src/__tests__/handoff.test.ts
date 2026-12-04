@@ -250,7 +250,7 @@ describe('buildHandoffBanner with handoff notes', () => {
     expect(buildHandoffBanner({}, {}, now, { notes: [note('n', 0)] })!.showsPost).toBe(false);
   });
 
-  describe('one dated more than 5 minutes after now never leads (#305 F48)', () => {
+  describe('one dated more than 5 minutes after now leads only when every one is (#305 F48)', () => {
     const Y2030 = Date.UTC(2030, 0, 1, 12, 0, 0);
 
     it('a note a clone shipped from 2030 is an earlier line, dated in the future; the newest real one leads', () => {
@@ -261,13 +261,14 @@ describe('buildHandoffBanner with handoff notes', () => {
         '→ Handoff from previous session (1h ago, by ada-e814):',
         '  the real note',
         `  Earlier, last 7 days (${HINT}):`,
-        '  - dated in the future by kory-3fa2: from 2030',
         '  - 2d ago, the post: the post',
+        '  - dated in the future by kory-3fa2: from 2030',
       ]);
       expect(b!.value).toBe('the real note');
+      expect(b!.future).toBeUndefined();
       expect(b!.earlier).toEqual([
-        { from: 'note', created: Y2030, by: 'kory-3fa2', gist: 'from 2030', future: true },
         { from: 'post', created: now - 2 * DAY, gist: 'the post' },
+        { from: 'note', created: Y2030, by: 'kory-3fa2', gist: 'from 2030', future: true },
       ]);
     });
 
@@ -292,20 +293,33 @@ describe('buildHandoffBanner with handoff notes', () => {
         .toBe('old');
     });
 
-    it('when every handoff is dated in the future, none leads: the banner is the earlier lines alone', () => {
+    it('when every handoff is dated in the future, the nearest leads, dated in the future and with no age', () => {
       const b = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 + HOUR }, now, {
-        notes: [{ text: 'from 2030', created: Y2030, by: 'kory-3fa2' }], getHint: HINT,
+        notes: [{ text: 'from 2031', created: Y2030 + 400 * DAY, by: 'ada-e814' }, { text: 'from 2030', created: Y2030, by: 'kory-3fa2' }], getHint: HINT,
       });
       expect(b!.lines).toEqual([
+        '→ Handoff from previous session (dated in the future, by kory-3fa2):',
+        '  from 2030',
         `  Earlier, last 7 days (${HINT}):`,
         '  - dated in the future, the post: the post',
-        '  - dated in the future by kory-3fa2: from 2030',
+        '  - dated in the future by ada-e814: from 2031',
       ]);
-      expect(b!.value).toBeUndefined();
-      expect(b!.by).toBeUndefined();
+      expect(b!.value).toBe('from 2030');
+      expect(b!.by).toBe('kory-3fa2');
+      expect(b!.future).toBe(true);
       expect(b!.ageDays).toBeUndefined();
       expect(b!.isStale).toBe(false);
       expect(b!.showsPost).toBe(true);
+      // A post alone, dated ahead, leads as it did, dated in the future; a note wins a tie.
+      const post = buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 }, now)!;
+      expect(post.lines).toEqual(['→ Handoff from previous session (dated in the future):', '  the post']);
+      expect([post.value, post.by, post.future]).toEqual(['the post', undefined, true]);
+      expect(buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 }, now, {
+        notes: [{ text: 'tied', created: Y2030, by: 'kory-3fa2' }],
+      })!.value).toBe('tied');
+      // Any handoff dated now beats it.
+      expect(buildHandoffBanner({ [HANDOFF_KEY]: 'the post' }, { [HANDOFF_KEY]: Y2030 }, now, { notes: [note('now', 0)] })!.lines[0])
+        .toBe('→ Handoff from previous session (just now, by ada-e814):');
     });
   });
 

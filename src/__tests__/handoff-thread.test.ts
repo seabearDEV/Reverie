@@ -308,45 +308,65 @@ describe('the banner leads with the newest of the post and the notes', () => {
     ]);
   });
 
-  it('a note or post dated in 2030 never leads: an earlier line, dated in the future, in text, JSON and MCP (#305 F48)', async () => {
+  it('a note or post dated in 2030 leads only when every handoff is; it lists after the dated ones, in text, JSON and MCP (#305 F48)', async () => {
     const y2030 = Date.UTC(2030, 0, 1, 12, 0, 0, 0);
+    const LIN = 'lin-0a1b';
+    const twoDays = Date.now() - 48 * HOUR - MINUTE;
     // A clone can ship a note file named, and dated, in the future.
     put(projectReplies(), HK, 'shipped from 2030', y2030, { by: KORY });
     putPost('the post from 2030', y2030 + HOUR);
+    put(projectReplies(), HK, 'two days back', twoDays, { by: LIN });
     put(projectReplies(), HK, 'today\'s note', Date.now() - 5 * MINUTE);
     const banner = [
       `→ Handoff from previous session (5m ago, by ${WHO}):`,
       '  today\'s note',
       `  Earlier, last 7 days (${BIN} get ${HK}):`,
-      '  - dated in the future, the post: the post from 2030',
+      `  - 2d ago by ${LIN}: two days back`,
       `  - dated in the future by ${KORY}: shipped from 2030`,
+      '  - dated in the future, the post: the post from 2030',
       '',
     ];
-    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 6)).toEqual(banner);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 7)).toEqual(banner);
     expect(json(['context']).result?.handoff).toEqual({
       value: 'today\'s note',
       ageDays: 0,
       stale: false,
       by: WHO,
       earlier: [
-        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
+        { from: 'note', created: new Date(twoDays).toISOString(), by: LIN, gist: 'two days back' },
         { from: 'note', created: new Date(y2030).toISOString(), by: KORY, gist: 'shipped from 2030', future: true },
+        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
       ],
     });
     const s = await server();
-    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 8))
-      .toEqual([...banner.slice(0, 2), `  Earlier, last 7 days (reverie_get ${HK}):`, ...banner.slice(3)]);
+    const mcpHint = `  Earlier, last 7 days (reverie_get ${HK}):`;
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 9))
+      .toEqual([...banner.slice(0, 2), mcpHint, ...banner.slice(3)]);
 
-    // With only the future ones, none leads: the banner is the earlier lines alone.
-    fs.rmSync(path.join(projectReplies(), fs.readdirSync(projectReplies()).find(n => n.includes('-n-') && !n.includes(KORY))!));
-    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 4)).toEqual(banner.slice(2));
+    // With only the future ones, the nearest leads, dated in the future; it has no age.
+    for (const n of fs.readdirSync(projectReplies()).filter(n => n.includes('-n-') && !n.includes(KORY))) fs.rmSync(path.join(projectReplies(), n));
+    const ahead = [
+      `→ Handoff from previous session (dated in the future, by ${KORY}):`,
+      '  shipped from 2030',
+      `  Earlier, last 7 days (${BIN} get ${HK}):`,
+      '  - dated in the future, the post: the post from 2030',
+      '',
+    ];
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 5)).toEqual(ahead);
     expect(json(['context']).result?.handoff).toEqual({
+      value: 'shipped from 2030',
       stale: false,
-      earlier: [
-        { from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true },
-        { from: 'note', created: new Date(y2030).toISOString(), by: KORY, gist: 'shipped from 2030', future: true },
-      ],
+      by: KORY,
+      future: true,
+      earlier: [{ from: 'post', created: new Date(y2030 + HOUR).toISOString(), gist: 'the post from 2030', future: true }],
     });
+    expect(text(await s.call('reverie_context', {})).split('\n').slice(2, 7))
+      .toEqual([...ahead.slice(0, 2), mcpHint, ...ahead.slice(3)]);
+
+    // A note written now leads again.
+    expect(rvr(['reply', HK, 'back to now']).status).toBe(0);
+    expect(rvr(['context', '--plain']).stdout.split('\n').slice(0, 2))
+      .toEqual([`→ Handoff from previous session (just now, by ${WHO}):`, '  back to now']);
   });
 
   it('a leading note or post that holds ciphertext is [encrypted], the note keeping where it came from (#305 F58, F82)', async () => {

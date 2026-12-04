@@ -712,6 +712,8 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
       ageDays: payload.handoff.ageDays,
       stale: payload.handoff.isStale,
       ...(payload.handoff.by !== undefined && { by: payload.handoff.by }),
+      // #305 F48: every handoff is dated in the future, and the nearest leads; it has no age.
+      ...(payload.handoff.future && { future: true }),
       ...(payload.handoff.earlier.length > 0 && {
         earlier: payload.handoff.earlier.map(e => ({
           from: e.from,
