@@ -302,7 +302,7 @@ function describeControlCharacterName(c: ControlCharacterName): string {
   return `${displayPath(c.path)}: the ${c.kind === 'aliases' ? 'alias' : 'flag'} ${shellSpelling(c.name) ?? c.name}, ignored`;
 }
 
-const CONTROL_CHARACTER_FIX = 'A key, an alias or a flag may not hold a control character (U+0000 to U+001F, U+007F), and no command reads one. '
+const CONTROL_CHARACTER_FIX = 'A key, an alias or a flag may not hold a control character (U+0000 to U+001F, U+007F, U+0080 to U+009F), and no command reads one. '
   + 'Rename or delete such an entry or reply file by hand, and edit such a name out of _aliases.json or _confirm.json.';
 
 function deletionHeadline(n: number): string {

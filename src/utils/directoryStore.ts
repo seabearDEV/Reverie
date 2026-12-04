@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, keyTooLong } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -228,7 +228,8 @@ export { hasControlCharacter };
  *   - Does not start with `_` (reserved for sidecars like `_aliases`, `_confirm`)
  *   - Does not start or end with `.` (would create empty segments and a hidden file)
  *   - Contains no path separators (`/`, `\`) — keys are flat filenames, not paths
- *   - Contains no control character (#305 F70, hasControlCharacter): NUL,
+ *   - Contains no control character (#305 F70, hasControlCharacter; C1 too,
+ *     #305 F106): NUL,
  *     which no filename can hold, nor any other, which printed a key as
  *     lines and terminal escapes of its own. The scan skips such a file, and
  *     `rvr lint` names it.
@@ -337,7 +338,7 @@ function formTwin(dir: string, key: string, index: Map<string, string[]>): strin
 
 export function entryFilePath(dir: string, key: string): string {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   const filePath = path.join(dir, key + ENTRY_FILE_SUFFIX);
   // Defense in depth: ensure the resolved path stays inside the store directory.
@@ -345,7 +346,7 @@ export function entryFilePath(dir: string, key: string): string {
   const resolvedFile = path.resolve(filePath);
   const relative = path.relative(resolvedDir, resolvedFile);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`Key resolves outside store directory: ${JSON.stringify(key)}`);
+    throw new Error(`Key resolves outside store directory: ${jsonName(key)}`);
   }
   return filePath;
 }
@@ -1808,7 +1809,7 @@ export function createDirectoryStore(
   /** setOne()'s body. `progress.changed`: the entry file was written. */
   function writeOne(key: string, value: CodexValue, updated: number, progress: CommitProgress): boolean {
     if (!isValidEntryKey(key)) {
-      throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+      throw new Error(`Invalid store key: ${jsonName(key)}`);
     }
     // #305 F12: a key whose file name would not fit, refused before anything is written.
     const tooLong = keyTooLong(key);

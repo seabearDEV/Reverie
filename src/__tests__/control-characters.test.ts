@@ -11,6 +11,10 @@
 // alias of that name, flagged under it, and both are ignored, so the typed
 // name reaches no entry. A flag a valid key needs still gates it.
 //
+// #305 F106: nor a C1 control character (U+0080 to U+009F): U+009B is CSI,
+// which begins a terminal escape on its own. The same refusal, skip, drop
+// and lint line as for C0, and a refusal quotes the name with C1 escaped.
+//
 // The store through createDirectoryStore; the commands through the built CLI
 // and MCP server (assumes `bun run build` has run).
 
@@ -34,6 +38,15 @@ const FORGED = `x.a${NL}fake.line`;
 /** Printed raw, a terminal escape: clear the screen. */
 const ESCAPED = `x.b${ESC}[2J`;
 const ALIAS = `d${TAB}`;
+const BACKSLASH = ch(92);
+/** #305 F106: C1. CSI begins a terminal escape on its own; NEL ends a line. */
+const CSI = ch(0x9b);
+const C1KEY = `x.d${CSI}2J`;
+const C1ALIAS = `e${ch(0x85)}`;
+/** The C1 controls in `s`. */
+function rawC1(s: string): string[] {
+  return [...s].filter(c => c.charCodeAt(0) >= 0x80 && c.charCodeAt(0) <= 0x9f);
+}
 
 /** The control characters in `s`, line breaks aside. */
 function rawControls(s: string): string[] {
@@ -50,6 +63,12 @@ describe('the rule (#305 F70)', () => {
     expect(isValidEntryKey(`a${DEL}b`)).toBe(false);
     expect(isValidEntryKey('a b')).toBe(true);
     expect(isValidEntryKey('a~b')).toBe(true);
+  });
+
+  it('and each C1 control character (#305 F106), and not the letters after them', () => {
+    for (let c = 0x80; c <= 0x9f; c++) expect(isValidEntryKey(`a${ch(c)}b`), `U+${c.toString(16)}`).toBe(false);
+    expect(isValidEntryKey(`a${ch(0xa0)}b`)).toBe(true);
+    expect(isValidEntryKey(`caf${ch(0xe9)}`)).toBe(true);
   });
 });
 
@@ -234,5 +253,71 @@ describe('the commands (#305 F70)', () => {
     const run = await session.call('reverie_run', { key: ALIAS, force: true });
     expect(run.isError).toBe(true);
     expect(fs.existsSync(marker)).toBe(false);
+  }, SLOW_TEST_MS);
+
+  // #305 F106: the C1 controls (U+0080 to U+009F) as F70 takes C0: refused
+  // by every write, skipped or dropped at load, named by lint. A refusal
+  // quotes the name with them escaped, as JSON escapes C0.
+  it('C1: set, alias set (name and target), copy and rename refuse, quoting the name escaped (#305 F106)', () => {
+    const before = entryFiles();
+    for (const args of [['set', C1KEY, 'v'], ['alias', 'set', C1ALIAS, 'src'], ['alias', 'set', 'al', C1KEY], ['copy', 'src', C1KEY, '--force'], ['rename', 'src', C1KEY]]) {
+      const text = rvr(args);
+      expect(text.status, args.join(' ')).toBe(1);
+      expect(rawC1(text.stdout + text.stderr), args.join(' ')).toEqual([]);
+      expect(json(args).error?.code, args.join(' ')).toBe('INVALID_INPUT');
+    }
+    expect(rvr(['set', C1KEY, 'v']).stderr).toContain(`Invalid store key: "x.d${BACKSLASH}u009b2J"`);
+    expect(entryFiles()).toEqual(before);
+    expect(json(['alias', 'list']).result).toEqual({ aliases: {} });
+  }, SLOW_TEST_MS);
+
+  it('C1: a cloned store: the entry file skipped, the alias name and the flag dropped, each named by lint (#305 F106)', () => {
+    const write = (file: string, data: unknown) => fs.writeFileSync(path.join(storeDir(), file), JSON.stringify(data));
+    write(`${C1KEY}.json`, { value: 'clone' });
+    write('_aliases.json', { [C1ALIAS]: 'src', far: C1KEY });
+    write('_confirm.json', { [C1ALIAS]: true });
+    fs.mkdirSync(path.join(storeDir(), '_replies'));
+    const reply = `${C1KEY}@20261204T120000000Z-n-alice-1a2b-abc123.json`;
+    fs.writeFileSync(path.join(storeDir(), '_replies', reply), JSON.stringify({ reply: 'clone', type: 'note', meta: { created: 1, by: 'alice-1a2b' } }));
+
+    expect(json(['get']).result).toEqual({ src: 'v' });
+    expect(json(['alias', 'list']).result).toEqual({ aliases: { far: C1KEY } });
+    expect(json(['confirm', 'list']).result).toEqual({ confirmKeys: [] });
+    for (const args of [['get'], ['alias', 'list'], ['confirm', 'list'], ['context']]) {
+      const r = rvr(args);
+      expect(rawC1(r.stdout + r.stderr), args.join(' ')).toEqual([]);
+    }
+    // F83 spells the target it keeps.
+    expect(rvr(['alias', 'list']).stdout).toBe("far -> $'x.d\\xc2\\x9b2J'\n");
+
+    const text = rvr(['lint']);
+    expect(text.status).toBe(1);
+    expect(rawC1(text.stdout + text.stderr)).toEqual([]);
+    expect(text.stdout).toContain('5 names hold a control character:');
+    expect(text.stdout).toContain("$'.reverie/x.d\\xc2\\x9b2J.json' (an entry file, not read)");
+    expect(text.stdout).toContain(".reverie/_aliases.json: the alias $'e\\xc2\\x85', ignored");
+    expect(text.stdout).toContain(".reverie/_aliases.json: the alias far -> $'x.d\\xc2\\x9b2J', which reaches no entry");
+    expect(text.stdout).toContain(".reverie/_confirm.json: the flag $'e\\xc2\\x85', ignored");
+    expect(text.stdout).toContain("$'.reverie/_replies/x.d\\xc2\\x9b2J@20261204T120000000Z-n-alice-1a2b-abc123.json' (a reply file, not read)");
+    expect(text.stdout).toContain('(U+0000 to U+001F, U+007F, U+0080 to U+009F)');
+    const r = json(['lint']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(r.result?.controlCharacters).toEqual([
+      { kind: 'entry', name: C1KEY, file: `.reverie/${C1KEY}.json` },
+      { kind: 'aliases', name: C1ALIAS, file: '.reverie/_aliases.json' },
+      { kind: 'aliases', name: 'far', target: C1KEY, file: '.reverie/_aliases.json' },
+      { kind: 'confirm', name: C1ALIAS, file: '.reverie/_confirm.json' },
+      { kind: 'reply', name: C1KEY, file: `.reverie/_replies/${reply}` },
+    ]);
+  }, SLOW_TEST_MS);
+
+  it('C1 over MCP: reverie_set and reverie_alias_set refuse, quoting the name escaped (#305 F106)', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    for (const [tool, args] of [['reverie_set', { key: C1KEY, value: 'v' }], ['reverie_alias_set', { alias: C1ALIAS, key: 'src' }]] as const) {
+      const r = await session.call(tool, args);
+      expect(r.isError, tool).toBe(true);
+      expect(rawC1(r.content.map(c => c.text).join(NL)), tool).toEqual([]);
+    }
+    expect(entryFiles()).toEqual(['src.json']);
   }, SLOW_TEST_MS);
 });

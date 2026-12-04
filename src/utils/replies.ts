@@ -35,7 +35,7 @@ import { assertNotTestCheckout, hasControlCharacter, isValidEntryKey } from './d
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
 import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
-import { foldForDisk } from './keyCollision';
+import { foldForDisk, jsonName } from './keyCollision';
 
 /** The replies directory inside a store. */
 export const REPLIES_DIR = '_replies';
@@ -117,7 +117,7 @@ export interface ReplyName {
 
 /** The filename for a reply. Throws when the parts cannot make one. */
 export function replyFilename(r: ReplyName): string {
-  if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${JSON.stringify(r.key)}`);
+  if (!isValidEntryKey(r.key)) throw new Error(`Invalid store key: ${jsonName(r.key)}`);
   if (!isReplyType(r.type)) throw new Error(`Invalid reply type: ${JSON.stringify(r.type)}`);
   if (!COMMITTER_HANDLE_RE.test(r.by)) throw new Error(`Invalid reply writer: ${JSON.stringify(r.by)}`);
   if (!/^[0-9a-f]{6}$/.test(r.id)) throw new Error(`Invalid reply id: ${JSON.stringify(r.id)}`);
@@ -126,7 +126,7 @@ export function replyFilename(r: ReplyName): string {
   }
   if (!keyTakesReplies(r.key)) {
     throw new Error(`The key is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, `
-      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${JSON.stringify(r.key)})`);
+      + `and a reply's filename must fit in ${NAME_MAX_BYTES} (${jsonName(r.key)})`);
   }
   return `${r.key}@${stamp(r.created)}-${TYPE_LETTER[r.type]}-${r.by}-${r.id}.json`;
 }

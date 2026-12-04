@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand, jsonName } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -739,8 +739,8 @@ export async function setEntry(key: string, value: string | undefined, force = f
     // the input it is, before anything is read or written: one line,
     // INVALID_INPUT. It reached the store's check, and handleError printed
     // "Failed to set entry:: Invalid …" as RUNTIME.
-    const invalid = !isValidEntryKey(key) ? `Invalid store key: ${JSON.stringify(key)}`
-      : alias && !isValidEntryKey(alias) ? `Invalid alias name: ${JSON.stringify(alias)}`
+    const invalid = !isValidEntryKey(key) ? `Invalid store key: ${jsonName(key)}`
+      : alias && !isValidEntryKey(alias) ? `Invalid alias name: ${jsonName(alias)}`
       : undefined;
     if (invalid !== undefined) {
       printError(invalid, 'INVALID_INPUT');
@@ -1682,7 +1682,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       // This path does not go through setValue, so it validates the
       // destination itself: setNestedValue drops an unsafe segment silently,
       // and the copy would report success having written nothing.
-      if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${JSON.stringify(destKey)}`);
+      if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${jsonName(destKey)}`);
       const leaves = Object.entries(flattenObject({ [sourceKey]: value }))
         .map(([flatKey, flatVal]): [string, string] => [destKey + flatKey.slice(sourceKey.length), String(flatVal)]);
       // #305 F37: a source holding a pair (stored by an older build, on a

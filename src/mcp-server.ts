@@ -66,7 +66,7 @@ import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName, shownCommand } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName, shownCommand, jsonName } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
@@ -629,7 +629,7 @@ server.tool(
       // #305 F7 / F68: a key no entry may have is refused as the input it
       // is, with its code; setValue's throw answered with none.
       if (!isValidEntryKey(resolved)) {
-        return errorResponse(`Invalid store key: ${JSON.stringify(resolved)}`, 'INVALID_INPUT');
+        return errorResponse(`Invalid store key: ${jsonName(resolved)}`, 'INVALID_INPUT');
       }
       // Pre-validate the alias name BEFORE any writes. Without this,
       // setValue would persist the entry, then setAlias would throw on a
@@ -637,7 +637,7 @@ server.tool(
       // alias rejected, user gets an error and doesn't realize the entry
       // was already saved).
       if (alias !== undefined && !isValidEntryKey(alias)) {
-        return errorResponse(`Invalid alias name: ${JSON.stringify(alias)}`, 'INVALID_INPUT');
+        return errorResponse(`Invalid alias name: ${jsonName(alias)}`, 'INVALID_INPUT');
       }
       let storedValue = value;
       if (encrypt) {
@@ -1120,7 +1120,7 @@ server.tool(
         // This path does not go through setValue: validate the destination
         // here, or an unsafe segment is dropped silently and the copy
         // reports success having written nothing.
-        if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${JSON.stringify(dest)}`);
+        if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${jsonName(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
         // #305 F37: a source holding a pair would make a new one: refused, as import is.

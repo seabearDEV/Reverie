@@ -2,7 +2,7 @@ import { debug } from './utils/debug';
 import { Scope, loadAliasMap, saveAliasMap, updateAliasMap, updateStore, loadAliasMapMerged, hasProjectStore, loadEntries } from './store';
 import { assertAliasNamesFree, assertNoAliasHides, aliasesOverEntries, entryKeysIn, otherStoreEntryKeys, type AliasOverEntry, type StoreAliases } from './utils/aliasNames';
 import { isValidEntryKey } from './utils/directoryStore';
-import { printableName, quotedName } from './utils/keyCollision';
+import { jsonName, printableName, quotedName } from './utils/keyCollision';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
 import { StoreUnreadableError, assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
 import { flattenObject, storedKindAt } from './utils/objectPath';
@@ -179,7 +179,7 @@ export interface AliasRefusal {
  * (L29), `__proto__` is no longer turned away as "already exists".
  */
 export function renameAliasAnswer(oldName: string, newName: string, scope: Scope | undefined, how: string): AliasRefusal | undefined {
-  if (!isValidEntryKey(newName)) return { message: `Invalid alias name: ${JSON.stringify(newName)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(newName)) return { message: `Invalid alias name: ${jsonName(newName)}`, code: 'INVALID_INPUT' };
   if (renameAlias(oldName, newName, scope)) return undefined;
   if (aliasListedIn(loadAliasMap(resolveScopeForWrite(scope)), oldName)) {
     return { message: `Alias '${newName}' already exists.`, code: 'INVALID_INPUT' };
@@ -200,8 +200,8 @@ export function renameAliasAnswer(oldName: string, newName: string, scope: Scope
  * such a new name; undefined when both may be keys.
  */
 export function aliasSetRefusal(alias: string, target: string): AliasRefusal | undefined {
-  if (!isValidEntryKey(alias)) return { message: `Invalid alias name: ${JSON.stringify(alias)}`, code: 'INVALID_INPUT' };
-  if (!isValidEntryKey(target)) return { message: `Invalid alias target: ${JSON.stringify(target)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(alias)) return { message: `Invalid alias name: ${jsonName(alias)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(target)) return { message: `Invalid alias target: ${jsonName(target)}`, code: 'INVALID_INPUT' };
   return undefined;
 }
 
@@ -276,10 +276,10 @@ export function removalNotes(left: GlobalAliasLeft[], requested: 'auto' | 'proje
 // with INVALID_INPUT (a KeyCollisionError).
 export function setAlias(alias: string, path: string, scope?: Scope  ): void {
   if (!isValidEntryKey(alias)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(alias)}`);
+    throw new Error(`Invalid alias name: ${jsonName(alias)}`);
   }
   if (!isValidEntryKey(path)) {
-    throw new Error(`Invalid alias target: ${JSON.stringify(path)}`);
+    throw new Error(`Invalid alias target: ${jsonName(path)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   const otherKeys = otherStoreEntryKeys(effectiveScope);
@@ -317,7 +317,7 @@ export function removeAlias(alias: string, scope?: Scope  ): boolean {
 // checks it first, and answers INVALID_INPUT).
 export function renameAlias(oldName: string, newName: string, scope?: Scope  ): boolean {
   if (!isValidEntryKey(newName)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(newName)}`);
+    throw new Error(`Invalid alias name: ${jsonName(newName)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   assertSidecarsWritable(() => effectiveScope, ['aliases']); // #215, as removeAlias

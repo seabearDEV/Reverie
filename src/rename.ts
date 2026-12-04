@@ -27,7 +27,7 @@ import type { CodexValue } from './types';
 import { type Scope, type LockedStore, updateUnderBothLocks } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
-import { KeyCollisionError, assertKeysWritable, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, jsonName, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
 import { StoreUnreadableError, shellWord } from './utils/unreadable';
 import { getBinaryName } from './utils/binaryName';
@@ -103,7 +103,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
   const destinationProblem = renameDestinationProblem(oldKey, newKey, isValidEntryKey);
   if (destinationProblem) throw new RenameRefusal(destinationProblem, 'INVALID_INPUT');
   if (newAlias && !isValidEntryKey(newAlias)) {
-    throw new RenameRefusal(`Invalid alias name: ${JSON.stringify(newAlias)}`, 'INVALID_INPUT');
+    throw new RenameRefusal(`Invalid alias name: ${jsonName(newAlias)}`, 'INVALID_INPUT');
   }
 
   const writeScope = resolveScopeForWrite(scope);

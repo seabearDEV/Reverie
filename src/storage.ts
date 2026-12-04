@@ -1,6 +1,6 @@
 import { color } from './formatting';
 import { getNestedValue, setNestedValue, removeNestedValue, flattenObject, removeFlatKeysUnder } from './utils/objectPath';
-import { KeyCollisionError, assertKeyWritable, pairsProblem, storedSpellingOf } from './utils/keyCollision';
+import { KeyCollisionError, assertKeyWritable, jsonName, pairsProblem, storedSpellingOf } from './utils/keyCollision';
 import { LockTimeoutError } from './utils/fileLock';
 import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
@@ -236,7 +236,7 @@ export function getValueForWrite(key: string, scope?: Scope): CodexValue | undef
  */
 export function setValue(key: string, value: string, scope?: Scope  ): void {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   // Refuse auto-scoped writes when project resolution failed (#99). When it
   // succeeds, auto collapses to 'project' here so downstream load/save get
@@ -307,11 +307,11 @@ export function setValueWithMeta(
   meta: { alias?: string | undefined; confirm?: boolean | undefined; fold?: boolean | undefined },
 ): { flagRemoved: boolean; folded?: CascadeOutcome } {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   // setAlias's checks, made before the value lands rather than after it.
   if (meta.alias !== undefined && !isValidEntryKey(meta.alias)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(meta.alias)}`);
+    throw new Error(`Invalid alias name: ${jsonName(meta.alias)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   // #305 L43: the value is not a new entry under an alias's name.

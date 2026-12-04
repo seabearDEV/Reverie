@@ -95,13 +95,25 @@ export function shellSpelling(key: string): string | undefined {
  * printed lines of its own, an ESC a terminal escape. No filesystem folds
  * one away: on APFS, `a<ctl>b` opens neither `ab` nor anything but itself,
  * case aside (measured for each of them).
+ *
+ * #305 F106: nor a C1 control character (U+0080 to U+009F): U+009B is CSI,
+ * an escape sequence's start on its own, on terminals that read C1.
  */
 export function hasControlCharacter(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f) return true;
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return true;
   }
   return false;
+}
+
+/**
+ * #305 F106: JSON.stringify(s) as a refusal quotes a name, with the C1
+ * controls escaped as well: JSON escapes U+0000 to U+001F only, and printed
+ * raw U+009B begins a terminal escape.
+ */
+export function jsonName(s: string): string {
+  return JSON.stringify(s).replace(/[\x80-\x9f]/g, c => `${BACKSLASH}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /**

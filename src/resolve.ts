@@ -29,7 +29,7 @@ import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
-import { assertKeyWritable, quotedName } from './utils/keyCollision';
+import { assertKeyWritable, jsonName, quotedName } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
@@ -304,7 +304,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
   }
 
   if (!isValidEntryKey(name)) {
-    throw new ResolveRefusal(`Invalid key: ${JSON.stringify(name)}. Name an entry, or _aliases or _confirm for the store's alias map or confirmation list.`, 'INVALID_INPUT');
+    throw new ResolveRefusal(`Invalid key: ${jsonName(name)}. Name an entry, or _aliases or _confirm for the store's alias map or confirmation list.`, 'INVALID_INPUT');
   }
   const tree = loadEntries(store);
   const typedPath = path.join(dir, `${name}.json`);
