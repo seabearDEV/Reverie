@@ -315,14 +315,19 @@ function describeDeletion(d: UnmergedDeletion): string {
   return `${displayPath(d.path)}: ${d.deletedBy} deleted it, ${changed} changed it`;
 }
 
-function deletionFix(global: boolean, d?: UnmergedDeletion): string {
+function deletionFix(global: boolean, ds: UnmergedDeletion[]): string {
+  const d = ds.length === 1 ? ds[0] : undefined;
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
   // #305 F23, F51: one word per path, and `git -C` from outside the work tree; placeholders as they are.
   const git = (verb: string): string => (d ? gitCommand(verb, [d.path]) : `git ${verb} <file>`);
   const base = d ? path.basename(d.path, '.json') : '<key>';
   const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${d ? keyCommand(`${bin} rm${g}`, base) : `${bin} rm${g} ${base}`}\`, then \`${git('rm')}\``;
-  return `Which to keep is the user's call: keep the file with \`${git('add')}\`, or drop it with ${drop}.`;
+  // #305 F102: a confirmation list is never dropped: every flag the side that changed it holds would go, and those entries run unasked.
+  const isConfirm = (x: UnmergedDeletion): boolean => path.basename(x.path) === '_confirm.json';
+  if (d && isConfirm(d)) return `No flag either side has may be dropped: keep the file with \`${git('add')}\` (dropping it would drop every flag in it).`;
+  const fix = `Which to keep is the user's call: keep the file with \`${git('add')}\`, or drop it with ${drop}.`;
+  return ds.some(isConfirm) ? `${fix} Never drop the confirmation list (\`_confirm.json\`): keep it, or every entry it flags runs unasked.` : fix;
 }
 
 function orphanHeadline(n: number): string {
@@ -511,7 +516,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...formPairs.map(keys => ({ keys, form: true })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
-    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, d) }));
+    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, [d]) }));
     if (controlNames.length > 0) payload.controlCharacters = controlNames.map(c => ({ kind: c.kind, name: c.name, ...(c.target !== undefined && { target: c.target }), file: displayPath(c.path) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
@@ -531,7 +536,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (orphans.length > 0) {
       failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
     } else if (deletions.length > 0) {
-      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`);
+      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions)}`);
     } else if (controlNames.length > 0) {
       failJson('INVALID_INPUT', `${controlCharacterHeadline(controlNames.length)}: ${controlNames.map(describeControlCharacterName).join('; ')}. ${CONTROL_CHARACTER_FIX}`);
     }
@@ -594,7 +599,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (deletions.length > 0) {
     console.log(color.red(color.bold(`\n${deletionHeadline(deletions.length)}:\n`)));
     for (const d of deletions) console.log(`  ${color.red(describeDeletion(d))}`);
-    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`)}`);
+    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;

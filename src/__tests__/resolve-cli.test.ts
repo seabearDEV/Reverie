@@ -414,6 +414,29 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(still.stderr).toContain('requires confirmation');
   });
 
+  // #305 F102: one side of a confirmation list drops the other side's flags,
+  // and an entry only that side flagged runs unasked: where the sides cannot
+  // be rebuilt, never a one-side checkout, every flag kept.
+  it('a confirmation list whose sides cannot be rebuilt: no one-side checkout, every flag kept', () => {
+    merge(
+      () => putRaw('_confirm.json', '{\n  "a": true\n}'),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "b": true\n'),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "c": true\n}'),
+    );
+    const keepEvery = 'No flag either side has may be dropped: edit the file by hand, keeping every `"<key>": true` line in it '
+      + '(never delete it: every entry it flags would then run unasked), then `git add .reverie/_confirm.json`.';
+    // git's stages: theirs is no valid confirmation list.
+    const index = json(['resolve', '_confirm']);
+    expect(index.error!.message).toBe(`Cannot rebuild both sides of .reverie/_confirm.json: git's stages for it are not two valid store files. ${keepEvery}`);
+    // A store shaped like a bare repository: git does not answer for it.
+    putRaw('HEAD', 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(store(), 'objects'));
+    fs.mkdirSync(path.join(store(), 'refs'));
+    const unanswered = json(['resolve', '_confirm']);
+    expect(unanswered.error!.message).toBe('Cannot rebuild both sides of .reverie/_confirm.json: it is in a git work tree, and git did not list the store\'s unmerged files. '
+      + keepEvery);
+  });
+
   it('in a work tree where git does not answer for the store, nothing is rebuilt from the markers', () => {
     merge(
       () => put('arch.store', 'base value', T0),
@@ -1020,6 +1043,27 @@ describe('a modify/delete conflict', () => {
     expect(lint.result?.modifyDeleteConflicts).toEqual(expected);
     // Review R3: a GIT_DIR in the environment (a hook sets one) never makes git take the store for the work tree's root.
     expect(json(['lint'], proj, { GIT_DIR: path.join(proj, '.git') }).result?.modifyDeleteConflicts).toEqual(expected);
+  });
+
+  // #305 F102: dropping a confirmation list drops every flag the side that
+  // changed it holds, and an entry only that side flagged runs unasked.
+  it('of the confirmation list: lint names keeping it, never dropping it', () => {
+    merge(
+      () => { put('gone.key', 'base', T0); putRaw('_confirm.json', '{\n  "gone.key": true\n}'); },
+      () => { fs.rmSync(path.join(store(), 'gone.key.json')); fs.rmSync(path.join(store(), '_confirm.json')); },
+      () => { put('gone.key', 'main', T0 + HOUR); put('b', 'echo b', T0); putRaw('_confirm.json', '{\n  "b": true,\n  "gone.key": true\n}'); },
+    );
+    const lint = json(['lint']);
+    expect(lint.status).toBe(1);
+    expect(lint.result?.modifyDeleteConflicts).toEqual([{
+      file: '.reverie/_confirm.json', deletedBy: 'theirs',
+      fix: 'No flag either side has may be dropped: keep the file with `git add .reverie/_confirm.json` (dropping it would drop every flag in it).',
+    }, {
+      file: '.reverie/gone.key.json', deletedBy: 'theirs',
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+    }]);
+    // The fix stated once for both: the confirmation list is never dropped.
+    expect(lint.error!.message).toContain('Never drop the confirmation list (`_confirm.json`): keep it, or every entry it flags runs unasked.');
   });
 
   it('in the global store, when that is a git repository: lint -G fails on it, naming -G (review R6)', () => {

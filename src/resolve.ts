@@ -266,6 +266,11 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
   const reason = why === 'index'
     ? 'git\'s stages for it are not two valid store files'
     : 'it is in a git work tree, and git did not list the store\'s unmerged files';
+  // #305 F102: one side of a confirmation list drops the other side's flags, and an entry only that side flagged runs unasked: never a one-side checkout.
+  if (kind === 'confirm') {
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. ${lead}: ${byHandWayOut(kind, file.key, store === 'global')}, `
+      + `then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
+  }
   return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [p])}\` `
     + `(or \`--theirs\`), then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
 }
