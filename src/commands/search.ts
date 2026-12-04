@@ -160,7 +160,7 @@ export function searchEntries(searchTerm: string, options: SearchOptions = {}): 
     return { dataCount, aliasCount };
   }
 
-  console.log(`Found ${totalMatches} matches for '${searchTerm}':`);
+  console.log(`Found ${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} for '${searchTerm}':`);
   displaySearchResults(dataMatches, aliasMatches, aliases, options, searchTerm);
   return { dataCount, aliasCount };
 }

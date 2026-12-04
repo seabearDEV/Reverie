@@ -86,6 +86,16 @@ describe('searchEntries', () => {
     expect(dataCount).toBe(1);
   });
 
+  // #305 F35: "Found 1 matches".
+  it('one hit: "Found 1 match for", two: "Found 2 matches for"', () => {
+    const { dataCount, aliasCount } = searchEntries('192.168');
+    expect(dataCount + aliasCount).toBe(1);
+    expect(consoleSpy).toHaveBeenCalledWith("Found 1 match for '192.168':");
+    consoleSpy.mockClear();
+    searchEntries('3000|8080', { regex: true });
+    expect(consoleSpy).toHaveBeenCalledWith("Found 2 matches for '3000|8080':");
+  });
+
   it('returns zero for no matches', () => {
     const { dataCount, aliasCount } = searchEntries('zzzzz');
     expect(dataCount).toBe(0);
