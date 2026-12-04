@@ -225,12 +225,12 @@ type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
 function noSidesRefusal(file: UnreadableFile, why: NoSides): ResolveRefusal {
   const p = file.path;
   if (why === 'unlisted') {
-    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git does not list it as unmerged `
-      + `(it was added, committed as it is, or taken out of the index), and in a git work tree \`resolve\` takes the sides from git, `
-      + `never from the markers (either side's text can imitate them). Edit the file by hand, or take a side from git's history. `
-      + `\`git checkout -m -- ${displayRel(p)}\` replaces the file with the conflict git recorded when it was last added, if git kept one, `
-      + `and that can be an older conflict than these markers: what the file holds now is lost. Use it only if these markers are from that merge, `
-      + `then run \`resolve\` again.`,
+    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
+      + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
+      + `Which side to keep is the user's call: take each from git's history (\`git log -- ${displayRel(p)}\`, then \`git show <commit>:${displayRel(p)}\`), `
+      + `never from the markers. \`git checkout -m -- ${displayRel(p)}\` replaces the file with the conflict git recorded when it was last added, `
+      + `which can be an older conflict than these markers, or, with no record, with git's index copy: either way what the file holds now is lost. `
+      + `Use it only if these markers are from the merge git recorded, then run \`resolve\` again.`,
     'STORE_UNREADABLE', file);
   }
   const reason = why === 'index'

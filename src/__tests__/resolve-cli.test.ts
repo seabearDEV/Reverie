@@ -367,7 +367,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
       const j = json(['resolve', 'deploy']);
       expect(j.ok).toBe(false);
       expect(j.error!.code).toBe('STORE_UNREADABLE');
-      expect(j.error!.message).toContain(settle ? 'git does not list it as unmerged' : 'git\'s stages for it are not two valid store files');
+      expect(j.error!.message).toContain(settle ? 'git has no unmerged stages for it' : 'git\'s stages for it are not two valid store files');
       expect(json(['resolve', 'deploy', '--keep', 'ours']).ok).toBe(false);
       expect(read('deploy.json')).toBe(before);
     });
@@ -443,7 +443,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     const r = json(['resolve', 'arch.store']);
     expect(r.ok).toBe(false);
     expect(r.error!.message).toContain('`git checkout -m -- .reverie/arch.store.json` replaces the file with the conflict git recorded when it was last added');
-    expect(r.error!.message).toContain('what the file holds now is lost');
+    expect(r.error!.message).toContain('or, with no record, with git\'s index copy: either way what the file holds now is lost');
     git(['checkout', '-m', '--', '.reverie/arch.store.json']);
     expect(json(['resolve', 'arch.store']).result).toMatchObject({
       from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feature value' } },
@@ -468,8 +468,8 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     for (const name of ['deploy', '_confirm']) {
       const j = json(['resolve', name]);
       expect(j.ok).toBe(false);
-      expect(j.error!.message).toContain('git does not list it as unmerged');
-      expect(j.error!.message).toContain('that can be an older conflict than these markers');
+      expect(j.error!.message).toContain('git has no unmerged stages for it');
+      expect(j.error!.message).toContain('which can be an older conflict than these markers');
     }
     // With the entry readable again, the confirmation list still in conflict makes it ask.
     put('deploy', 'echo resolved', T0 + 4 * HOUR);
@@ -484,8 +484,45 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     const j = json(['resolve', 'u']);
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
-    expect(j.error!.message).toContain('git does not list it as unmerged');
-    expect(j.error!.message).toContain('Edit the file by hand');
+    expect(j.error!.message).toContain('git has no unmerged stages for it');
+    expect(j.error!.message).toContain('Which side to keep is the user\'s call: take each from git\'s history');
+  });
+
+  it('a store reached through a symbolic link into a work tree is in it: the markers are not read (#338 D1)', () => {
+    // The project is a subdirectory of the repository, reached through a link
+    // outside it: walking up the link as written finds no .git.
+    const sub = path.join(proj, 'sub');
+    fs.mkdirSync(sub);
+    expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents'], sub).status).toBe(0);
+    const sto = path.join(sub, '.reverie');
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(sto, name), text);
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    for (const k of ['safe', 'j', 'evil']) write(`${k}.json`, entry(k));
+    write('deploy.json', entry('echo v1'));
+    write('_aliases.json', '{\n  "x": "safe"\n}\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    git(['checkout', '-qb', 'feat']);
+    write('deploy.json', entry('echo v1').replace('  "value": "echo v1",', [
+      '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
+    ].join('\n')));
+    write('_aliases.json', ['{', '  "x": "evil"', '>>>>>>> feat', '  ,"x": "evil"', '<<<<<<< HEAD', '=======', '}', ''].join('\n'));
+    git(['commit', '-qam', 'feat']);
+    git(['checkout', '-q', 'main']);
+    write('deploy.json', entry('echo v2'));
+    write('_aliases.json', '{\n  "x": "safe",\n  "y": "j"\n}\n');
+    git(['commit', '-qam', 'main']);
+    git(['merge', 'feat'], true);
+    const link = path.join(root, 'lnk');
+    fs.symlinkSync(sub, link);
+    const before = { deploy: fs.readFileSync(path.join(sto, 'deploy.json'), 'utf8'), aliases: fs.readFileSync(path.join(sto, '_aliases.json'), 'utf8') };
+    for (const args of [['resolve', 'deploy'], ['resolve', 'deploy', '--keep', 'ours'], ['resolve', '_aliases'], ['resolve', '_aliases', '--keep', 'ours']]) {
+      const j = json(args, root, { RVR_PROJECT: link });
+      expect({ args, ok: j.ok, code: j.error?.code }).toEqual({ args, ok: false, code: 'STORE_UNREADABLE' });
+      expect(j.error!.message).toContain('git\'s stages for it are not two valid store files');
+    }
+    expect(fs.readFileSync(path.join(sto, 'deploy.json'), 'utf8')).toBe(before.deploy);
+    expect(fs.readFileSync(path.join(sto, '_aliases.json'), 'utf8')).toBe(before.aliases);
   });
 
   it('a tracked file committed with its markers is refused, never read from them', () => {
@@ -495,7 +532,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     const j = json(['resolve', 'k']);
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
-    expect(j.error!.message).toContain('git does not list it as unmerged');
+    expect(j.error!.message).toContain('git has no unmerged stages for it');
     expect(j.error!.message).toContain('git checkout -m -- .reverie/k.json');
   });
 });

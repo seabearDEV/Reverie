@@ -46,9 +46,21 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Whether `dir` is inside a git work tree as far as the filesystem says. Adapted from trackedKeys.ts. */
+/**
+ * Whether `dir` is inside a git work tree as far as the filesystem says.
+ * Adapted from trackedKeys.ts. Walked up both as written and with symbolic
+ * links resolved: git, started in `dir`, finds the repository its real path
+ * is in, and a store reached through a link into one is in that work tree
+ * (#338 D1: else `resolve` read the markers there).
+ */
 function inGitWorkTree(dir: string): boolean {
-  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+  let real: string | undefined;
+  try { real = fs.realpathSync(dir); } catch { /* not there: as written only */ }
+  return hasGitAbove(path.resolve(dir)) || (real !== undefined && hasGitAbove(real));
+}
+
+function hasGitAbove(start: string): boolean {
+  for (let d = start; ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return true;
     if (path.dirname(d) === d) return false;
   }
