@@ -253,6 +253,14 @@ function runFingerprint(command: string, runs: RunValue[]): string {
 // --- Miss-path tracker for observed exploration cost ---
 const missTracker = new MissWindowTracker();
 
+/**
+ * The client's roots, once asked for (startMcpServer): every tool call waits
+ * for them, so the first does not resolve from the working directory and
+ * the next from the roots (#305 F9). Bounded by applyClientRootsOverride's
+ * 2 s timeout. Unset when nothing asks.
+ */
+let clientRootsApplied: Promise<void> | undefined;
+
 function createConfirmToken(key: string, command: string, fingerprint: string): string {
   // Sweep expired tokens — abandoned previews (token issued, never passed
   // back) would otherwise accumulate for the life of the server. The map
@@ -359,6 +367,7 @@ server.tool = ((...args: any[]) => {
   const name = args[0] as string;
   const origHandler = args[args.length - 1] as (params: Record<string, unknown>, extra: unknown) => Promise<unknown>;
   args[args.length - 1] = async (params: Record<string, unknown>, extra: unknown) => {
+    if (clientRootsApplied !== undefined) await clientRootsApplied;   // #305 F9
     const startTime = Date.now();
     // #270, #303: every call reads the stores from disk, as a CLI command
     // does: a file written in place since the last call is seen.
@@ -2329,9 +2338,9 @@ process.on('beforeExit', () => {
 // --- Start server ---
 /**
  * Try to learn the active project directory from the MCP client's `roots`.
- * Called after the transport is connected and the initialize handshake has
- * completed. Best-effort: failures are silent because not every client
- * implements `roots/list`.
+ * Called once the client says it is initialized (#305 F9), when no launcher
+ * hint named a directory. Best-effort: failures are silent because not every
+ * client implements `roots/list`.
  */
 async function applyClientRootsOverride(): Promise<void> {
   // RVR_PROJECT (handled in paths.ts) takes precedence — don't override it.
@@ -2372,18 +2381,22 @@ async function applyClientRootsOverride(): Promise<void> {
 }
 
 export async function startMcpServer(): Promise<void> {
-  // Honor explicit project-dir hints before connect, in case the client
-  // doesn't implement roots and the launcher passed RVR_PROJECT_DIR/--cwd.
+  // Where the project is looked for (owner decision 2026-12-04, #305 F9):
+  // RVR_PROJECT, then a launcher hint (RVR_PROJECT_DIR, --cwd), then the
+  // client's roots, then the working directory.
   const projectDir = process.env.RVR_PROJECT_DIR
     ?? (process.argv.includes('--cwd') ? process.argv[process.argv.indexOf('--cwd') + 1] : undefined);
   if (projectDir) {
     setProjectRootOverride(projectDir);
+  } else {
+    // The roots were asked for right after connect, before the client's
+    // initialize said whether it has any, so they never were. Asked once it
+    // has; every tool call waits for the answer.
+    server.server.oninitialized = () => { clientRootsApplied = applyClientRootsOverride(); };
   }
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // After the handshake, prefer client-advertised roots over launcher hints.
-  await applyClientRootsOverride();
 }
 
 // Auto-start when run directly (e.g. `bun dist/mcp-server.js`, `rvr-dev-mcp`, or production `rvr-mcp`)

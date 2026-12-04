@@ -705,6 +705,72 @@ describe('F47: a store another account planted in a directory every account can 
     expect(ran()).not.toContain('PLANTED');
     expect(snapshot(store)).toEqual(before);
   }, 30_000);
+
+  // #305 F9: a client's roots start the same walk.
+  it.skipIf(process.platform === 'win32')('MCP: a client whose roots lead to it, the same', async () => {
+    const store = plant();
+    const session = await openMcpSession({ cwd, env: env(), preload: other, roots: [victim] });
+    try {
+      expect((await session.call('reverie_get', { key: 'ent.a' })).content[0].text).toContain('hello');
+      expect(mcpBlock(await session.call('reverie_set', { key: 'notes.token', value: 's3cr3t' })).code).toBe('PROJECT_UNRESOLVED');
+      expect(warnings(session.stderr(), store)).toBe(1);
+    } finally {
+      session.close();
+    }
+  }, 30_000);
+});
+
+// #305 F9: the server asked a client for its roots right after connect,
+// before the client's initialize had said whether it has any, so it never
+// asked: a client's roots were never applied. Owner decision 2026-12-04:
+// RVR_PROJECT, then the launcher's hints (RVR_PROJECT_DIR, --cwd), then the
+// client's roots, then the server's working directory. The first call waits
+// for the roots, so it does not resolve from the working directory and then
+// switch.
+describe('F9: an MCP client\'s roots', () => {
+  let a: string;
+  let b: string;
+  beforeEach(() => {
+    a = path.join(root, 'a');
+    b = path.join(root, 'b');
+    for (const [dir, value] of [[a, 'A'], [b, 'B']] as const) {
+      fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+      init(dir);
+      expect(rvr(['set', 'ent.a', value], { cwd: dir }).status).toBe(0);
+    }
+  });
+
+  async function firstAnswer(opts: { cwd?: string; env?: Record<string, string>; roots?: string[] }): Promise<string> {
+    const session = await openMcpSession({ cwd: opts.cwd ?? cwd, env: env(opts.env), ...(opts.roots !== undefined && { roots: opts.roots }) });
+    try {
+      return (await session.call('reverie_get', { key: 'ent.a' })).content[0].text;
+    } finally {
+      session.close();
+    }
+  }
+
+  it('with nothing configured, the first call reads the project the roots lead to', async () => {
+    expect(await firstAnswer({ roots: [path.join(a, 'sub')] })).toContain('A');
+    const session = await openMcpSession({ cwd, env: env(), roots: [a] });
+    try {
+      expect((await session.call('reverie_context', {})).content[0].text.split('\n')[0]).toBe(`[project: ${path.join(a, '.reverie')}]`);
+      expect((await session.call('reverie_set', { key: 'x.y', value: 'v' })).isError).toBeFalsy();
+      expect(fs.existsSync(path.join(a, '.reverie', 'x.y.json'))).toBe(true);
+    } finally {
+      session.close();
+    }
+  }, 30_000);
+
+  it('a launcher hint or RVR_PROJECT comes first; with no roots, the working directory', async () => {
+    expect(await firstAnswer({ env: { RVR_PROJECT_DIR: b }, roots: [a] })).toContain('B');
+    expect(await firstAnswer({ env: { RVR_PROJECT: path.join(b, '.reverie') }, roots: [a] })).toContain('B');
+    expect(await firstAnswer({})).toContain('hello');   // cwd: no project, the global store
+  }, 30_000);
+
+  it('the roots come before the working directory, a project there included', async () => {
+    expect(await firstAnswer({ cwd: b, roots: [a] })).toContain('A');
+    expect(await firstAnswer({ cwd: b })).toContain('B');
+  }, 30_000);
 });
 
 describe('unchanged by PR 7', () => {

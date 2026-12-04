@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import path from 'path';
+import { pathToFileURL } from 'url';
 
 export interface McpToolResult {
   content: { type: string; text: string }[];
@@ -16,6 +17,7 @@ export interface McpSession {
 
 interface RpcMessage {
   id?: number;
+  method?: string;
   result?: unknown;
   error?: unknown;
 }
@@ -26,8 +28,10 @@ interface RpcMessage {
  * the two steps of a gated `reverie_run` have to be calls to one process.
  * `env` is passed whole (Bun does not hand runtime env changes to a child
  * spawned without one). `preload` is a module Bun runs in the server first.
+ * With `roots`, the client advertises the roots capability and answers the
+ * server's `roots/list` with these directories.
  */
-export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string }): Promise<McpSession> {
+export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv; preload?: string; roots?: string[] }): Promise<McpSession> {
   const args = [...(opts.preload !== undefined ? ['--preload', opts.preload] : []), path.resolve('dist/mcp-server.js')];
   const proc = spawn('bun', args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
@@ -41,6 +45,14 @@ export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv
       buffered = buffered.slice(nl + 1);
       let msg: RpcMessage;
       try { msg = JSON.parse(line) as RpcMessage; } catch { continue; }
+      if (msg.method !== undefined && msg.id !== undefined) {
+        // A request from the server.
+        const reply = msg.method === 'roots/list' && opts.roots !== undefined
+          ? { result: { roots: opts.roots.map(dir => ({ uri: pathToFileURL(dir).href })) } }
+          : { error: { code: -32601, message: 'Method not found' } };
+        proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...reply }) + '\n');
+        continue;
+      }
       if (typeof msg.id === 'number') {
         waiting.get(msg.id)?.(msg);
         waiting.delete(msg.id);
@@ -54,7 +66,8 @@ export async function openMcpSession(opts: { cwd: string; env: NodeJS.ProcessEnv
     waiting.set(id, msg => { clearTimeout(timer); resolve(msg); });
     proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
-  await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
+  const capabilities = opts.roots !== undefined ? { roots: { listChanged: false } } : {};
+  await request('initialize', { protocolVersion: '2024-11-05', capabilities, clientInfo: { name: 'test', version: '1.0' } });
   proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   return {
     async call(tool, args = {}) {
