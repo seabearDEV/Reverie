@@ -175,11 +175,17 @@ If you need to bulk-import or restructure, do it through the CLI.
 
 **If git leaves conflict markers in a file here** (two branches wrote the
 same entry), Reverie will not read that file and refuses to write over it.
-\`rvr resolve <key>\` shows both sides; \`rvr resolve <key> --keep ours\`
-(or \`theirs\`) keeps one and saves the other as a note in the entry's
-thread. \`rvr resolve _aliases\` or \`_confirm\` merges both sides of a
-sidecar. Then \`git add <file>\`. Which side to keep is the user's call.
-\`rvr lint\` lists every file in this state.
+In a git work tree, \`rvr resolve <key>\` shows both sides; \`rvr resolve
+<key> --keep ours\` (or \`theirs\`) keeps one and saves the other as a note
+in the entry's thread. \`rvr resolve _aliases\` or \`_confirm\` merges both
+sides of a sidecar. Then \`git add <file>\`. Which side to keep is the
+user's call. Outside a git work tree (a store tracked by yadm, vcsh or git
+with \`--git-dir\`, or by nothing), \`rvr resolve <key>\` shows both sides
+but keeps neither, and \`rvr resolve _aliases\` refuses: keep a side with
+that version control's \`checkout --ours\` (or \`--theirs\`) and \`add\`, or
+by hand (copy the side to keep, delete the file, then set it again with
+\`rvr set\` or \`rvr alias set\`). \`rvr resolve _confirm\` still merges,
+keeping every flag. \`rvr lint\` lists every file in this state.
 
 A file that is not a conflict but simply invalid (truncated, emptied) is
 refused the same way. Restore it from version control or a backup, or

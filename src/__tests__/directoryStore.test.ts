@@ -857,6 +857,18 @@ describe('_README.md hand-edit nudge', () => {
     expect(contents).toContain('do not hand-edit');
   });
 
+  // #305 F53: outside a git work tree `resolve` keeps no side of an entry and
+  // merges no alias map; the README a store is born with said it did.
+  it('_README.md names --keep for a store in a git work tree only, and the way out elsewhere', () => {
+    const dir = path.join(tmpRoot, 'store');
+    makeStore(dir).save({ entries: { a: '1' }, aliases: {}, confirm: {} });
+    const contents = fs.readFileSync(path.join(dir, '_README.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(contents).toContain('In a git work tree, `rvr resolve <key>` shows both sides; `rvr resolve <key> --keep ours`');
+    expect(contents).toContain('Outside a git work tree');
+    expect(contents).toContain('`rvr resolve <key>` shows both sides but keeps neither, and `rvr resolve _aliases` refuses');
+    expect(contents.indexOf('--keep ours')).toBeGreaterThan(contents.indexOf('In a git work tree'));
+  });
+
   it('does not overwrite a user-customized _README.md', () => {
     const dir = path.join(tmpRoot, 'store');
     fs.mkdirSync(dir);
