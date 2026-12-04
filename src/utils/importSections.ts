@@ -3,6 +3,7 @@ import { expandFlatKeys, flattenObject } from './objectPath';
 import { assertKeysWritable, keyTooLong } from './keyCollision';
 import { aliasHiding, assertAliasNamesFree, assertNoAliasHides, entryKeysIn, type StoreAliases } from './aliasNames';
 import { entryNamedBy } from './entryIdentity';
+import { StoreUnreadableError, type UnreadableFile } from './unreadable';
 import type { CodexData } from '../types';
 
 export interface ImportSections {
@@ -185,15 +186,22 @@ export function assertImportedEntriesUnhidden(
  * asked of the written store as it stands, before the replace's backup: a
  * refused file leaves no backup behind and rotates none out. In the
  * apply's order: an imported alias named after an entry (#279, F105), an
- * entry under an alias's name (F8), then a key whose file name would not
- * fit (F12). The write refuses that key only when it writes it, so a key
- * the store holds at the same value, with its timestamp, is not asked
- * about (stampImportMeta keeps the timestamp, and the write skips the
- * file). `stored`: every key the store holds, the hidden ones too. The
- * apply decides again under the lock.
+ * entry under an alias's name (F8), a key whose file name would not fit
+ * (F12), then a store file the write would replace that does not parse
+ * (#215, F113): an entry file at a key it writes, the alias map or the
+ * confirmation list it rewrites. The write refuses a key only when it
+ * writes it, so a key the store holds at the same value, with its
+ * timestamp, is not asked about (stampImportMeta keeps the timestamp, and
+ * the write skips the file). `stored`: every key the store holds, the
+ * hidden ones too. A file the backup cannot read at all fails the backup
+ * first, as before. The apply decides again under the lock.
  */
 export function assertReplaceStorable(
-  sections: { entries?: Record<string, unknown> | undefined; aliases?: Record<string, unknown> | undefined },
+  sections: {
+    entries?: Record<string, unknown> | undefined;
+    aliases?: Record<string, unknown> | undefined;
+    confirm?: Record<string, unknown> | undefined;
+  },
   current: {
     entries: () => CodexData;
     meta: () => Record<string, number>;
@@ -202,6 +210,8 @@ export function assertReplaceStorable(
     written: 'project' | 'global';
     otherAliases: () => StoreAliases | undefined;
     otherEntryKeys: () => readonly string[];
+    /** unreadableWriteTargets on the written store's directory. */
+    unreadable: (keys: readonly string[], sidecars: { aliases: boolean; confirm: boolean }) => UnreadableFile[];
   },
 ): void {
   if (sections.aliases) {
@@ -212,24 +222,30 @@ export function assertReplaceStorable(
       otherEntryKeys: current.otherEntryKeys,
     });
   }
-  if (!sections.entries) return;
-  assertImportedEntriesUnhidden(sections, false, {
-    entries: current.entries,
-    aliases: current.aliases,
-    hidden: current.stored,
-    written: current.written,
-    otherAliases: current.otherAliases,
-  });
-  let held: Record<string, unknown> | undefined;
-  let meta: Record<string, number> | undefined;
-  for (const [key, value] of Object.entries(flattenObject(expandFlatKeys(sections.entries)))) {
-    const tooLong = keyTooLong(key);
-    if (!tooLong) continue;
-    held ??= flattenObject(current.entries());
-    meta ??= current.meta();
-    if (held[key] === value && meta[key] !== undefined) continue;
-    throw tooLong;
+  const written: string[] = [];
+  if (sections.entries) {
+    assertImportedEntriesUnhidden(sections, false, {
+      entries: current.entries,
+      aliases: current.aliases,
+      hidden: current.stored,
+      written: current.written,
+      otherAliases: current.otherAliases,
+    });
+    const held = flattenObject(current.entries());
+    const meta = current.meta();
+    for (const [key, value] of Object.entries(flattenObject(expandFlatKeys(sections.entries)))) {
+      if (held[key] === value && meta[key] !== undefined) continue;
+      const tooLong = keyTooLong(key);
+      if (tooLong) throw tooLong;
+      written.push(key);
+    }
   }
+  // The store reads such a sidecar as empty, so a section with anything in it rewrites it.
+  const refused = current.unreadable(written, {
+    aliases: sections.aliases !== undefined && Object.keys(sections.aliases).length > 0,
+    confirm: sections.confirm !== undefined && Object.keys(sections.confirm).length > 0,
+  });
+  if (refused.length > 0 && !refused.some(f => f.reason === 'read')) throw new StoreUnreadableError(refused, 'write');
 }
 
 /**

@@ -184,9 +184,10 @@ describe('one name resolver', () => {
       'store.ts: sections.aliases ×2',                        // the store, writing an import
       'utils/directoryStore.ts: data.aliases ×5',             // the store's files; the aliases a failed delete puts back (#305 L21)
       'utils/directoryStore.ts: parsed.aliases',              // the store's files, migrating
+      'utils/directoryStore.ts: sidecars.aliases',            // whether an import rewrites the alias map, to probe it before its backup (#305 F113), no lookup
       'utils/importSections.ts: current.aliases ×5',          // import: the merge, whether an imported alias is new, and the aliases an imported entry must not be named by (#305 F8), both asked again before a replace's backup (S1, F105)
       'utils/importSections.ts: next.aliases',                // import: the merged section
-      'utils/importSections.ts: sections.aliases ×6',         // import: the file's section
+      'utils/importSections.ts: sections.aliases ×8',         // import: the file's section
     ]);
   });
 });

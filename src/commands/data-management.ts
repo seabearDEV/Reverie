@@ -21,9 +21,9 @@ import {
 } from '../utils/replySection';
 import { exportedReplies, previewReplies, writtenReplyDir } from '../replyData';
 import type { CodexData } from '../types';
-import { assertNotTestCheckout } from '../utils/directoryStore';
+import { assertNotTestCheckout, unreadableWriteTargets } from '../utils/directoryStore';
 import { findProjectStoreDir, getDataDirectory, isGlobalDataDirectory } from '../utils/paths';
-import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope, loadMeta } from '../store';
+import { findProjectFile, clearProjectFileCache, updateAll, getEffectiveScope, assertProjectScope, loadMeta, storeDirOf } from '../store';
 import { ProjectResolutionError, resolveScopeForWrite } from '../projectResolution';
 import { wrapExport, tryUnwrapImport } from '../utils/envelope';
 import { version as pkgVersion } from '../../package.json';
@@ -441,7 +441,7 @@ export async function importData(type: string, file: string, options: ImportOpti
       // it. Where no store resolves, the backup refuses as before.
       const target = writtenStoreOf(scope);
       if (target !== undefined) {
-        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection }, {
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, {
           entries: () => loadData(target),
           meta: () => loadMeta(target),
           aliases: () => loadAliases(target),
@@ -449,6 +449,7 @@ export async function importData(type: string, file: string, options: ImportOpti
           written: target,
           otherAliases: () => otherStoreAliases(target),
           otherEntryKeys: () => otherStoreEntryKeys(target),
+          unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
         });
       }
       try {

@@ -11,7 +11,7 @@ import path from "path";
 
 import { loadData, getValue, getValueWithStore, setValue, setValueWithMeta, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
 import { dueFoldHint, dueHeading, dueStoreMark, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
-import { isValidEntryKey } from "./utils/directoryStore";
+import { isValidEntryKey, unreadableWriteTargets } from "./utils/directoryStore";
 import {
   flattenObject,
   expandFlatKeys,
@@ -49,7 +49,7 @@ import {
   projectStoreInUse,
 } from "./utils/paths";
 import { fileURLToPath } from "url";
-import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
+import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
@@ -1968,7 +1968,7 @@ server.tool(
         const target = resolveScopeForWrite(scope);
         if (repliesSection) previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         // #305 S1: as the CLI does (commands/data-management.ts importData).
-        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection }, {
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, {
           entries: () => loadData(target),
           meta: () => loadMeta(target),
           aliases: () => loadAliases(target),
@@ -1976,6 +1976,7 @@ server.tool(
           written: target,
           otherAliases: () => otherStoreAliases(target),
           otherEntryKeys: () => otherStoreEntryKeys(target),
+          unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
         });
         try {
           createAutoBackup('pre-import', target);

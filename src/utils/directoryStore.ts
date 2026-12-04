@@ -547,6 +547,30 @@ function probeEntryFile(filePath: string, key: string): UnreadableFile | undefin
 }
 
 /**
+ * #305 F113: the files a write of `keys` would refuse to replace, and the
+ * alias map and the confirmation list when it rewrites them (step 3b of the
+ * commit), from a fresh read of each, listed as the write lists them. Read
+ * without the lock, for a caller that must refuse before work of its own
+ * (an import's backup); the write decides again under the lock.
+ */
+export function unreadableWriteTargets(dir: string, keys: readonly string[], sidecars: { aliases: boolean; confirm: boolean }): UnreadableFile[] {
+  const refused: UnreadableFile[] = [];
+  for (const key of keys) {
+    const broken = probeEntryFile(entryFilePath(dir, key), key);
+    if (broken) refused.push(broken);
+  }
+  if (sidecars.aliases) {
+    const broken = readSidecar(path.join(dir, ALIASES_FILE), 'aliases').unreadable;
+    if (broken) refused.push(broken);
+  }
+  if (sidecars.confirm) {
+    const broken = readSidecar(path.join(dir, CONFIRM_FILE), 'confirm').unreadable;
+    if (broken) refused.push(broken);
+  }
+  return refused;
+}
+
+/**
  * #215 step 3: does `filePath` hold exactly `raw`, a file with git conflict
  * markers that `unparsed` confirms is no valid store file? Read fresh,
  * never through a symlink.

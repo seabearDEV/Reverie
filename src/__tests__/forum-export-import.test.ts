@@ -301,6 +301,37 @@ describe('data import', () => {
     }
   });
 
+  it('a replace refused for a store file that does not parse makes no backup and rotates none out, CLI and reverie_import (#305 F113)', async () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    fs.writeFileSync(path.join(dst, '.reverie', '_aliases.json'), '{broken');
+    fs.writeFileSync(path.join(dst, '.reverie', '_confirm.json'), '{broken');
+    const refused = [
+      ['aliases', { al: 'arch.api' }, /^Refusing to write the alias map: .*_aliases\.json is not a valid store file/],
+      ['confirm', { 'arch.api': true }, /^Refusing to write the confirmation list: .*_confirm\.json is not a valid store file/],
+      // Both: one refusal, the alias map first, as the write lists them.
+      ['all', { aliases: { al: 'arch.api' }, confirm: { 'arch.api': true } }, /^Refusing to write the alias map: .*\(and 1 more unreadable file\)/],
+    ] as const;
+    const d = await server(dst);
+    for (const [type, body, message] of refused) {
+      fs.writeFileSync(out('bad-f113.json'), JSON.stringify(body));
+      const r = json(['data', 'import', type, out('bad-f113.json'), '-f'], dst);
+      expect(r.error?.code, type).toBe('STORE_UNREADABLE');
+      expect(r.error?.message, type).toMatch(message);
+      expect(listed(backups), `cli ${type}`).toEqual(before);
+      const m = await d.call('reverie_import', { data: body, type, merge: false });
+      expect(m.isError, type).toBe(true);
+      expect(text(m), type).toMatch(new RegExp(message.source.slice(1)));
+      expect(listed(backups), `mcp ${type}`).toEqual(before);
+    }
+    // A section with nothing in it rewrites neither, and is not refused.
+    fs.writeFileSync(out('empty-f113.json'), '{}');
+    ok(['data', 'import', 'aliases', out('empty-f113.json'), '-f'], dst);
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;
