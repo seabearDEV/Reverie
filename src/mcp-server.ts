@@ -2445,7 +2445,7 @@ async function applyClientRootsOverride(): Promise<void> {
     const lowLevel = (server as unknown as {
       server: {
         getClientCapabilities: () => { roots?: unknown } | undefined;
-        listRoots: (params: undefined, options: { timeout: number }) => Promise<{ roots?: { uri: string }[] }>;
+        listRoots: (params: undefined, options: { timeout: number; signal: AbortSignal }) => Promise<{ roots?: { uri: string }[] }>;
       }
     }).server;
     const caps = lowLevel.getClientCapabilities?.();
@@ -2458,10 +2458,21 @@ async function applyClientRootsOverride(): Promise<void> {
     // ended.
     const timeoutMs = 2000;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // #305 F92: a client whose input ends before it answers never will:
+    // the request ends with the input (the SDK clears its timer and tells
+    // the client it was cancelled), so the server is not held the 2 s.
+    // Only this request: calls still in flight keep their replies.
+    const inputEnded = new AbortController();
+    const onEnd = (): void => { inputEnded.abort(new Error('input ended')); };
+    if (process.stdin.readableEnded) onEnd();
+    else process.stdin.once('end', onEnd);
     const result = await Promise.race([
-      lowLevel.listRoots(undefined, { timeout: timeoutMs }),
+      lowLevel.listRoots(undefined, { timeout: timeoutMs, signal: inputEnded.signal }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('listRoots timeout')), timeoutMs); }),
-    ]).finally(() => { clearTimeout(timer); });
+    ]).finally(() => {
+      clearTimeout(timer);
+      process.stdin.off('end', onEnd);
+    });
     const first = result?.roots?.[0]?.uri;
     if (!first) return;
     let dir: string;

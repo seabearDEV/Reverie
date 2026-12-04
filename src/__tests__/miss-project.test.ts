@@ -291,6 +291,37 @@ describe('F92: the MCP server at its end', () => {
       session.close();
     }
   }, 20_000);
+
+  // The review of #339: with no call made, the roots request's 2 s held the
+  // server after its input ended. The request now ends with the input.
+  for (const entry of [undefined, 'cli'] as const) {
+    it(`a client that advertises roots, never answers, and ends its input (${entry === 'cli' ? 'rvr mcp-server' : 'the standalone entry'}): the server ends with it`, async () => {
+      const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false, ...(entry ? { entry } : {}) });
+      try {
+        const t0 = Date.now();
+        session.endInput();
+        expect(await session.exited).toEqual({ code: 0, signal: null });
+        expect(Date.now() - t0).toBeLessThan(1000);
+      } finally {
+        session.close();
+      }
+    }, 15_000);
+  }
+
+  // Only the roots request ends with the input: a call in flight then still
+  // gets its reply, and the window it opened is written.
+  it('the same client, a call in flight when its input ends: the call is answered and its window written', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false, preload: slowAppend });
+    try {
+      const reply = session.call('reverie_get', { key: 'arch.missing92' });
+      session.endInput();
+      expect((await reply).isError).toBe(true);
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+  }, 15_000);
 });
 
 // #305 F99: the standalone entry (dist/mcp-server.js, rvr-dev-mcp) had no
