@@ -320,6 +320,8 @@ describe('MCP Integration (real I/O)', () => {
       expect(fs.existsSync(marker('status'))).toBe(false);
     });
 
+    // Many server calls: 1.6-2.0 s alone, past the 5 s default under a full
+    // local suite's load (#305 F25).
     it('reverie_run: a key spelled another way never runs the flagged command', () => {
       // Another case, and a letter APFS folds and toLowerCase does not
       // (U+017F for the `s`). Directly, through a reference, through an
@@ -341,7 +343,7 @@ describe('MCP Integration (real I/O)', () => {
         else expect(viaAlias.isError, key).toBe(true);
         expect(fs.existsSync(marker('deploy')), key).toBe(false);
       }
-    });
+    }, 15_000);
 
     it('reverie_rename: a renamed namespace keeps the flags of the entries under it', () => {
       flag('commands.deploy');
@@ -457,6 +459,8 @@ describe('MCP Integration (real I/O)', () => {
       expect(fs.existsSync(marker('project'))).toBe(false);
     });
 
+    // Many server calls: 1.6-2.0 s alone, past the 5 s default under a full
+    // local suite's load (#305 F25).
     it('reverie_remove and reverie_rename leave the flag of an entry in a namespace spelled in another case', () => {
       // `ops.*` and `OPS.*` are two namespaces; removing or renaming one
       // touched the other's flag when the cascade ignored case.
@@ -474,7 +478,7 @@ describe('MCP Integration (real I/O)', () => {
         callMcpTool('reverie_remove', { key: 'OPS.deploy' });
         callMcpTool('reverie_remove', { key: 'jobs' });
       }
-    });
+    }, 15_000);
 
     // #243: a confirm_token approves what its preview showed. It was bound to
     // the key argument only, so whatever the key ran when the token came back
