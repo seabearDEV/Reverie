@@ -834,13 +834,18 @@ export function computeContextSizeReport(
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
 
+/** "entry" for one, "entries" otherwise, padded so the table's columns stay aligned (#305 F71). */
+function entriesWord(n: number): string {
+  return (n === 1 ? 'entry' : 'entries').padEnd(7);
+}
+
 export function formatContextSizeReport(report: ContextSizeReport): string {
   const lines = [`Context size (tier: ${report.tier}):`];
   for (const n of report.namespaces) {
     const shape = n.shape === 'index' ? '  (index)' : '';
-    lines.push(`  ${n.ns.padEnd(14)} ${String(n.entries).padStart(4)} entries  ${String(n.bytes).padStart(8)}B${shape}`);
+    lines.push(`  ${n.ns.padEnd(14)} ${String(n.entries).padStart(4)} ${entriesWord(n.entries)}  ${String(n.bytes).padStart(8)}B${shape}`);
   }
-  lines.push(`  ${'total'.padEnd(14)} ${String(report.totalEntries).padStart(4)} entries  ${String(report.totalBytes).padStart(8)}B`);
+  lines.push(`  ${'total'.padEnd(14)} ${String(report.totalEntries).padStart(4)} ${entriesWord(report.totalEntries)}  ${String(report.totalBytes).padStart(8)}B`);
   if (report.tier !== 'full') {
     lines.push(`Pinned (rendered in full): ${report.pinned.join(', ')}`);
   }
