@@ -32,7 +32,7 @@ import { isValidEntryKey, parseEntryWrapper } from './utils/directoryStore';
 import { assertKeyWritable } from './utils/keyCollision';
 import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
-import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
+import { gitBlob, gitUnmergedFiles, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import {
   StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, resolutionHint, shellWord,
   type UnreadableFile,
@@ -225,6 +225,9 @@ function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw
 /** Why `rebuildSides` gives no two sides. */
 type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
 
+/** What each ref inProgressHead names is the other side of. */
+const IN_PROGRESS = { MERGE_HEAD: 'a merge', REBASE_HEAD: 'a rebase', CHERRY_PICK_HEAD: 'a cherry-pick' } as const;
+
 function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): ResolveRefusal {
   const p = file.path;
   if (why === 'unlisted') {
@@ -233,11 +236,15 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
     // reached through a link is in git only from inside it (#338 E1, E3).
     const git = `git -C ${shellWord(displayRel(path.dirname(p)))}`;
     const name = shellWord(`./${path.basename(p)}`);
+    // #305 F94: the other side's ref only when git has it; naming one it does not have exits 128.
+    const head = inProgressHead(path.dirname(p));
+    const log = head !== undefined
+      ? `\`${git} log --oneline HEAD ${head} -- ${name}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
+      : `\`${git} log --oneline HEAD -- ${name}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
     return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
       + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `
       + `Which side to keep is the user's call: take each from git's history, never from the markers. `
-      + `\`${git} log --oneline HEAD MERGE_HEAD -- ${name}\` lists both sides' commits during a merge (REBASE_HEAD in a rebase, `
-      + `CHERRY_PICK_HEAD in a cherry-pick, HEAD alone with none in progress), and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
+      + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
     'STORE_UNREADABLE', file);
   }
   if (why === 'markers') {

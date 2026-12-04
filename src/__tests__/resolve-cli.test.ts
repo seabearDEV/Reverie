@@ -587,6 +587,44 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(j.error!.message).toContain('`git -C .reverie show <commit>:./k.json`');
     expect(j.error!.message).not.toContain('checkout');
   });
+
+  // #305 F94: the history command names the other side's ref only when git
+  // has one: with none in progress, `HEAD MERGE_HEAD` exits 128.
+  it('the history command it names runs as printed: HEAD alone with nothing in progress, REBASE_HEAD in a rebase', () => {
+    const logOf = (message: string) => [...message.matchAll(/`(git -C [^`]+)`/g)].map(m => m[1]).find(c => c.split(' ')[3] === 'log')!;
+    const run = (cmd: string) => {
+      const r = spawnSync('sh', ['-c', cmd], { cwd: proj, env: env() });
+      return { status: r.status, stdout: r.stdout.toString() };
+    };
+    putRaw('k.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'markers committed as they are']);
+    const none = json(['resolve', 'k']).error!.message;
+    expect(none).toContain('`git -C .reverie log --oneline HEAD -- ./k.json` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)');
+    const listed = run(logOf(none));
+    expect(listed.status).toBe(0);
+    expect(listed.stdout).toContain('markers committed as they are');
+    // A rebase stopped on the entry, the file added with its markers.
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    put('r', 'base value', T0);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base side']);
+    git(['checkout', '-qb', 'feat']);
+    putRaw('r.json', entry('feat value'));
+    git(['commit', '-qam', 'feat side']);
+    git(['checkout', '-q', 'main']);
+    putRaw('r.json', entry('main value'));
+    git(['commit', '-qam', 'main side']);
+    git(['checkout', '-q', 'feat']);
+    git(['rebase', 'main'], true);
+    git(['add', '-A']);
+    const rebasing = json(['resolve', 'r']).error!.message;
+    expect(rebasing).toContain('`git -C .reverie log --oneline HEAD REBASE_HEAD -- ./r.json` lists both sides\' commits (a rebase is in progress)');
+    const both = run(logOf(rebasing));
+    expect(both.status).toBe(0);
+    expect(both.stdout).toContain('feat side');
+    expect(both.stdout).toContain('main side');
+  });
 });
 
 // #305 F23, F51: the commands a hint prints are pasted as they are. A key

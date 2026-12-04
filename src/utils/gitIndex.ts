@@ -154,6 +154,16 @@ export function gitUnmergedFiles(dir: string): Map<string, UnmergedStages> | und
   return files;
 }
 
+/**
+ * The ref git keeps for the other side of the merge, rebase or cherry-pick
+ * in progress in the repository `dir` is in, or undefined when none is (or
+ * git cannot say). #305 F94: a command naming a ref git does not have
+ * exits 128.
+ */
+export function inProgressHead(dir: string): 'MERGE_HEAD' | 'REBASE_HEAD' | 'CHERRY_PICK_HEAD' | undefined {
+  return (['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD'] as const).find(ref => git(dir, ['rev-parse', '-q', '--verify', ref]) !== undefined);
+}
+
 /** A blob's bytes as text, or undefined when git cannot give them. */
 export function gitBlob(dir: string, id: string): string | undefined {
   if (!/^[0-9a-f]{40,64}$/.test(id)) return undefined;
