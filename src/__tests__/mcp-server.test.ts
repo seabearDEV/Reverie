@@ -1459,6 +1459,16 @@ describe('MCP Server Tools', () => {
       expect(result.content[0].text).toContain('+ new');
     });
 
+    // #305 F71: "Audit Log (1 entries)".
+    it('the header counts one row as "1 entry"', async () => {
+      const { queryAuditLog } = await import('../utils/audit');
+      const row = { ts: Date.now(), session: 'abc', src: 'mcp', tool: 'reverie_get', op: 'read', key: 'arch.mcp', scope: 'project', success: true };
+      (queryAuditLog as any).mockReturnValueOnce([row]);
+      expect((await toolHandlers['reverie_audit']({})).content[0].text).toContain('Audit Log (1 entry)\n');
+      (queryAuditLog as any).mockReturnValueOnce([row, { ...row, key: 'arch.cli' }]);
+      expect((await toolHandlers['reverie_audit']({})).content[0].text).toContain('Audit Log (2 entries)\n');
+    });
+
     it('passes filter params to queryAuditLog', async () => {
       const { queryAuditLog } = await import('../utils/audit');
       await toolHandlers['reverie_audit']({ key: 'arch', period: '7d', writes_only: true, limit: 10 });

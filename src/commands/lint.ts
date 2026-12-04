@@ -552,9 +552,11 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       byNamespace.get(namespace)!.push(key);
     }
 
-    console.log(color.bold(`\n${namespaceIssues.length} entries outside recommended namespaces:\n`));
+    // #305 F71: one is "1 entry".
+    const entries = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+    console.log(color.bold(`\n${entries(namespaceIssues.length)} outside recommended namespaces:\n`));
     for (const [ns, keys] of byNamespace) {
-      console.log(`  ${color.yellow(ns)} (${keys.length} entries)`);
+      console.log(`  ${color.yellow(ns)} (${entries(keys.length)})`);
       for (const key of keys) {
         console.log(`    ${color.gray(key)}`);
       }

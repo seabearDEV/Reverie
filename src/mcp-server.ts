@@ -2251,7 +2251,7 @@ server.tool(
       }
 
       const lines: string[] = [];
-      lines.push(`Audit Log (${entries.length} entries)\n`);
+      lines.push(`Audit Log (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'})\n`);   // #305 F71
 
       for (const e of entries) {
         const time = new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);

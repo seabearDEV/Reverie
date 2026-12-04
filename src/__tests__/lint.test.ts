@@ -97,6 +97,17 @@ describe('lintEntries', () => {
     expect(out).not.toContain('.codexcli.json');
   });
 
+  // #305 F71: "1 entries outside", "(1 entries)".
+  it('one entry outside, one in a namespace: singular counts', () => {
+    mockGetEntriesFlat.mockReturnValue({ 'custom.key': 'value', 'other.a': 'x', 'other.b': 'y' });
+    lintEntries();
+    const out = (console.log as Mock<typeof console.log>).mock.calls.map(c => String(c[0])).join('\n');
+    expect(out).toContain('3 entries outside recommended namespaces');
+    expect(out).toContain('[yellow]custom[/yellow] (1 entry)');
+    expect(out).toContain('[yellow]other[/yellow] (2 entries)');
+    expect(out).not.toContain('1 entries');
+  });
+
   it('groups issues by namespace', () => {
     mockGetEntriesFlat.mockReturnValue({
       'bad.one': 'a',
@@ -163,7 +174,7 @@ describe('lintEntries', () => {
     lintEntries();
 
     // Only "unknown" should be flagged — custom and myapp are allowed
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entries outside'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entry outside'));
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('unknown'));
   });
 
@@ -179,7 +190,7 @@ describe('lintEntries', () => {
 
     lintEntries();
 
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entries outside'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entry outside'));
   });
 
   it('falls back to defaults when project file parse fails', () => {
@@ -190,7 +201,7 @@ describe('lintEntries', () => {
     lintEntries();
 
     // Should still work with default namespaces
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entries outside'));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('1 entry outside'));
   });
 
   it('respects --global flag', () => {
