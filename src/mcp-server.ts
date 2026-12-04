@@ -858,12 +858,18 @@ server.tool(
             if (!password) {
               return errorResponse("Password is required when decrypt is true.");
             }
+            let decrypted: string;
             try {
-              const decrypted = decryptValue(strVal, password);
-              display = decrypted;
+              decrypted = decryptValue(strVal, password);
             } catch {
               return errorResponse("Decryption failed. Wrong password or corrupted data.");
             }
+            // #305 F98: the decrypted text is read as `get -d` reads it, and
+            // as a value that is not encrypted is below: interpolated (never
+            // executed) in the entry's store. It was returned as stored.
+            const read = interpolateForRead(decrypted, found.store);
+            display = read.value;
+            if (read.unresolved) unresolvedNote = `\nwarning: ${unresolvedWarning(resolvedKey, read.unresolved)}`;
           } else {
             display = '[encrypted]';
           }
