@@ -140,9 +140,12 @@ describe('a pair on the command line (#267)', () => {
   it("rename's refusal names a route that works: copy the hidden half to a free key, then rm the entry", () => {
     const refused = rvr('rename', '-G', 'ns.k', 'ns.kk');
     expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain('rvr copy');
+    // #305 F93: the CLI by its own name, -G in the global store.
+    expect(refused.stderr).toContain('`index.js copy -G` what you want to keep to a free key; `index.js rm -G ns.k` then removes both.');
     expect(rvr('copy', '-G', 'ns.k.sub', 'keep.sub').status).toBe(0);
-    expect(rvr('rm', '-G', 'ns.k', '-f').status).toBe(0);
+    // The rm it names, as printed.
+    const rm = /`index\.js (rm [^`]+)`/.exec(refused.stderr)![1];
+    expect(rvr(...rm.split(' ')).status).toBe(0);
     expect(files(store())).toEqual(['keep.sub.json', 'ns.other.json']);
     expect(rvr('get', '-G', 'keep.sub', '-s').stdout.trim()).toBe('keep.sub: sub');
     expect(rvr('lint', '-G').stdout).not.toContain('stored both as an entry and as a namespace');

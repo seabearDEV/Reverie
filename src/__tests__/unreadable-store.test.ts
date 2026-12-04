@@ -538,10 +538,13 @@ describe('messages', () => {
     const bin = getBinaryName();
     const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
-    // The conflict in a git work tree (a `.git` above it); the invalid file, in none, does not change its fix.
+    // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
     fs.mkdirSync(path.join(dir, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(fs.realpathSync(dir));
     const tracked: UnreadableFile = { ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') };
-    for (const lines of [unreadableWarningBlock([tracked, truncated]), bootstrapUnreadableLines([tracked, truncated])]) {
+    const blocks = [unreadableWarningBlock([tracked, truncated]), bootstrapUnreadableLines([tracked, truncated])];
+    vi.restoreAllMocks();
+    for (const lines of blocks) {
       const fixes = lines.slice(-2).map(l => l.trim());
       expect(fixes[0]).toBe(`With conflict markers: which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.');
@@ -614,8 +617,11 @@ describe('messages', () => {
       expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`);
     }
     fs.mkdirSync(path.join(dir, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(fs.realpathSync(dir));
     const mixed = [{ ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') }, aliases];
-    for (const lines of [unreadableWarningBlock(mixed), bootstrapUnreadableLines(mixed)]) {
+    const blocks = [unreadableWarningBlock(mixed), bootstrapUnreadableLines(mixed)];
+    vi.restoreAllMocks();
+    for (const lines of blocks) {
       expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call. In a git work tree, \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`);
     }

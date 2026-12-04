@@ -29,7 +29,8 @@ import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
 import { KeyCollisionError, assertKeysWritable, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
-import { StoreUnreadableError } from './utils/unreadable';
+import { StoreUnreadableError, shellWord } from './utils/unreadable';
+import { getBinaryName } from './utils/binaryName';
 import { storedSpellingOf } from './utils/entryIdentity';
 import { isValidEntryKey } from './utils/directoryStore';
 import { assertAliasNamesFree, assertNoAliasHides } from './utils/aliasNames';
@@ -162,9 +163,12 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       if (pair !== undefined) {
         const under = moving.filter(o => o.startsWith(`${pair}.`));
         const named = under.slice(0, 3).map(k => `'${k}'`).join(', ') + (under.length > 3 ? `, and ${under.length - 3} more` : '');
+        // #305 F93: commands that run as printed: the CLI's own name, the key one word, -G in the global store.
+        const bin = getBinaryName();
+        const g = found.store.scope === 'global' ? ' -G' : '';
         throw new RenameRefusal(`Cannot rename '${oldKey}': '${pair}' is stored both as an entry and as a namespace (${named}), `
-          + `and a rename would lose one of them, so nothing was renamed. \`rvr copy\` what you want to keep to a free key; `
-          + `\`rvr rm ${pair}\` then removes both.`, 'INVALID_INPUT');
+          + `and a rename would lose one of them, so nothing was renamed. \`${bin} copy${g}\` what you want to keep to a free key; `
+          + `\`${bin} rm${g} ${shellWord(pair)}\` then removes both.`, 'INVALID_INPUT');
       }
       if (source !== oldKey) {
         const problem = renameDestinationProblem(source, newKey, isValidEntryKey);

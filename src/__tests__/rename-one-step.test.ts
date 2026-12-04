@@ -23,6 +23,7 @@
 import fs from 'fs';
 import path from 'path';
 import { flattenObject } from '../utils/objectPath';
+import { getBinaryName } from '../utils/binaryName';
 import { clearProjectFileCache } from '../utils/paths';
 import { clearStoreCaches } from '../store';
 import { setConfirm } from '../confirm';
@@ -512,7 +513,8 @@ describe('#259: undoing a write that failed part-way', () => {
     const said = (console.error as ReturnType<typeof vi.fn>).mock.calls.flat().join('\n');
     expect(said).toContain("'ns.k' is stored both as an entry and as a namespace ('ns.k.sub')");
     // A way out that works: copy keeps a half, and rm takes the pair.
-    expect(said).toContain('`rvr rm ns.k` then removes both');
+    // #305 F93: the CLI by its own name, -G in the global store.
+    expect(said).toContain(`\`${getBinaryName()} rm -G ns.k\` then removes both`);
     expect(fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && f !== '_epoch.json').sort()).toEqual(before);
   });
 });

@@ -712,6 +712,11 @@ describe('the commands the hints print run as printed', () => {
     put(`${key}.sub`, 'sub', T0);
     expect(paste(lintFix(), 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
     expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
+    // rename's refusal of the same pair names the same rm.
+    put(key, 'v', T0);
+    put(`${key}.sub`, 'sub', T0);
+    expect(paste(json(['rename', key, 'zz']).error!.message, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
     // A thread whose entry is gone: rm removes it.
     put(key, 'v', T0);
     expect(rvr(['reply', key, 'a reply']).status).toBe(0);
@@ -801,15 +806,26 @@ describe('the global store', () => {
     git(['init', '-q', '-b', 'main'], false, g);
     const putG = (value: string, updated: number) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
     merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
-    // #305 F93: the fix the bootstrap states once for its list says -G for the global store's file.
-    expect(rvr(['context', '-G']).stdout.split('\n').filter(l => l.includes('resolve <key>'))).toEqual([`   Which side to keep is the user's call: \`${BIN} resolve <key>\` `
-      + '(or `_aliases`, `_confirm`, with -G in the global store) shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.']);
+    // #305 F93: the fix the bootstrap states once for its list says -G for the global store's file,
+    // and, the cwd (the project) outside the store's repository, names the `git -C` that adds it.
+    const fixLine = (args: string[]) => rvr(args).stdout.split('\n').filter(l => l.includes('resolve <key>'));
+    const lead = `   Which side to keep is the user's call: \`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`, with -G in the global store) `
+      + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then ';
+    const addG = `git -C ${g} add ./<file>`;
+    expect(fixLine(['context', '-G'])).toEqual([`${lead}\`${addG}\`.`]);
+    // With a conflict in the project's repository too: each form, and which store it is for.
+    merge(() => put('pk', 'base', T0), () => put('pk', 'feat', T0 + HOUR), () => put('pk', 'main', T0 + 2 * HOUR));
+    expect(fixLine(['context'])).toEqual([`${lead}\`git add <file>\`, or \`${addG}\` for a file in ${g}.`]);
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
     // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
     expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
       + `Mark the file resolved: \`git -C ${g} add ./gk.json ./_replies\`.\n`);
     expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b', meta: { created: T0, updated: T0 + HOUR } }));
+    // The bootstrap's `git -C` runs as printed, the file named in it.
+    const added = spawnSync('sh', ['-c', addG.replace('<file>', 'gk.json')], { cwd: proj, env: env() });
+    expect(added.status, added.stderr.toString()).toBe(0);
+    expect(git(['ls-files', '-u'], false, g)).toBe('');
   });
 });
 

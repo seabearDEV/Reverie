@@ -232,8 +232,17 @@ function sharedConflictHint(files: UnreadableFile[]): string {
   const outside = sided.length - inTree.length;
   // #305 F93: a file of the global store is resolved with -G.
   const g = inTree.some(inGlobalStore) ? ', with -G in the global store' : '';
+  // #305 F93: a store in a work tree the cwd is outside of (a global store in
+  // a repository of its own) is added with `git -C`, as gitCommand names it.
+  const dirs = [...new Set(inTree.map(f => path.dirname(f.path)))];
+  const away = dirs.filter(cwdOutsideWorkTree);
+  const near = away.length === 0 || away.length < dirs.length;
+  const add = [
+    ...(near ? ['`git add <file>`'] : []),
+    ...away.map(d => `\`git -C ${shellWord(displayPath(d))} add ./<file>\`${near || away.length > 1 ? ` for a file in ${displayPath(d)}` : ''}`),
+  ].join(', or ');
   const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`${g}) shows both sides of a conflicted file, `
-    + `and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\``;
+    + `and \`--keep ours\` (or \`theirs\`) settles it; then ${add}`;
   if (outside === 0) return `Which side to keep is the user's call: ${settles}.`;
   const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
     + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
