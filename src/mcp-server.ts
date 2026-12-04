@@ -27,6 +27,7 @@ import {
   globalAliasRemovalMessage,
   buildKeyToAliasMap,
   renameAliasAnswer,
+  aliasSetRefusal,
   globalAliasesLeftByRemoval,
   removalNotes,
   type AliasErrorDetail,
@@ -590,13 +591,18 @@ server.tool(
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
       const resolved = resolveTypedName(key, scope).key;
+      // #305 F7 / F68: a key no entry may have is refused as the input it
+      // is, with its code; setValue's throw answered with none.
+      if (!isValidEntryKey(resolved)) {
+        return errorResponse(`Invalid store key: ${JSON.stringify(resolved)}`, 'INVALID_INPUT');
+      }
       // Pre-validate the alias name BEFORE any writes. Without this,
       // setValue would persist the entry, then setAlias would throw on a
       // bad alias name, leaving the store in a partial state (entry stored,
       // alias rejected, user gets an error and doesn't realize the entry
       // was already saved).
       if (alias !== undefined && !isValidEntryKey(alias)) {
-        return errorResponse(`Invalid alias name: ${JSON.stringify(alias)}`);
+        return errorResponse(`Invalid alias name: ${JSON.stringify(alias)}`, 'INVALID_INPUT');
       }
       let storedValue = value;
       if (encrypt) {
@@ -1231,6 +1237,9 @@ server.tool(
   async ({ alias, key, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
+      // #305 F7: refused with its code, saying only why.
+      const refusal = aliasSetRefusal(alias, key);
+      if (refusal !== undefined) return errorResponse(refusal.message, refusal.code);
       setAlias(alias, key, scope);
       return textResponse(`Alias set: ${alias} -> ${key}`);
     } catch (err) {

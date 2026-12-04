@@ -722,6 +722,19 @@ export async function setEntry(key: string, value: string | undefined, force = f
   try {
     ensureDataDirectoryExists();
 
+    // #305 F7 / F68: a key, or an alias name, no key may have is refused as
+    // the input it is, before anything is read or written: one line,
+    // INVALID_INPUT. It reached the store's check, and handleError printed
+    // "Failed to set entry:: Invalid …" as RUNTIME.
+    const invalid = !isValidEntryKey(key) ? `Invalid store key: ${JSON.stringify(key)}`
+      : alias && !isValidEntryKey(alias) ? `Invalid alias name: ${JSON.stringify(alias)}`
+      : undefined;
+    if (invalid !== undefined) {
+      printError(invalid, 'INVALID_INPUT');
+      process.exitCode = 1;
+      return;
+    }
+
     // #227 (O7): a fold rewrites the post with what its replies said, so it
     // needs the value. Refused before anything is written.
     if (fold && value === undefined) {
@@ -750,12 +763,11 @@ export async function setEntry(key: string, value: string | undefined, force = f
         const sidecars: ('aliases' | 'confirm')[] = confirm ? [] : ['confirm'];
         if (alias) sidecars.push('aliases');
         if (sidecars.length > 0) assertSidecarsWritable(() => resolveScopeForWrite(scope), sidecars);
-        // An alias that cannot be stored is refused before the flag changes —
-        // so is one named after an entry (#279; checked again by the write).
-        // #305 L28 (owner decision 2026-11-28): with --confirm, an alias named
-        // after an entry is refused alone, and the flag the command asked for
-        // is still set.
-        if (alias && !isValidEntryKey(alias)) throw new Error(`Invalid alias name: ${JSON.stringify(alias)}`);
+        // An alias that cannot be stored was refused above, before the flag
+        // changes — so is one named after an entry (#279; checked again by
+        // the write). #305 L28 (owner decision 2026-11-28): with --confirm, an
+        // alias named after an entry is refused alone, and the flag the
+        // command asked for is still set.
         const aliasRefused = alias ? aliasNameRefusal(alias, key, confirm) : undefined;
         if (confirm) {
           const flagged = flagEntry(key, scope);

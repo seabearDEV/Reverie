@@ -192,6 +192,18 @@ export function renameAliasAnswer(oldName: string, newName: string, scope: Scope
   };
 }
 
+/**
+ * #305 F7: why `alias set` (and reverie_alias_set) cannot name `target`
+ * `alias`, decided before anything is read: a name or a target no key may
+ * have (setAlias's own check). INVALID_INPUT, as renameAliasAnswer answers
+ * such a new name; undefined when both may be keys.
+ */
+export function aliasSetRefusal(alias: string, target: string): AliasRefusal | undefined {
+  if (!isValidEntryKey(alias)) return { message: `Invalid alias name: ${JSON.stringify(alias)}`, code: 'INVALID_INPUT' };
+  if (!isValidEntryKey(target)) return { message: `Invalid alias target: ${JSON.stringify(target)}`, code: 'INVALID_INPUT' };
+  return undefined;
+}
+
 /** A global alias a write to the project store left pointing at a key it moved or removed (#260, #305 L32/L33). */
 export interface GlobalAliasLeft {
   alias: string;

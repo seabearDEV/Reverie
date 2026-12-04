@@ -199,6 +199,8 @@ vi.mock('../alias', () => ({
   // #303, #305 L13: no store here, so no unreadable alias map.
   unreadableAliasMapsFor: vi.fn(() => []),
   assertAliasMapsReadable: vi.fn(),
+  // #305 F7: every name these tests set is one a key may have.
+  aliasSetRefusal: (): undefined => undefined,
   unreadableGlobalAliasesFor: vi.fn(() => undefined),
   unreadableGlobalAliasesReason: vi.fn(() => ''),
   // #305 L31: the rename's answer, over this suite's one map — no global alias.

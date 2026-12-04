@@ -79,6 +79,7 @@ function setupMocks() {
     setAlias: vi.fn(),
     renameAlias: vi.fn(() => true),
     renameAliasAnswer: (): undefined => undefined,
+    aliasSetRefusal: (): undefined => undefined,
     // bun:test (#112) strict parse — stub remaining exports.
     saveAliases: vi.fn(),
     removeAliasesForKey: vi.fn(),

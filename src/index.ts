@@ -2,7 +2,7 @@
 
 import { Command, Option } from 'commander';
 import * as commands from './commands';
-import { removeAlias, resolveTypedName, loadAliases, setAlias, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage } from './alias';
+import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage } from './alias';
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { color } from './formatting';
 import { showHelp, showExamples } from './formatting';
@@ -479,6 +479,13 @@ aliasCommand
     await withCliInstrumentation(
       { tool: 'reverie_alias_set', key: name, scope, params: { alias: name, path: targetPath } },
       () => {
+        // #305 F7: a name or target no key may have, in one line, as `alias
+        // rename` refuses one (#314). setAlias's throw was a stack trace.
+        const refusal = aliasSetRefusal(name, targetPath);
+        if (refusal !== undefined) {
+          printError(refusal.message, refusal.code);
+          return undefined;
+        }
         setAlias(name, targetPath, scope);
         return { alias: name, target: targetPath };
       }

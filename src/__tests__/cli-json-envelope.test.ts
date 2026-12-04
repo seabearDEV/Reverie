@@ -545,16 +545,17 @@ describe('CLI JSON envelope (#117)', () => {
 
   it('#203: each pair of a batch set is judged on its own', () => {
     // The exit code is already 1 when the second refusal comes, so "did the
-    // exit code change" cannot see it.
+    // exit code change" cannot see it. (#305 F68: such a key is INVALID_INPUT;
+    // it was RUNTIME.)
     expect(run('set __proto__=1 constructor=2').status).toBe(1);
     for (const file of ['telemetry.jsonl', 'audit.jsonl']) {
-      expect(lastRows(file, 2).map(outcome), file).toEqual([[false, 'RUNTIME'], [false, 'RUNTIME']]);
+      expect(lastRows(file, 2).map(outcome), file).toEqual([[false, 'INVALID_INPUT'], [false, 'INVALID_INPUT']]);
     }
     // A pair that is stored after one that was refused is a success, and the
     // process still exits 1.
     expect(run('set __proto__=1 rows.mid=2 constructor=3').status).toBe(1);
     for (const file of ['telemetry.jsonl', 'audit.jsonl']) {
-      expect(lastRows(file, 3).map(outcome), file).toEqual([[false, 'RUNTIME'], [true, undefined], [false, 'RUNTIME']]);
+      expect(lastRows(file, 3).map(outcome), file).toEqual([[false, 'INVALID_INPUT'], [true, undefined], [false, 'INVALID_INPUT']]);
     }
   });
 
@@ -563,11 +564,11 @@ describe('CLI JSON envelope (#117)', () => {
     expect(status).toBe(1);
     const env = parse(stdout); // one envelope: the whole of stdout parses
     expect(env.ok).toBe(false);
-    expect(env.error.code).toBe('RUNTIME');
+    expect(env.error.code).toBe('INVALID_INPUT');   // #305 F68: was RUNTIME
     expect(env.error.message).toContain('__proto__');
     expect(env.result).toEqual({ key: 'rows.b1' });
     const rows = lastRows('telemetry.jsonl', 3);
-    expect(rows.map(outcome)).toEqual([[true, undefined], [false, 'RUNTIME'], [true, undefined]]);
+    expect(rows.map(outcome)).toEqual([[true, undefined], [false, 'INVALID_INPUT'], [true, undefined]]);
     // Written once, after the last pair: that row carries its bytes.
     expect(rows.map(r => r.responseSize)).toEqual([0, 0, Buffer.byteLength(stdout, 'utf8')]);
   });
