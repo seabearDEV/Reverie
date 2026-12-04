@@ -1710,6 +1710,8 @@ server.tool(
       if (envelope && envelope.type !== type && envelope.type !== 'all' && type !== 'all') {
         return errorResponse(`Import type mismatch: file was exported as '${envelope.type}', but import requested '${type}'.`);
       }
+      // #305 F60: data that says it carries the ciphertext holds no placeholder.
+      const includesEncrypted = envelope?.includesEncrypted === true;
 
       const isAll = type === 'all';
       const entriesSection: Record<string, unknown> | undefined = envelope
@@ -1753,7 +1755,7 @@ server.tool(
         // dropped bad keys (e.g. __proto__) from the diff because it ran
         // through flattenObject which trips the __proto__ getter trap.
         try {
-          if (entriesSection) validateImportEntries(entriesSection);
+          if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
           if (aliasesSection) {
             const hasNonStringValues = Object.values(aliasesSection).some(v => typeof v !== 'string');
             if (!hasNonStringValues) validateImportAliases(aliasesSection);
@@ -1776,7 +1778,7 @@ server.tool(
             otherAliases: () => otherStoreAliases(previewed),
           });
           // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, previewed);
+          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, previewed, includesEncrypted);
         } catch (err) {
           // The data is what is wrong, not the store: INVALID_INPUT, as the
           // CLI reports a file that fails the same checks.
@@ -1881,7 +1883,7 @@ server.tool(
       // must not leave a half-applied store.
       let replies: ImportedReply[] = [];
       try {
-        if (entriesSection) validateImportEntries(entriesSection);
+        if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
         if (aliasesSection) {
           if (Object.values(aliasesSection).some(v => typeof v !== "string")) {
             return errorResponse("Alias values must all be strings (dot-notation paths).", 'INVALID_INPUT');
@@ -1889,7 +1891,7 @@ server.tool(
           validateImportAliases(aliasesSection);
         }
         if (confirmSection) validateImportConfirm(confirmSection);
-        if (repliesSection) replies = parseRepliesSection(repliesSection);
+        if (repliesSection) replies = parseRepliesSection(repliesSection, includesEncrypted);
       } catch (err) {
         // As in the preview above: data that fails validation — invalid
         // keys, or two keys that cannot both be stored (#216) — is
@@ -1907,7 +1909,7 @@ server.tool(
       // decides again under the lock.
       if (!merge) {
         const target = resolveScopeForWrite(scope);
-        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target);
+        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {

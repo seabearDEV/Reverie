@@ -127,9 +127,11 @@ function someOf(names: readonly string[]): string {
  * The replies of an import's `replies` section, each checked as the store
  * would read it (parseExportedReply). Throws ReplyImportRefusal naming every
  * one that is not a reply, or that holds the `[encrypted]` placeholder an
- * export writes in place of ciphertext.
+ * export writes in place of ciphertext, unless the file's envelope says it
+ * carries the ciphertext (`includesEncrypted`, #305 F60): a reply that says
+ * `[encrypted]` then says just that.
  */
-export function parseRepliesSection(section: Record<string, unknown>): ImportedReply[] {
+export function parseRepliesSection(section: Record<string, unknown>, includesEncrypted = false): ImportedReply[] {
   const out: ImportedReply[] = [];
   const invalid: string[] = [];
   const masked: string[] = [];
@@ -141,7 +143,7 @@ export function parseRepliesSection(section: Record<string, unknown>): ImportedR
       invalid.push(name);
       continue;
     }
-    if (parsed.file.reply === MASKED) {
+    if (parsed.file.reply === MASKED && !includesEncrypted) {
       masked.push(name);
       continue;
     }

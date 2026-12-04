@@ -263,6 +263,8 @@ export async function importData(type: string, file: string, options: ImportOpti
     }
 
     envelopeWarnings.forEach(w => printWarning(w));
+    // #305 F60: a file that says it carries the ciphertext holds no placeholder.
+    const includesEncrypted = envelope?.includesEncrypted === true;
 
     // Confirm before overwriting unless --force or --preview is used.
     // Surface includesEncrypted so the user knows decryptable ciphertext
@@ -352,7 +354,7 @@ export async function importData(type: string, file: string, options: ImportOpti
       // getter trap, so the user saw a clean preview for an import the
       // apply would reject.
       try {
-        if (entriesSection) validateImportEntries(entriesSection);
+        if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
         if (aliasesSection) {
           const hasNonStringValues = Object.values(aliasesSection).some(v => typeof v !== 'string');
           if (!hasNonStringValues) validateImportAliases(aliasesSection);
@@ -375,7 +377,7 @@ export async function importData(type: string, file: string, options: ImportOpti
           otherAliases: () => otherStoreAliases(previewed),
         });
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed);
+        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed, includesEncrypted);
       } catch (err) {
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
@@ -394,8 +396,8 @@ export async function importData(type: string, file: string, options: ImportOpti
       const target = writtenStoreOf(scope);
       if (target !== undefined) {
         try {
-          if (entriesSection) validateImportEntries(entriesSection);
-          previewReplies(entriesSection, repliesSection, false, target);
+          if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
+          previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         } catch (err) {
           printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
           return;
@@ -413,7 +415,7 @@ export async function importData(type: string, file: string, options: ImportOpti
     // no backup behind and rotates none out.
     let replies: ImportedReply[] = [];
     try {
-      if (entriesSection) validateImportEntries(entriesSection);
+      if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
       if (aliasesSection) {
         if (Object.values(aliasesSection).some(v => typeof v !== 'string')) {
           printError('Alias values must all be strings (dot-notation paths).', 'INVALID_INPUT');
@@ -422,7 +424,7 @@ export async function importData(type: string, file: string, options: ImportOpti
         validateImportAliases(aliasesSection);
       }
       if (confirmSection) validateImportConfirm(confirmSection);
-      if (repliesSection) replies = parseRepliesSection(repliesSection);
+      if (repliesSection) replies = parseRepliesSection(repliesSection, includesEncrypted);
     } catch (err) {
       // The file is what is wrong, not the store or the process.
       printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');

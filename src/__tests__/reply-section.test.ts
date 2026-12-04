@@ -6,6 +6,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { computePayloadHash, tryUnwrapImport, wrapExport } from '../utils/envelope';
+import { validateImportEntries } from '../storage';
 import {
   REPLIES_DIR,
   addReplyFiles,
@@ -147,6 +148,13 @@ describe('parseExportedReply / parseRepliesSection', () => {
   it('refuses the [encrypted] placeholder, naming the flag that carries the ciphertext', () => {
     const n = nameFor('arch.api');
     expect(() => parseRepliesSection({ [n]: fileFor({ reply: '[encrypted]' }) })).toThrow(/--include-encrypted/);
+  });
+
+  it('takes a reply that says [encrypted] from a file whose envelope says it carries the ciphertext (#305 F60)', () => {
+    const n = nameFor('arch.api');
+    expect(parseRepliesSection({ [n]: fileFor({ reply: '[encrypted]' }) }, true).map(r => r.file.reply)).toEqual(['[encrypted]']);
+    expect(() => validateImportEntries({ arch: { api: '[encrypted]' } })).toThrow(/masked encrypted placeholders/);
+    expect(() => validateImportEntries({ arch: { api: '[encrypted]' } }, true)).not.toThrow();
   });
 });
 

@@ -62,15 +62,16 @@ export function writtenReplyDir(scope: Scope | undefined): string | undefined {
  * A preview's reply lines, decided as the apply decides them (planReplyImport)
  * but on the store `written` as it stands, and the same as counts for
  * `--json` (#305 F27). Undefined when the import touches no thread. Throws
- * the refusal the apply would give.
+ * the refusal the apply would give; `includesEncrypted` as parseRepliesSection.
  */
 export function previewReplies(
   entriesSection: Record<string, unknown> | undefined,
   repliesSection: Record<string, unknown> | undefined,
   merge: boolean,
   written: 'project' | 'global',
+  includesEncrypted = false,
 ): { add: string[]; remove: string[]; retire: string[]; counts: ReplyPreviewCounts } | undefined {
-  const replies = repliesSection ? parseRepliesSection(repliesSection) : [];
+  const replies = repliesSection ? parseRepliesSection(repliesSection, includesEncrypted) : [];
   const replace = !merge && entriesSection !== undefined;
   if (replies.length === 0 && !replace) return undefined;
   const dir = replyDirOf(written);

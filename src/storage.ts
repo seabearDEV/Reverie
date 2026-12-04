@@ -596,8 +596,12 @@ export function entryStoreOf(scope?: Scope): (key: string) => 'project' | 'globa
  * key — exactly the bug we're trying to catch. This walk uses
  * getOwnPropertyDescriptor to read the actual own-property value, bypassing
  * the inherited accessor.
+ *
+ * `includesEncrypted`: the file's envelope says it carries the ciphertext
+ * (#305 F60), so a value that is `[encrypted]` is that text, not the
+ * export's placeholder, and is not refused. A file with no envelope is.
  */
-export function validateImportEntries(obj: Record<string, unknown>): void {
+export function validateImportEntries(obj: Record<string, unknown>, includesEncrypted = false): void {
   const invalid: string[] = [];
   const masked: string[] = [];
   const nonString: string[] = [];
@@ -622,7 +626,7 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
         // with the literal string, silently destroying every encrypted
         // value. Reject up-front — the user needs to re-export with
         // --include-encrypted to get a restorable file.
-        if (value === '[encrypted]') masked.push(fullKey);
+        if (value === '[encrypted]' && !includesEncrypted) masked.push(fullKey);
         // CodexValue leaves are strings only (#79). Non-string leaves —
         // numbers, booleans, arrays, null — pass structural validation but
         // violate the type contract and would surface as confusing errors

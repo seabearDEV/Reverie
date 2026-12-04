@@ -299,6 +299,59 @@ describe('data import', () => {
   });
 });
 
+// #305 F60 (owner decision 2026-12-04: trust the envelope flag): a value or
+// reply that is literally `[encrypted]` imports from a file that says it
+// carries the ciphertext; a file that does not say so, or has no envelope,
+// is refused as before.
+describe('a value or reply that says [encrypted] (#305 F60)', () => {
+  const LITERAL = '[encrypted]';
+
+  function exportLiteral(): { withFlag: string; masked: string; bare: string } {
+    ok(['set', 'arch.lit', LITERAL]);
+    ok(['reply', 'arch.api', LITERAL]);
+    ok(['data', 'export', 'entries', '-o', out('lit-x.json'), '--include-encrypted']);
+    ok(['data', 'export', 'entries', '-o', out('lit-m.json')]);
+    const file = exported(out('lit-x.json'));
+    fs.writeFileSync(out('lit-bare.json'), JSON.stringify({ entries: file.entries, replies: file.replies }));
+    return { withFlag: out('lit-x.json'), masked: out('lit-m.json'), bare: out('lit-bare.json') };
+  }
+  const repliedLiteral = (proj: string): boolean => listed(repliesOf(proj))
+    .some(n => (JSON.parse(fs.readFileSync(path.join(repliesOf(proj), n), 'utf8')) as { reply: string }).reply === LITERAL);
+
+  it('CLI: preview, merge and a replace with replies take it; a file without the flag, or bare, is refused', () => {
+    const files = exportLiteral();
+    const masked = json(['data', 'import', 'entries', files.masked, '-f'], dst);
+    expect(masked.error?.code).toBe('INVALID_INPUT');
+    expect(masked.error?.message).toMatch(/masked encrypted placeholders at keys: "arch.lit"/);
+    const bare = json(['data', 'import', 'all', files.bare, '-f'], dst);
+    expect(bare.error?.code).toBe('INVALID_INPUT');
+    expect(listed(repliesOf(dst))).toEqual([]);
+
+    expect(ok(['data', 'import', 'entries', files.withFlag, '--preview'], dst)).toContain(`  [add]    arch.lit: ${LITERAL}`);
+    ok(['data', 'import', 'entries', files.withFlag, '-f', '--merge'], dst);
+    expect(ok(['get', 'arch.lit', '-p'], dst)).toBe(`${LITERAL}\n`);
+    expect(repliedLiteral(dst)).toBe(true);
+    // A replace with a replies section is checked before its backup too.
+    ok(['set', 'gone.k', 'v'], dst);
+    ok(['data', 'import', 'entries', files.withFlag, '-f'], dst);
+    expect(rvr(['get', 'gone.k', '-p'], dst).status).toBe(1);
+    expect(ok(['get', 'arch.lit', '-p'], dst)).toBe(`${LITERAL}\n`);
+  });
+
+  it('MCP: the same, from the data the export wrote', async () => {
+    const files = exportLiteral();
+    const s = await server(dst);
+    const masked = await s.call('reverie_import', { type: 'entries', data: fs.readFileSync(files.masked, 'utf8') });
+    expect(masked.isError).toBe(true);
+    const data = fs.readFileSync(files.withFlag, 'utf8');
+    expect(text(await s.call('reverie_import', { type: 'entries', data, preview: true }))).toContain(`  [add]    arch.lit: ${LITERAL}`);
+    const r = await s.call('reverie_import', { type: 'entries', data });
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(ok(['get', 'arch.lit', '-p'], dst)).toBe(`${LITERAL}\n`);
+    expect(repliedLiteral(dst)).toBe(true);
+  });
+});
+
 describe('data import --json returns what the text says (#305 F27)', () => {
   const result = (args: string[]) => {
     const r = rvr(['--json', ...args], dst);
