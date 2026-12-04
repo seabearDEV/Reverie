@@ -45,7 +45,9 @@ export function displayKeys(keys: string[], keyToAliasMap?: Record<string, strin
   const aliasMap = keyToAliasMap ?? buildKeyToAliasMap();
   for (const key of keys) {
     const colorizedPath = colorizePathByLevels(key);
-    const alias = aliasMap[key];
+    // Own properties only: the map is a plain object, and `aliasMap[key]`
+    // for a key named `toString` reads the function it inherits (#305 F21).
+    const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;
     if (alias) {
       console.log(`${colorizedPath} ${color.blue('(' + alias + ')')}`);
     } else {
@@ -62,7 +64,7 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
   const confirmKeys = new Set(Object.entries(loadConfirmKeys()).filter(([, flag]) => flag === true).map(([k]) => k.toLowerCase()));
   Object.entries(entries).forEach(([key, value]) => {
     const colorizedPath = colorizePathByLevels(key);
-    const alias = aliasMap[key];
+    const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;   // #305 F21, as in displayKeys
     const confirmTag = confirmKeys.has(key.toLowerCase()) ? ` ${color.red('[confirm]')}` : '';
     const displayed = isEncrypted(value) ? '[encrypted]' : interpretEscapes(value);
     const lines = displayed.split('\n');

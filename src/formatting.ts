@@ -317,7 +317,9 @@ export function formatTree(
 
     const fullPath = path ? `${path}.${key}` : key;
 
-    const alias = keyToAliasMap[fullPath];
+    // Own properties only: the map is a plain object, and a key named
+    // `toString` would read the function it inherits (#305 F21).
+    const alias = Object.hasOwn(keyToAliasMap, fullPath) ? keyToAliasMap[fullPath] : undefined;
     const aliasDisplay = alias ? ` (${alias})` : '';
 
     if (typeof value === 'object' && value !== null) {
