@@ -35,6 +35,7 @@ import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
 import { HANDOFF_KEY } from './handoff';
+import { foldForDisk } from './keyCollision';
 
 /** The replies directory inside a store. */
 export const REPLIES_DIR = '_replies';
@@ -77,9 +78,16 @@ const SUFFIX_RE = new RegExp(
   '^(\\d{8}T\\d{9}Z)-([nvcq])-(' + COMMITTER_HANDLE_RE.source.slice(1, -1) + ')-([0-9a-f]{6})\\.json$'
 );
 
-/** A key as replies compare it: NFC, lower case. */
+/**
+ * A key as replies compare it: as a disk that folds names does
+ * (foldForDisk), so the spellings one entry file is opened by share one
+ * thread. #305 F42: it was NFC and lower case only, so `ſ`/`s`, `µ`/`μ`
+ * and the like (L63's groups) were two threads of one file, and a clone
+ * of a tree holding both misfiled one key's replies under the other.
+ * foldForDisk splits nothing this joined, so no thread is orphaned.
+ */
 export function foldReplyKey(key: string): string {
-  return key.normalize('NFC').toLowerCase();
+  return foldForDisk(key);
 }
 
 export function isReplyType(t: unknown): t is ReplyType {

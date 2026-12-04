@@ -17,6 +17,7 @@ import {
   parseReplyFile,
   parseReplyFilename,
   readThread,
+  readThreads,
   replyFilename,
   scanReplies,
   serializeReplyFile,
@@ -125,6 +126,16 @@ describe('reply filenames', () => {
   it('folds keys by NFC and case', () => {
     expect(foldReplyKey('Café')).toBe(foldReplyKey('café'));
   });
+
+  it('folds keys as a disk that folds names does (#305 F42)', () => {
+    // ſ meets s and µ meets μ on APFS (foldForDisk); a thread compared them
+    // by NFC and lower case only, so a twin's replies were misfiled.
+    const longS = String.fromCodePoint(0x17f);
+    expect(foldReplyKey(`k.${longS}x`)).toBe(foldReplyKey('k.sx'));
+    expect(foldReplyKey(String.fromCodePoint(0xb5))).toBe(foldReplyKey(String.fromCodePoint(0x3bc)));
+    // Dotless i stays apart, as APFS keeps it.
+    expect(foldReplyKey(String.fromCodePoint(0x131))).not.toBe(foldReplyKey('i'));
+  });
 });
 
 describe('reply files', () => {
@@ -162,6 +173,12 @@ describe('writeReply and readThread', () => {
     expect(fs.statSync(r.path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(fs.readFileSync(r.path, 'utf8'))).toEqual({ reply: 'looks right', type: 'note', meta: { created: T0, by: WHO, agent: 'fable' } });
     expect(readThread(store, 'arch.store')).toEqual({ replies: [r], unreadable: [] });
+  });
+
+  it('a reply written under a spelling the disk folds to the key is in its thread (#305 F42)', () => {
+    const r = writeReply(store, { key: `k.${String.fromCodePoint(0x17f)}x`, type: 'note', text: 'to the long s', by: WHO, now: T0 });
+    expect(readThread(store, 'k.sx').replies).toEqual([r]);
+    expect(readThreads(store, ['k.sx']).replies).toEqual([r]);
   });
 
   it('lists a thread oldest first by the filename time, whatever the order on disk', () => {
