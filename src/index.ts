@@ -134,6 +134,25 @@ reverie
         process.exitCode = 1;
         return;
       }
+      // #305 F62: the pairs are written with --force and -G alone, so any
+      // other flag was dropped without a word: --encrypt stored plain text,
+      // --confirm left the entry ungated. Refused before any pair is written,
+      // as --fold is; one `key=value` pair takes this path too.
+      const dropped: [boolean, string, string][] = [
+        [Boolean(options.encrypt), '--encrypt', 'set <key> <value> --encrypt'],
+        [options.alias !== undefined, '--alias', 'set <key> <value> --alias <name>'],
+        [options.confirm === true, '--confirm', 'set <key> <value> --confirm'],
+        [options.confirm === false, '--no-confirm', 'set <key> --no-confirm'],
+        [Boolean(options.prompt), '--prompt', 'set <key> --prompt'],
+        [Boolean(options.show), '--show', 'set <key> --prompt --show'],
+        [options.passwordFile !== undefined, '--password-file', 'set <key> <value> --encrypt --password-file <path>'],
+      ];
+      const refused = dropped.find(([given]) => given);
+      if (refused) {
+        printError(`${refused[1]} takes one entry, not key=value pairs: set it on its own, \`${refused[2]}\`.`, 'INVALID_INPUT');
+        process.exitCode = 1;
+        return;
+      }
       const pairs = [key, ...valueArray];
       // #202: the unresolved-reference check runs once, over every pair
       // stored, after the last one — a pair may refer to a later pair. It
@@ -171,6 +190,9 @@ reverie
             return result;
           }
         );
+      }
+      if (options.clear) {
+        process.stdout.write('\x1b[2J\x1b[3J\x1b[H');
       }
       return;
     }

@@ -588,6 +588,36 @@ describe('CLI JSON envelope (#117)', () => {
     expect(parse(run('--json get rows.d2').stdout).result).toEqual({ 'rows.d2': '2' });
   });
 
+  // #305 F62: the key=value form wrote with --force and -G alone and dropped
+  // every other flag without a word: --encrypt stored plain text, --confirm
+  // left the entry ungated, -a made no alias. Each is refused before any pair
+  // is written, as --fold is; a single pair takes the same path.
+  it.each([
+    ['--encrypt', '-e'],
+    ['--alias', '-a rows.fal'],
+    ['--confirm', '--confirm'],
+    ['--no-confirm', '--no-confirm'],
+    ['--prompt', '-p'],
+    ['--show', '-s'],
+    ['--password-file', '--password-file /nonexistent'],
+  ])('a key=value set refuses %s, writing nothing', (flag, args) => {
+    for (const pairs of ['rows.f1=1 rows.f2=2', 'rows.f1=1']) {
+      const { stdout, status } = run(`--json set ${pairs} ${args}`);
+      expect(status, pairs).toBe(1);
+      const env = parse(stdout);
+      expect(env.error.code, pairs).toBe('INVALID_INPUT');
+      expect(env.error.message, pairs).toContain(`${flag} takes one entry, not key=value pairs`);
+      expect(parse(run('--json get rows.f1').stdout).error?.code, pairs).toBe('NOT_FOUND');
+    }
+    expect(parse(run('--json alias list').stdout).result.aliases).not.toHaveProperty(['rows.fal']);
+  });
+
+  it('a key=value set still clears the screen with -c (#305 F62)', () => {
+    const { stdout, status } = run('set rows.g1=1 rows.g2=2 -c');
+    expect(status).toBe(0);
+    expect(stdout.endsWith('\x1b[2J\x1b[3J\x1b[H')).toBe(true);
+  });
+
   it('a batch --json set names an unreadable store file once, not once per pair', () => {
     // Every call adds a warning per unreadable file; a batch runs one call
     // per pair into the same envelope.
