@@ -82,7 +82,7 @@ Where nothing can prompt, `--password-file <path>` reads the password from the f
 ```bash
 rvr data export all -o backup.json            # entries, threads, aliases and flags in one file
 rvr data import all backup.json --preview     # what an import would change
-rvr data import all backup.json --merge       # add and update; remove nothing
+rvr data import all backup.json --merge       # add and update; remove only replies newer ones supersede
 rvr data import all backup.json               # replace the store with the file
 rvr data reset entries                        # empty the store's entries (asks first)
 ```

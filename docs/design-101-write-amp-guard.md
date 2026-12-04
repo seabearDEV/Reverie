@@ -41,6 +41,8 @@ When the guard trips, the MCP `codex_set` response keeps its normal success body
 warning: "this key has been written 3 times in this session (first write: 12m ago) — consider whether the entry has stabilized. See conventions.seedDensity for the seed-vs-scratch distinction."
 ```
 
+Amended 2026-12-04 ([#305](https://github.com/seabearDEV/reverie/issues/305) F33): `conventions.seedDensity` is an entry only Reverie's own store holds, so in any other store the pointer led nowhere. The warning now states the principle in its place: `… consider whether the entry has stabilized. An entry should carry what a model could not infer (paths, identifiers, decisions), not working notes.` `rvr lint --seed-quality` did the same and changed the same way.
+
 Format goal: name the count, name the time-since-first-write, point at the relevant convention. Three pieces of information, one short sentence, no command suggestions (the agent already knows what to do — the guard is a nudge, not a fix-recipe).
 
 ## Algorithm
@@ -154,7 +156,7 @@ Integration tests on `codex_set` MCP handler:
 - 3rd `codex_rename` of `test.key` → no warning (rename is out of scope).
 
 Manual verification:
-- Reproduce a 5-rewrite sequence on a development store. Inspect the response on writes 3-5 to confirm the warning text reads cleanly and points at `conventions.seedDensity`.
+- Reproduce a 5-rewrite sequence on a development store. Inspect the response on writes 3-5 to confirm the warning text reads cleanly and points at `conventions.seedDensity` (since #305 F33: states the principle instead).
 
 ## Implementation sequencing (combined #100 + #101 PR)
 
@@ -173,7 +175,7 @@ After this lands, **#103** (tier semantics docs) becomes unblocked — both #100
 
 ## Addendum: the handoff is exempt (v1.4.0)
 
-`context.next_session` is not counted and never warns. The guard exists to catch a seed being used as scratch space; the handoff is ephemeral state that is replaced, not accumulated, and `conventions.seedDensity` — the entry the warning points at — already carves it out (#91). The case stayed rare while only MCP sessions carried a window. Session detection (#207) put every Claude Code CLI session behind the guard, and a session that keeps its handoff current rewrites it more than twice in 30 minutes.
+`context.next_session` is not counted and never warns. The guard exists to catch a seed being used as scratch space; the handoff is ephemeral state that is replaced, not accumulated, and `conventions.seedDensity` — the entry the warning pointed at until #305 F33 — already carves it out (#91). The case stayed rare while only MCP sessions carried a window. Session detection (#207) put every Claude Code CLI session behind the guard, and a session that keeps its handoff current rewrites it more than twice in 30 minutes.
 
 - **One key, exact match.** `isWriteAmpExempt` in `src/utils/writeAmp.ts` holds `HANDOFF_KEY` and nothing else: no prefix match, no `context.*`, no config knob. A second exempt key needs the same argument the handoff has.
 - **Checked in two places.** `recordWrite` covers the MCP server and the per-process CLI path. `recordCliWrite` checks again because a shared CLI session runs `pruneAndRecord` against the state file directly, and that function takes no key. The early return there also skips the guard's own locked update of the state file; the same invocation still updates the file once, for miss-path tracking.

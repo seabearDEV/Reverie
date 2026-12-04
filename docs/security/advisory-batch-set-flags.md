@@ -35,7 +35,7 @@ On affected versions, set an entry with `--encrypt` or `--confirm` only in the `
 
 ## Remediation
 
-After upgrading, look for entries that were set in the `key=value` form with `--encrypt`: `rvr get <key>` shows such a value in plain text where an encrypted one shows a password prompt. Treat any such value as exposed (rotate it, and remove it from git history if it was committed), then set it again with `rvr set <key> <value> --encrypt`. Check `rvr confirm list` for every command you meant to gate.
+After upgrading, look for entries that were set in the `key=value` form with `--encrypt`: `rvr get <key>` shows such a value in plain text where an encrypted one shows `[encrypted]`. Treat any such value as exposed (rotate it, and remove it from git history if it was committed), then set it again with `rvr set <key> <value> --encrypt`. Check `rvr confirm list` for every command you meant to gate.
 
 ## Patches
 

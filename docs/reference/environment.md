@@ -7,8 +7,8 @@ All are optional. `rvr info` shows the data directory and project store in use, 
 | Variable | What it does | Default |
 |---|---|---|
 | `RVR_DATA_DIR` | The global data directory: the global store (`store/`), `config.json`, the audit and telemetry logs, session state. Must be an absolute path; a relative one is an error. | `~/.reverie` |
-| `RVR_PROJECT` | The project store to use: a `.reverie/` directory, or the directory holding one. When it names nothing, commands fail rather than search from the working directory. | unset: search upward from the working directory |
-| `RVR_PROJECT_DIR` | For `rvr mcp-server`: the directory the server takes as its project root, as `--cwd <dir>` does. `RVR_PROJECT` takes precedence. | unset |
+| `RVR_PROJECT` | The project store to use: a `.reverie/` directory, or the directory holding one. When it names nothing, commands fail rather than search from the working directory. It is also how to use a store the search passes over (see [Project and global stores](../concepts/stores.md#when-there-is-no-project)). | unset: search upward from the working directory |
+| `RVR_PROJECT_DIR` | For `rvr mcp-server`: the directory the server takes as its project root, as `--cwd <dir>` does. `RVR_PROJECT` takes precedence over it, and it over the workspace roots the MCP client reports. | unset |
 | `RVR_NO_PROJECT` | Any non-empty value turns project lookup off: reads use the global store, and a write needs `-G`. | unset |
 
 ## Agents and sessions
