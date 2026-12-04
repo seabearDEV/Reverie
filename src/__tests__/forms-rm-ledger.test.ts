@@ -19,9 +19,10 @@ import fs from 'fs';
 import path from 'path';
 import { flattenObject } from '../utils/objectPath';
 import { removeValue, setValue, setValueWithMeta, validateImportEntries } from '../storage';
+import * as keyCollision from '../utils/keyCollision';
 import { KeyCollisionError } from '../utils/keyCollision';
 import { StoreUnreadableError } from '../utils/unreadable';
-import { useTempGlobalStore, onDisk, seed } from './helpers/interleave';
+import { useTempGlobalStore, onDisk, otherProcess, seed } from './helpers/interleave';
 
 const tmp = useTempGlobalStore();
 
@@ -165,7 +166,12 @@ describe('#305 L61 (review F1): a twin in the other form whose file cannot be re
     fs.writeFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), CONFLICT);
     // Refused where the disk keeps both forms ('form') and where it folds them
     // (the path opens the conflicted file, which the store will not replace).
-    expect(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).toThrow();
+    // #305 F40: refused for that reason, not another.
+    if (keepsBothForms()) {
+      expect(collisionOf(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).collision.kind).toBe('form');
+    } else {
+      expect(() => setValueWithMeta(`k.${NFD}`, 'two', 'global', { confirm: true })).toThrow(StoreUnreadableError);
+    }
     expect(cafeFiles()).toEqual([`k.${NFC}.json`]);
     expect(fs.readFileSync(path.join(tmp.storeDir, `k.${NFC}.json`), 'utf8')).toBe(CONFLICT);
     expect(onDisk().confirm).toEqual({});
@@ -225,5 +231,23 @@ describe('#305 L62: rm decides about unreadable entries under the key under its 
     const d = onDisk();
     expect(flattenObject(d.entries)).toEqual({});
     expect(d.aliases).toEqual({ nb: 'nsx.b' });
+  });
+});
+
+describe('#305 F40 (#336 review F2): one fold index per write', () => {
+  it('a write of N new keys into a store of M folds about M + 2N keys, not N × M', () => {
+    const stored = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`old.k${i}`, 'v']));
+    seed({ entries: stored as never });
+    const added = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`new.k${i}`, 'v']));
+    const spy = vi.spyOn(keyCollision, 'foldForDisk');
+    try {
+      otherProcess().save({ entries: { ...stored, ...added } as never, aliases: {}, confirm: {} });
+      // An index per key would be about 20,000 calls.
+      expect(spy.mock.calls.length).toBeGreaterThan(0);
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(201 + 3 * 100);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(Object.keys(flattenObject(onDisk().entries))).toHaveLength(301);
   });
 });
