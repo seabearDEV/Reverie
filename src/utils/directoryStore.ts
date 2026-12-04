@@ -873,7 +873,9 @@ export function createDirectoryStore(
       }
       throw err;
     }
-    if (cached?.mtimeMs === stat.mtimeMs) {
+    // #305 F86: one recorded as a file the store cannot read is read again:
+    // `chmod` repairs it without moving its mtime.
+    if (cached?.mtimeMs === stat.mtimeMs && cached.unreadable?.reason !== 'read') {
       return cached;
     }
     const { data, unreadable } = readSidecar<T>(filePath, kind);
@@ -920,8 +922,12 @@ export function createDirectoryStore(
       if (u.file.reason === 'read') return true;
       recorded.push([u.file.path, u.mtimeMs]);
     }
-    if (aliasesCache?.unreadable) recorded.push([aliasesCache.unreadable.path, aliasesCache.mtimeMs]);
-    if (confirmCache?.unreadable) recorded.push([confirmCache.unreadable.path, confirmCache.mtimeMs]);
+    for (const cache of [aliasesCache, confirmCache]) {
+      if (!cache?.unreadable) continue;
+      // #305 F86: so does a sidecar's.
+      if (cache.unreadable.reason === 'read') return true;
+      recorded.push([cache.unreadable.path, cache.mtimeMs]);
+    }
     for (const [filePath, mtimeMs] of recorded) {
       try {
         if (fs.lstatSync(filePath).mtimeMs !== mtimeMs) return true;
