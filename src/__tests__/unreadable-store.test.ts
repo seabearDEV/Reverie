@@ -2,6 +2,7 @@
 // an absence. Store-layer and vocabulary tests; the command surfaces are in
 // unreadable-cli.test.ts and mcp-integration.test.ts.
 
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -486,7 +487,16 @@ describe('messages', () => {
       try {
         expect(displayPath(inCwd)).toBe(inCwd);
         // From the root the store's work tree is not the cwd's: `git -C` (#305 F51).
-        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git -C ${path.dirname(inCwd)} add ./k.json`);
+        // A work tree of its own, so this holds outside a git checkout too.
+        const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-unreadable-tree-'));
+        try {
+          expect(spawnSync('git', ['init', '-q', tree]).status).toBe(0);
+          const inTree = path.join(tree, '.reverie', 'k.json');
+          fs.mkdirSync(path.dirname(inTree));
+          expect(resolutionHint({ kind: 'entry', path: inTree, key: 'k', reason: 'conflict' })).toContain(`git -C ${path.dirname(inTree)} add ./k.json`);
+        } finally {
+          fs.rmSync(tree, { recursive: true, force: true });
+        }
       } finally {
         cwd.mockRestore();
       }
