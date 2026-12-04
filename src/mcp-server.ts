@@ -1701,6 +1701,10 @@ server.tool(
 
       // Preview mode: compute diff and return without modifying data
       if (preview) {
+        // #305 F29: resolved as the apply resolves it, outside the try that
+        // relabels errors INVALID_INPUT: an unscoped preview outside a
+        // project refuses (PROJECT_UNRESOLVED) as its apply does.
+        const previewed = resolveScopeForWrite(scope);
         let replyPreview: { add: string[]; remove: string[] } | undefined;
         // Validate the raw input the same way the apply path does, so a
         // preview never says "here's what would change" for an import
@@ -1717,15 +1721,14 @@ server.tool(
           // #279: an alias the apply would refuse, refused here too —
           // checked against the store the import writes, as it stands.
           if (aliasesSection) {
-            const written = getEffectiveScope(scope);
             assertImportedAliasesFree({ entries: entriesSection, aliases: aliasesSection }, !!merge, {
-              entries: () => loadData(written),
-              aliases: () => loadAliases(written),
-              otherEntryKeys: () => otherStoreEntryKeys(written),
+              entries: () => loadData(previewed),
+              aliases: () => loadAliases(previewed),
+              otherEntryKeys: () => otherStoreEntryKeys(previewed),
             });
           }
           // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, getEffectiveScope(scope));
+          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, previewed);
         } catch (err) {
           // The data is what is wrong, not the store: INVALID_INPUT, as the
           // CLI reports a file that fails the same checks.
@@ -1766,7 +1769,6 @@ server.tool(
 
         // #305 L37: every section is diffed against the store the import
         // writes, never the merged view (see the CLI's showImportPreview).
-        const previewed = getEffectiveScope(scope);
         if (entriesSection) {
           const importObj = expandFlatKeys(entriesSection);
           const currentFlat = flattenObject(loadData(previewed));

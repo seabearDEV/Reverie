@@ -340,6 +340,11 @@ export async function importData(type: string, file: string, options: ImportOpti
 
     // Preview mode: show diff without modifying data
     if (options.preview) {
+      // #305 F29: the store the apply writes, resolved as the apply resolves
+      // it, before the try below that calls every error the file's fault:
+      // outside a project an unscoped preview refuses (PROJECT_UNRESOLVED)
+      // as its apply does, instead of diffing the file against the global store.
+      const previewed = resolveScopeForWrite(scope);
       let replyPreview: { add: string[]; remove: string[] } | undefined;
       // Validate raw input the same way the apply path does. Pre-fix the
       // preview silently dropped bad keys via flattenObject's prototype-
@@ -355,21 +360,20 @@ export async function importData(type: string, file: string, options: ImportOpti
         // #279: an alias the apply would refuse, refused here too — checked
         // against the store the import writes, as it stands.
         if (aliasesSection) {
-          const written = getEffectiveScope(scope);
           assertImportedAliasesFree({ entries: entriesSection, aliases: aliasesSection }, !!options.merge, {
-            entries: () => loadData(written),
-            aliases: () => loadAliases(written),
-            otherEntryKeys: () => otherStoreEntryKeys(written),
+            entries: () => loadData(previewed),
+            aliases: () => loadAliases(previewed),
+            otherEntryKeys: () => otherStoreEntryKeys(previewed),
           });
         }
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, getEffectiveScope(scope));
+        replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed);
       } catch (err) {
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
         return;
       }
-      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, getEffectiveScope(scope), replyPreview);
+      showImportPreview({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, !!options.merge, previewed, replyPreview);
       return;
     }
 
