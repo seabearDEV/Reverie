@@ -1897,9 +1897,12 @@ export function migrateFileToDirectory(
     } catch { /* no directory yet: take the lock and look again */ }
   }
   assertNotTestCheckout(newDirPath);   // #274: the lock, the directory, the backup
+  // #305 F11: with a legacy file there to migrate, wait as a store write
+  // does. The default 31 ms gave up on a lock another process's migration
+  // held (LockTimeoutError), and the caller ran with no project.
   return withFileLock(getStoreLockKey(newDirPath), () =>
     migrateFileToDirectoryLocked(oldFilePath, newDirPath)
-  );
+  , STORE_LOCK_WAIT_MS);
 }
 
 /**

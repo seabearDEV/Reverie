@@ -125,3 +125,34 @@ describe('a store put in place between the directory lookup and the full one (st
     expect(getValue('k')).toBe('GLOBAL');
   });
 });
+
+// #305 F11 (third cause, found fixing the two above): a process that found
+// the legacy file waited only the default 31 ms for the lock another
+// process's migration held, gave up (LockTimeoutError) and ran with no
+// project. With a legacy file there to migrate, it waits as a store write
+// does (STORE_LOCK_WAIT_MS), then finds the store in place.
+describe('a migration waits for one another process holds (#305 F11)', () => {
+  it('a lookup that meets a held migration lock waits for it, and finds the project', async () => {
+    const { spawn } = await import('child_process');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-migration-wait-')));
+    try {
+      const home = path.join(root, 'home'), data = path.join(root, 'data'), proj = path.join(root, 'proj');
+      for (const d of [home, data, proj]) fs.mkdirSync(d);
+      const env: Record<string, string | undefined> = { ...process.env, HOME: home, RVR_DATA_DIR: data };
+      for (const n of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'RVR_DISABLE_LOCKING']) delete env[n];
+      fs.writeFileSync(path.join(proj, '.codexcli.json'), JSON.stringify({ entries: { k: 'project value' }, aliases: {}, confirm: {} }));
+      // The other process's migration: the store's lock, held for 300 ms.
+      const lock = `${path.join(proj, '.reverie')}.lock`;
+      fs.writeFileSync(lock, '999999');
+      const child = spawn('bun', [path.resolve('dist/index.js'), 'get', 'k', '-p'], { cwd: proj, env: env as NodeJS.ProcessEnv });
+      let out = '';
+      child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
+      setTimeout(() => fs.rmSync(lock, { force: true }), 300);
+      const code = await new Promise<number | null>(res => child.on('close', res));
+      expect({ code, out: out.trim() }).toEqual({ code: 0, out: 'project value' });
+      expect(fs.statSync(path.join(proj, '.reverie')).isDirectory()).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
