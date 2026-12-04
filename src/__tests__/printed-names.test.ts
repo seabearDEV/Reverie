@@ -328,3 +328,67 @@ describe('confirm remove names an alias target spelled (#305 F83)', () => {
     expect(json(['confirm', 'remove', 't']).error?.message).toContain(`'${ESCAPED}' may still require confirmation`);
   }, SLOW_TEST_MS);
 });
+
+// #305 F107: a reference name is taken from a stored value, which a clone
+// ships, and the messages about one printed it raw: the warning that
+// `${name}` reaches no key, and run's "Interpolation failed" and "Exec
+// interpolation failed". Spelled as F83 spells a name; `--json` raw.
+describe('a reference name from a stored value is spelled (#305 F107)', () => {
+  const SOH = ch(1);
+  const REF = `zz${ESC}[2Jboo`;
+  const REF_SPELLED = "$'${zz\\x1b[2Jboo}'";
+  const ESCAPED_REF_SPELLED = "$'\\x5c${zz\\x1b[2Jboo}'";
+  const lineWith = (out: string, text: string) => out.split(NL).find(l => l.includes(text)) ?? '';
+
+  beforeEach(() => {
+    expect(rvr(['set', 'k.v', `\${${REF}}`]).status).toBe(0);
+    expect(rvr(['set', 'cmd.r', `echo $(cmd.x${SOH})`]).status).toBe(0);
+    expect(rvr(['set', 'cmd.s', `echo \${miss${ESC}}`]).status).toBe(0);
+  });
+
+  it("the unresolved-reference warning, from set and get; --json keeps the name", () => {
+    const warning = `'k.v' refers to ${REF_SPELLED}, which is not a stored key. Its value is returned as written. `
+      + `If that is literal text, store it escaped: ${ESCAPED_REF_SPELLED}.`;
+    const set = rvr(['set', 'k.v', `\${${REF}}`]);
+    expect(set.stdout + set.stderr).toContain(warning);
+    expect(rawControls(set.stdout + set.stderr)).toEqual([]);
+    const get = rvr(['get', 'k.v']);
+    expect(lineWith(get.stdout + get.stderr, 'refers to')).toBe(`warning: ${warning}`);
+    expect(json(['get', 'k.v']).warnings?.[0]?.message).toContain(`refers to \${${REF}}, which`);
+  }, SLOW_TEST_MS);
+
+  it('lint lists it spelled; --json keeps the name', () => {
+    const lint = rvr(['lint']);
+    const line = lineWith(lint.stdout, "'k.v' refers to");
+    expect(line).toContain(`'k.v' refers to ${REF_SPELLED}, which is not a stored key.`);
+    expect(rawControls(line)).toEqual([]);
+    expect(JSON.stringify(json(['lint']).result)).toContain(JSON.stringify(`'k.v' refers to \${${REF}}, which`).slice(1, -1));
+  }, SLOW_TEST_MS);
+
+  it('run: "Exec interpolation failed" and "Interpolation failed"; --json keeps the name', () => {
+    const exec = rvr(['run', 'cmd.r', '--yes']);
+    expect(exec.status).toBe(1);
+    const execLine = lineWith(exec.stderr, 'interpolation failed');
+    expect(execLine).toContain("Exec interpolation failed: $'cmd.x\\x01' not found");
+    expect(rawControls(execLine)).toEqual([]);
+    const missing = rvr(['run', 'cmd.s', '--yes']);
+    expect(missing.status).toBe(1);
+    const missingLine = lineWith(missing.stderr, 'Interpolation failed');
+    expect(missingLine).toContain("Interpolation failed: $'miss\\x1b' not found");
+    expect(rawControls(missingLine)).toEqual([]);
+    expect(json(['run', 'cmd.r', '--yes']).error?.message).toBe(`Exec interpolation failed: "cmd.x${SOH}" not found`);
+  }, SLOW_TEST_MS);
+
+  it('over MCP: reverie_get and reverie_run', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join(NL);
+    const get = await text('reverie_get', { key: 'k.v' });
+    expect(lineWith(get, 'refers to')).toContain(`refers to ${REF_SPELLED}, which is not a stored key.`);
+    expect(rawControls(lineWith(get, 'refers to'))).toEqual([]);
+    for (const [key, line] of [['cmd.r', "Exec interpolation failed: $'cmd.x\\x01' not found"], ['cmd.s', "Interpolation failed: $'miss\\x1b' not found"]]) {
+      const out = await text('reverie_run', { key, force: true });
+      expect(out, key).toContain(line);
+      expect(rawControls(lineWith(out, 'nterpolation failed')), key).toEqual([]);
+    }
+  }, SLOW_TEST_MS);
+});

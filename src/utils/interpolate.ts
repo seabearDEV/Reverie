@@ -6,6 +6,23 @@ import { flattenObject } from './objectPath';
 import { isEncrypted } from './crypto';
 import { StoreUnreadableError } from './unreadable';
 import { CodexValue } from '../types';
+import { printableName } from './keyCollision';
+
+/**
+ * #305 F107: a reference name, taken from a stored value, as a message
+ * quotes it: "name", or `$'…'` (F83) for one holding a control character,
+ * which printed raw made lines and terminal escapes of its own. JSON output
+ * keeps it as it is.
+ */
+function quotedRef(name: string): string {
+  const printed = printableName(name);
+  return printed === name ? `"${name}"` : printed;
+}
+
+/** #305 F107: `${name}` as a warning writes the reference, spelled as quotedRef spells a name. */
+function refText(name: string, escaped = false): string {
+  return printableName(`${escaped ? '\\' : ''}$` + `{${name}}`);
+}
 
 const MAX_DEPTH = 10;
 
@@ -90,7 +107,7 @@ function lookUp(name: string, from: EntryStore, trace: ReferenceTrace | undefine
   const at = `${from}:${name}`;
   let found = trace?.lookups.get(at);
   if (replay && found === undefined) {
-    throw new Error(`Interpolation refused: "${name}" was not looked up when the run was checked`);
+    throw new Error(`Interpolation refused: ${quotedRef(name)} was not looked up when the run was checked`);
   }
   if (found === undefined) {
     try {
@@ -267,13 +284,13 @@ export function unresolvedWarning(key: string, u: UnresolvedOnRead): string {
   if (u.ref === undefined) {
     return u.via === undefined
       ? `'${key}' ${u.why}. ${tail}`
-      : `'${key}' refers to \${${u.via}}, which ${u.why}. ${tail}`;
+      : `'${key}' refers to ${refText(u.via)}, which ${u.why}. ${tail}`;
   }
   if (u.via !== undefined) {
-    return `'${key}' refers to \${${u.via}}, which leads to \${${u.ref}}, and that ${u.why}. ${tail}`;
+    return `'${key}' refers to ${refText(u.via)}, which leads to ${refText(u.ref)}, and that ${u.why}. ${tail}`;
   }
-  return `'${key}' refers to \${${u.ref}}, which ${u.why}. ${tail} `
-    + `If that is literal text, store it escaped: \\\${${u.ref}}.`;
+  return `'${key}' refers to ${refText(u.ref)}, which ${u.why}. ${tail} `
+    + `If that is literal text, store it escaped: ${refText(u.ref, true)}.`;
 }
 
 /** What follows the warnings a listing prints, when more entries than it names hold an unresolved reference. */
@@ -377,17 +394,17 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
       // Strict: the user opted in to fail-loud by writing `:?`. If we
       // returned the raw template here, the loudness would be silent.
       // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- empty string should also use generic message
-      throw new StrictInterpolationError(modValue || `"${name}" is required but not set`);
+      throw new StrictInterpolationError(modValue || `${quotedRef(name)} is required but not set`);
     }
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" not found`, ref, 'missing');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} not found`, ref, 'missing');
   }
 
   if (typeof resolved !== 'string') {
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" is not a string value`, ref, 'not-a-value');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} is not a string value`, ref, 'not-a-value');
   }
 
   if (isEncrypted(resolved)) {
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" is encrypted`, ref, 'encrypted');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} is encrypted`, ref, 'encrypted');
   }
 
   if (maxDepth <= 0) {
@@ -447,17 +464,17 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
     // Collect mode (#158): a missing exec ref is not fatal — we are only
     // enumerating keys for the gate, not producing a command.
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" not found`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} not found`);
   }
 
   if (typeof resolved !== 'string') {
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" is not a string value`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} is not a string value`);
   }
 
   if (isEncrypted(resolved)) {
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" is encrypted`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} is encrypted`);
   }
 
   if (maxDepth <= 0) {
@@ -493,7 +510,7 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
     // the original error would let any handler that inspects the cause chain
     // surface command output the message intentionally withholds.
     // eslint-disable-next-line preserve-caught-error
-    throw new Error(`Exec interpolation failed: "${ref}" exited with code ${code}`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} exited with code ${code}`);
   }
   // Trailing newlines go, as the shell's own $(...) drops them.
   const result = stdout.replace(/\n+$/, '');
@@ -506,7 +523,7 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
   const syntax = SHELL_SYNTAX.exec(result);
   if (syntax) {
     const shown = syntax[0] === '\n' ? 'a newline' : `'${syntax[0]}'`;
-    throw new Error(`Exec interpolation refused: "${ref}" printed shell syntax (${shown}); pasted into the command, its output would run as code`);
+    throw new Error(`Exec interpolation refused: ${quotedRef(ref)} printed shell syntax (${shown}); pasted into the command, its output would run as code`);
   }
   execCache.set(id, result);
   return result;
@@ -665,7 +682,7 @@ export function interpolate(
             // without running it. Refuse it on the paths that run commands.
             // An empty span counts: in collect mode a nested exec yields ''.
             if (substituted.some(([s, e]) => s <= close && e >= i + 2)) {
-              throw new Error(`Exec interpolation refused: "${result.slice(i, close + 1)}" takes its key from a \${…} reference; write the key itself`);
+              throw new Error(`Exec interpolation refused: ${quotedRef(result.slice(i, close + 1))} takes its key from a \${…} reference; write the key itself`);
             }
             // noExec (#158): enter the ref to enumerate keys for the confirm
             // gate, but resolveExecRef skips execSync in that mode.
