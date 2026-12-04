@@ -1,0 +1,7 @@
+{
+  "value": "Bun versions and stdout pipes (2026-12-03, #305 L64). CI and release take setup-bun's LATEST Bun (no pin; 1.4.5 that day); scripts/sea-build.js refuses bun < 1.4.3, since a binary carries its compiler's runtime. Before 1.4.3, once anything read process.stdout, console.log dropped what a full pipe refused (a lagging reader got 65,536 bytes, exit 0; fixed by oven-sh/bun#43868). LESSON: a runtime bug reproduced on a local Bun, check on CI's Bun before working around it; L64's console.log-through-the-stream workaround broke 1.4.5 (EPIPE on early close) and was reverted. On 1.4.x a stream write (process.stdout.write, so --json envelopes) past the pipe buffer, to a reader that closes early, dies with an unhandled EPIPE and exit 1 (F45); console output stays quiet. Test pipes with a LATE reader, `| (sleep 1; cat)`: `| wc -c` keeps up with output written a line at a time. Run code on an old Bun without a download: BUN_BE_BUN=1 <1.3.0 rvr binary> dist/index.js (it embeds 1.3.14). See [[context.bunSpawnEnv]], [[context.bunTestCompat]].",
+  "meta": {
+    "created": 1796343794658,
+    "updated": 1796343794658
+  }
+}
