@@ -2071,6 +2071,7 @@ import {
   handoffGetHint,
   openQuestionsFor,
   emptyPageLines,
+  handoffThreadLine,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -2139,8 +2140,9 @@ server.tool(
       });
 
       // #305 F75: a page the budget emptied is no empty store: its notices and footer say what was shed.
-      if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
-        && payload.questionLines.length === 0 && payload.shed.length === 0 && payload.demoted.length === 0) {
+      const nothingListed = !payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0
+        && payload.unreadable.length === 0 && payload.questionLines.length === 0;
+      if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
         // #305 F55, F63: a store that holds something says what, and is no miss.
         const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
         return textResponse(`${headerLine}\n\n${empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'}`);
@@ -2199,6 +2201,10 @@ server.tool(
         lines.push('');
         lines.push(...notices);
       }
+
+      // #305 F75: a page the budget emptied still names the handoff thread with no post (F55).
+      const thread = nothingListed ? handoffThreadLine(effectiveScope, MCP_HINTS) : undefined;
+      if (thread !== undefined) lines.push('', thread);
 
       const footer = formatContextFooter(payload, MCP_HINTS);
       if (footer) {

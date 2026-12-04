@@ -901,15 +901,8 @@ export function formatContextSizeReport(report: ContextSizeReport): string {
  */
 export function emptyPageLines(flat: Record<string, string>, tier: ContextTier, scope: Scope | undefined, hints: SurfaceHints): string[] {
   const lines: string[] = [];
-  try {
-    const t = threadSummariesOf(handoffStoreOf(scope)).get(foldReplyKey(HANDOFF_KEY));
-    if (t !== undefined && t.count > 0) {
-      const replies = t.count === 1 ? '1 reply: open it' : `${t.count} replies: open them`;
-      lines.push(`${HANDOFF_KEY} has no post, and ${replies} with ${handoffGetHint(hints, scope)}.`);
-    }
-  } catch (err) {
-    debug(`no handoff thread line: ${String(err)}`);
-  }
+  const thread = handoffThreadLine(scope, hints);
+  if (thread !== undefined) lines.push(thread);
   if (tier === 'essential') {
     const pinned = resolvePinnedNamespaces(flat);
     const keys = Object.keys(flat);
@@ -919,6 +912,23 @@ export function emptyPageLines(flat: Record<string, string>, tier: ContextTier, 
     }
   }
   return lines;
+}
+
+/**
+ * The line naming the handoff thread when the page shows no banner (#305
+ * F55): `context.next_session has no post, and 1 reply: open it with …`.
+ * Undefined when the thread has no reply. Never fails the bootstrap.
+ */
+export function handoffThreadLine(scope: Scope | undefined, hints: SurfaceHints): string | undefined {
+  try {
+    const t = threadSummariesOf(handoffStoreOf(scope)).get(foldReplyKey(HANDOFF_KEY));
+    if (t === undefined || t.count === 0) return undefined;
+    const replies = t.count === 1 ? '1 reply: open it' : `${t.count} replies: open them`;
+    return `${HANDOFF_KEY} has no post, and ${replies} with ${handoffGetHint(hints, scope)}.`;
+  } catch (err) {
+    debug(`no handoff thread line: ${String(err)}`);
+    return undefined;
+  }
 }
 
 // ── What a merge left in the store (#305 L42, L44) ───────────────────
@@ -1014,8 +1024,9 @@ export function showContext(options: ContextOptions = {}): void {
   });
 
   // #305 F75: a page the budget emptied is no empty store: its notices and footer say what was shed.
-  if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
-    && payload.questionLines.length === 0 && payload.shed.length === 0 && payload.demoted.length === 0) {
+  const nothingListed = !payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0
+    && payload.unreadable.length === 0 && payload.questionLines.length === 0;
+  if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
     if (!options.plain) {
       const lines = emptyPageLines(flat, tier, scope, hints);
       console.log(color.gray(lines.length > 0 ? lines.join('\n') : `No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
@@ -1124,6 +1135,13 @@ export function showContext(options: ContextOptions = {}): void {
     for (const n of notices) {
       console.log(options.plain ? n : color.yellow(n));
     }
+  }
+
+  // #305 F75: a page the budget emptied still names the handoff thread with no post (F55).
+  const thread = nothingListed ? handoffThreadLine(scope, hints) : undefined;
+  if (thread !== undefined) {
+    console.log('');
+    console.log(options.plain ? thread : color.gray(thread));
   }
 
   const footer = formatContextFooter(payload, hints);

@@ -555,6 +555,32 @@ describe('a front page with nothing to list says what the store holds (#305 F55,
     expect(rows().map(r => r.hit)).toEqual([true]);
   });
 
+  it('a page the budget emptied still names the handoff thread with no post, after the notices (#305 F75, F55)', async () => {
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    expect(rvr(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
+    const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
+    const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
+      + `Increase bootstrap_max_response_bytes (${BIN} config set) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]`;
+    const page = `\n${trimmed}\n${overflow}\n\n${threadLine(`${BIN} get ${HK}`)}\n\n[tier: standard (0 entries) — use --tier full for complete context]\n`;
+    expect(rvr(['context'], { env: tiny }).stdout).toBe(page);
+    expect(rvr(['context', '--plain'], { env: tiny }).stdout).toBe(page);
+    // --json: the result and warnings[] as without the thread.
+    const j = json(['context'], { env: tiny });
+    expect(j.warnings?.map(w => w.message)).toEqual([trimmed, overflow]);
+    expect(JSON.stringify(j.result)).not.toContain('has no post');
+
+    const s = await server(tiny);
+    const lines = text(await s.call('reverie_context', {})).split('\n');
+    expect(lines.slice(1)).toEqual([
+      '', '',
+      '[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]',
+      `[warning: reverie_context payload still exceeds budget after shedding all sheddable namespaces. `
+        + `Increase bootstrap_max_response_bytes (reverie_config_set) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]`,
+      '', threadLine(`reverie_get ${HK}`),
+      '', '[tier: standard (0 entries) — pass tier:"full" for complete context]',
+    ]);
+  });
+
   it('over MCP: the same lines, in the surface\'s words', async () => {
     expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
     session = await openMcpSession({ cwd: empty, env: env() });
