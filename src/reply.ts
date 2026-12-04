@@ -123,11 +123,16 @@ function keysHeld(id: 'project' | 'global'): string[] {
  * undefined. Asks the store's last scan (the caller loads it first).
  */
 export function threadTwinRefusal(store: 'project' | 'global', key: string): ReplyRefusal | undefined {
-  const folded = foldReplyKey(key);
-  const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
+  const twins = threadTwins(store, key);
   if (twins.length === 0) return undefined;
   return new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
     + `(their keys differ only by case, Unicode form or letters such as a long s, which a Mac stores as one file). Rename or remove one of them first.`, 'INVALID_INPUT');
+}
+
+/** The stored keys other than `key` that share its thread (threadTwinRefusal's twins). */
+export function threadTwins(store: 'project' | 'global', key: string): string[] {
+  const folded = foldReplyKey(key);
+  return keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
 }
 
 /**

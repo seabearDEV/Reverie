@@ -471,6 +471,61 @@ describe('#305 L63 (#336 confirmation): a conflicted key stored beside its twin'
     expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
   });
 
+  // #305 F39, F40: refused whatever the two sides hold. With one value on
+  // both sides no note is written, so no thread was checked: the post went
+  // ahead beside a long-s or ligature twin, and a case twin met #216's
+  // refusal, whose advice wrote over the twin. Each row needs a disk that
+  // keeps both spellings: case and letters on a case-sensitive disk, the
+  // Unicode form on one that does not normalize names (ext4).
+  const TWINS: [string, string, string][] = [
+    ['case', 'k.sx', 'k.Sx'],
+    ['a long s', 'k.sx', `k.${LONG_S}x`],
+    ['the fi ligature', 'k.file', `k.${FI}le`],
+    ['Unicode form', `k.${NFC}`, `k.${NFD}`],
+  ];
+  const leaf = (key: string) => key.slice(2);
+
+  it.each(TWINS)('beside its twin by %s, both sides one value: refused all the same, nothing written (#305 F39)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    seed({ entries: { k: { [leaf(key)]: 'one', [leaf(twin)]: 'twin' } } });
+    const c = conflicted(key, 'same value', 'same value');
+    const before = fs.readFileSync(file(`${key}.json`), 'utf8');
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(`'${key}' and '${twin}' are stored as separate entries whose keys differ only by case, Unicode form `
+      + `or letters such as a long s, which a Mac stores as one file. Both sides of '${key}' hold the same value, so no note would be written, `
+      + 'but `resolve` keeps no side of a key stored beside such a twin. Rename or remove one of them first. Nothing was written.');
+    expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(before);
+    expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+    expect(replies()).toEqual([]);
+  });
+
+  it.each(TWINS)('beside its twin by %s, the twin conflicted too: refused, either value (#305 F40)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    fs.writeFileSync(file(`${twin}.json`), conflictText('twin ours', 'twin theirs'));
+    for (const [ours, theirs, said] of [['a', 'b', 'would share one thread'], ['same', 'same', 'so no note would be written']]) {
+      const c = conflicted(key, ours, theirs);
+      expect(() => keepEntrySide(c, 'theirs', 'rvr')).toThrow(said);
+      expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(conflictText(ours, theirs));
+    }
+    expect(fs.readFileSync(file(`${twin}.json`), 'utf8')).toBe(conflictText('twin ours', 'twin theirs'));
+    expect(replies()).toEqual([]);
+  });
+
+  it.each([
+    ['a long s', `k.${LONG_S}x`, 'k.sx'],
+    ['the fi ligature', `k.${FI}le`, 'k.file'],
+  ])('the member spelled with %s, beside the plain spelling: refused, either value (#305 F40)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    seed({ entries: { k: { [leaf(key)]: 'one', [leaf(twin)]: 'twin' } } });
+    for (const [ours, theirs, said] of [['a', 'b', 'would share one thread'], ['same', 'same', 'so no note would be written']]) {
+      const c = conflicted(key, ours, theirs);
+      expect(c.key).toBe(key);
+      expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(said);
+      expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(conflictText(ours, theirs));
+    }
+    expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+    expect(replies()).toEqual([]);
+  });
+
   it('beside its twin in another Unicode form: refused before the store, as since #215 (one thread for two keys)', () => {
     if (!keepsBoth(`k.${NFC}.json`, `k.${NFD}.json`)) return;
     seed({ entries: { k: { [NFC]: 'one', [NFD]: 'twin' } } });

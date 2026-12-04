@@ -35,7 +35,7 @@ import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import { StoreFileChangedError, classifyUnparseable, describeUnreadable, displayPath as displayRel, listUnreadableFiles, resolutionHint, type UnreadableFile } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
-import { threadTwinRefusal } from './reply';
+import { threadTwinRefusal, threadTwins } from './reply';
 
 export type Side = 'ours' | 'theirs';
 
@@ -492,14 +492,19 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
   const dir = path.dirname(conflict.path);
   const outcome: EntryResolution = { key: conflict.key, store: conflict.store, kept: side };
 
+  const differ = JSON.stringify(kept.value) !== JSON.stringify(other.value);
+  // #305 F39: a key stored beside a twin (case, Unicode form, a long s) is
+  // refused whatever the two sides hold. With a note to write, the two would
+  // share its thread; with none, the post alone went ahead beside some twins
+  // and met #216's refusal beside a case twin.
+  const twins = threadTwinRefusal(conflict.store, conflict.key);
+  if (twins) throw new ResolveRefusal(differ ? `${twins.message} Nothing was written.` : sameValueTwinMessage(conflict), 'INVALID_INPUT');
   let noteName: string | undefined;
-  if (JSON.stringify(kept.value) !== JSON.stringify(other.value)) {
+  if (differ) {
     if (!keyTakesReplies(conflict.key)) {
       throw new ResolveRefusal(`'${conflict.key}' is too long to take replies (over ${REPLY_KEY_MAX_BYTES} bytes), so the side not kept could not be saved as a note. `
         + `Nothing was written. Keep a side through git: \`git checkout --${side} -- ${displayRel(conflict.path)}\`.`, 'INVALID_INPUT');
     }
-    const twins = threadTwinRefusal(conflict.store, conflict.key);
-    if (twins) throw new ResolveRefusal(`${twins.message} Nothing was written.`, 'INVALID_INPUT');
     const committer = resolveCommitter({ dir, configured: loadConfig().committer });
     const note = writeReply(dir, {
       key: conflict.key,
@@ -551,6 +556,14 @@ export function keepEntrySide(conflict: EntryConflict, side: Side, bin: string, 
     throw err;
   }
   return outcome;
+}
+
+/** #305 F39: the twin refusal where both sides hold one value, so no note (and no thread) is involved. */
+function sameValueTwinMessage(conflict: EntryConflict): string {
+  const twins = threadTwins(conflict.store, conflict.key).map(t => `'${t}'`).join(', ');
+  return `'${conflict.key}' and ${twins} are stored as separate entries whose keys differ only by case, Unicode form or letters such as a long s, `
+    + `which a Mac stores as one file. Both sides of '${conflict.key}' hold the same value, so no note would be written, but \`resolve\` keeps no side `
+    + 'of a key stored beside such a twin. Rename or remove one of them first. Nothing was written.';
 }
 
 export interface SidecarResolution {
