@@ -186,7 +186,10 @@ function buildMessage(d: ResolverDiagnostic, requested: 'auto' | 'project', unus
   lines.push(`  1. RVR_NO_PROJECT env: ${d.rvrNoProject ? 'set (resolution disabled)' : 'not set'}`);
 
   if (d.rvrProject !== undefined) {
-    const tail = d.rvrProjectFailed ? ' — DID NOT RESOLVE TO A .reverie DIRECTORY OR LEGACY .codexcli.json FILE' : '';
+    // #305 F47 with F10: a value naming a legacy store declines another
+    // store found beside it, as the walk does.
+    const tail = d.rvrProjectFailed ? ' — DID NOT RESOLVE TO A .reverie DIRECTORY OR LEGACY .codexcli.json FILE'
+      : d.declinedStore !== undefined ? `: stopped at ${d.declinedStore.path}, not used: ${d.declinedStore.reason}` : '';
     lines.push(`  2. RVR_PROJECT env: ${d.rvrProject}${tail}`);
   } else {
     lines.push('  2. RVR_PROJECT env: not set');

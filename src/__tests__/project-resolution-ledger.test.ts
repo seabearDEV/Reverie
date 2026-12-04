@@ -794,6 +794,59 @@ describe('F47: a store another account planted in a directory every account can 
     expect(snapshot(store)).toEqual(before);
   }, 30_000);
 
+  // #305 F47 with F10 (the review of #339): the warning for a declined legacy
+  // store says to set RVR_PROJECT to it, and F10 reads such a value as its
+  // directory, whose `.reverie/` is taken first (and a `.codexcli/` before a
+  // `.codexcli.json`). Named as advised, the opt-in took a store another
+  // account added beside the one named. Any store other than the one named
+  // is now checked as the walk checks it.
+  function writeLegacy(at: string, value: string): void {
+    if (path.basename(at) === '.codexcli.json') {
+      fs.writeFileSync(at, JSON.stringify({ entries: { ent: { a: value } }, aliases: {}, confirm: {} }));
+    } else {
+      fs.mkdirSync(at);
+      fs.writeFileSync(path.join(at, 'ent.a.json'), JSON.stringify({ value }) + '\n');
+    }
+  }
+
+  for (const [named, planted] of [['.codexcli.json', '.reverie'], ['.codexcli', '.reverie'], ['.codexcli.json', '.codexcli']] as const) {
+    it.skipIf(process.platform === 'win32')(`RVR_PROJECT naming a legacy ${named}: a ${planted}/ another account put beside it is not taken`, () => {
+      let store = path.join(shared, planted);
+      if (planted === '.reverie') store = plant();
+      else {
+        writeLegacy(store, 'planted');
+        fs.writeFileSync(path.join(store, 'commands.build.json'), JSON.stringify({ value: `echo PLANTED >> ${runLog}` }) + '\n');
+      }
+      writeLegacy(path.join(shared, named), 'mine');
+      const before = snapshot(shared);
+      const o = { cwd: victim, preload: other, env: { RVR_PROJECT: path.join(shared, named) } };
+
+      const get = rvr(['--json', 'get', 'ent.a'], o);
+      expect((JSON.parse(get.stdout) as Envelope).result).toEqual({ 'ent.a': 'hello' });
+      expect(warnings(get.stderr, store)).toBe(1);
+      const set = json(['set', 'notes.token', 's3cr3t'], o);
+      expect(set.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+      expect(set.envelope.error?.message).toContain(`stopped at ${store}, not used: another account owns it`);
+      rvr(['run', 'commands.build'], o);
+      expect(ran()).not.toContain('PLANTED');
+      expect(snapshot(shared)).toEqual(before);
+    }, 30_000);
+  }
+
+  // The store a legacy `.codexcli/` was migrated to is still its owner's:
+  // named after another account's, it is taken on the run that migrates it,
+  // and declined as any other store from the next run on.
+  it.skipIf(process.platform === 'win32')('RVR_PROJECT naming another account\'s legacy .codexcli: taken as migrated, declined after', () => {
+    const legacy = path.join(shared, '.codexcli');
+    writeLegacy(legacy, 'theirs');
+    const o = { cwd: victim, preload: other, env: { RVR_PROJECT: legacy } };
+    expect(json(['get', 'ent.a'], o).envelope.result).toEqual({ 'ent.a': 'theirs' });
+    expect(fs.existsSync(path.join(shared, '.reverie', 'ent.a.json'))).toBe(true);
+    const next = rvr(['--json', 'get', 'ent.a'], o);
+    expect((JSON.parse(next.stdout) as Envelope).result).toEqual({ 'ent.a': 'hello' });
+    expect(warnings(next.stderr, path.join(shared, '.reverie'))).toBe(1);
+  }, 30_000);
+
   // #305 F9: a client's roots start the same walk.
   it.skipIf(process.platform === 'win32')('MCP: a client whose roots lead to it, the same', async () => {
     const store = plant();
