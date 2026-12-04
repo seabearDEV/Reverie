@@ -280,13 +280,28 @@ export function isGlobalDataDirectory(p: string): boolean {
 }
 
 /**
- * The directory whose `.reverie` an RVR_PROJECT value names: the value's
- * parent for a store directory (`.reverie`, legacy `.codexcli`) or a legacy
- * `.codexcli.json` file, else the value itself.
+ * An RVR_PROJECT value, absolute. One naming a legacy store (`.codexcli/`,
+ * `.codexcli.json`) is read as the directory that holds it, so the
+ * containing-directory lookup decides, as the walk does at a level:
+ * `.reverie/`, else the legacy directory (migrated), else the legacy file
+ * (#305 F10). The first lookup migrates the legacy store to `.reverie/`, and
+ * the value as written then named nothing: reads fell back to the global
+ * store and unscoped writes refused.
+ */
+function envProjectPath(value: string): string {
+  const resolved = path.resolve(value);
+  const base = path.basename(resolved);
+  return base === LEGACY_PROJECT_DIR_NAME || base === LEGACY_PROJECT_FILE_NAME ? path.dirname(resolved) : resolved;
+}
+
+/**
+ * The directory whose `.reverie` an RVR_PROJECT value names, given the value
+ * as envProjectPath reads it (a legacy store's name is already its
+ * directory): the value's parent for a `.reverie` or a file, else the value
+ * itself.
  */
 function envProjectLevel(resolved: string): string {
-  const base = path.basename(resolved);
-  if (base === PROJECT_DIR_NAME || base === LEGACY_PROJECT_DIR_NAME) return path.dirname(resolved);
+  if (path.basename(resolved) === PROJECT_DIR_NAME) return path.dirname(resolved);
   if (fs.existsSync(resolved) && !isDirectorySafe(resolved)) return path.dirname(resolved);
   return resolved;
 }
@@ -355,7 +370,7 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
 
   // 2. RVR_PROJECT explicit path
   if (rvrProject !== undefined) {
-    const resolved = path.resolve(rvrProject);
+    const resolved = envProjectPath(rvrProject);
     // #305 L59: the global data directory is no project store, named or not.
     const envLevelStore = path.join(envProjectLevel(resolved), PROJECT_DIR_NAME);
     if (isGlobalDataDirectory(envLevelStore)) {
@@ -374,21 +389,8 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       }
     } catch { /* fall through */ }
 
-    // Direct hit: resolved IS a legacy .codexcli directory — migrate then return
-    try {
-      if (
-        fs.existsSync(resolved) &&
-        isRealDirectory(resolved) &&
-        path.basename(resolved) === LEGACY_PROJECT_DIR_NAME
-      ) {
-        const parentDir = path.dirname(resolved);
-        const newPath = path.join(parentDir, PROJECT_DIR_NAME);
-        migrateLegacyProjectDir(resolved, newPath, parentDir);
-        return { path: newPath, diagnostic };
-      }
-    } catch { /* fall through */ }
-
-    // Direct hit: resolved IS a .codexcli.json legacy file
+    // Direct hit: resolved IS a file (a legacy `.codexcli.json` is read as
+    // its directory, by envProjectPath)
     if (fs.existsSync(resolved) && !isDirectorySafe(resolved)) {
       return { path: resolved, diagnostic };
     }
@@ -600,10 +602,11 @@ export function findProjectStoreDir(): string | null {
     return null;
   }
 
-  // Explicit env var override — path to a `.reverie` directory or its parent.
+  // Explicit env var override — path to a `.reverie` directory or its parent
+  // (a legacy store's name reads as its directory: envProjectPath).
   const envPath = process.env.RVR_PROJECT;
   if (envPath) {
-    const resolved = path.resolve(envPath);
+    const resolved = envProjectPath(envPath);
 
     // #305 L59: the global data directory is no project store, named or not.
     if (isGlobalDataDirectory(path.join(envProjectLevel(resolved), PROJECT_DIR_NAME))) {
@@ -615,15 +618,6 @@ export function findProjectStoreDir(): string | null {
     if (fs.existsSync(resolved) && isRealDirectory(resolved) && path.basename(resolved) === PROJECT_DIR_NAME) {
       projectStoreDirCache = resolved;
       return resolved;
-    }
-
-    // Direct hit: resolved IS a legacy `.codexcli` directory — migrate
-    if (fs.existsSync(resolved) && isRealDirectory(resolved) && path.basename(resolved) === LEGACY_PROJECT_DIR_NAME) {
-      const parentDir = path.dirname(resolved);
-      const newPath = path.join(parentDir, PROJECT_DIR_NAME);
-      migrateLegacyProjectDir(resolved, newPath, parentDir);
-      projectStoreDirCache = newPath;
-      return newPath;
     }
 
     // Containing directory: look for `.reverie/` first, then legacy `.codexcli/`

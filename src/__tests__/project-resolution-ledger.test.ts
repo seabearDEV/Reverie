@@ -536,6 +536,54 @@ describe('L59: the global data directory is never a project store', () => {
 });
 
 // What PR 7 must leave as it was.
+// #305 F10: the first lookup migrates a legacy store to `.reverie/` beside
+// it, after which an RVR_PROJECT value naming the legacy store named nothing:
+// reads fell back to the global store and unscoped writes refused.
+describe('F10: RVR_PROJECT naming a legacy store', () => {
+  let proj: string;
+  beforeEach(() => {
+    proj = path.join(root, 'proj');
+    fs.mkdirSync(proj);
+  });
+
+  function legacyDir(): void {
+    init(proj);
+    expect(rvr(['set', 'ent.a', 'project'], { cwd: proj }).status).toBe(0);
+    fs.renameSync(path.join(proj, '.reverie'), path.join(proj, '.codexcli'));
+  }
+
+  function legacyFile(): void {
+    fs.writeFileSync(path.join(proj, '.codexcli.json'), JSON.stringify({ entries: { ent: { a: 'project' } }, aliases: {}, confirm: {} }));
+  }
+
+  for (const [name, make] of [['.codexcli', legacyDir], ['.codexcli.json', legacyFile]] as const) {
+    it(`(${name}) names the project from the first command on, after the migration too`, () => {
+      make();
+      const e = { RVR_PROJECT: path.join(proj, name) };
+      expect(json(['get', 'ent.a'], { env: e }).envelope.result).toEqual({ 'ent.a': 'project' });
+      for (const key of ['x.a', 'x.b']) {
+        const set = json(['set', key, 'v'], { env: e });
+        expect(set.envelope.ok, JSON.stringify(set.envelope.error)).toBe(true);
+        expect(fs.existsSync(path.join(proj, '.reverie', `${key}.json`))).toBe(true);
+      }
+      expect(json(['get', 'ent.a'], { env: e }).envelope.result).toEqual({ 'ent.a': 'project' });
+      expect(fs.existsSync(path.join(proj, name))).toBe(false);
+    });
+  }
+
+  it('(.codexcli) beside a .reverie/: the .reverie/ is used and the legacy directory left alone', () => {
+    legacyDir();
+    init(proj);
+    expect(rvr(['set', 'ent.a', 'current'], { cwd: proj }).status).toBe(0);
+    const legacy = snapshot(path.join(proj, '.codexcli'));
+    const e = { RVR_PROJECT: path.join(proj, '.codexcli') };
+    expect(json(['get', 'ent.a'], { env: e }).envelope.result).toEqual({ 'ent.a': 'current' });
+    expect(json(['set', 'x.a', 'v'], { env: e }).envelope.ok).toBe(true);
+    expect(fs.existsSync(path.join(proj, '.reverie', 'x.a.json'))).toBe(true);
+    expect(snapshot(path.join(proj, '.codexcli'))).toEqual(legacy);
+  });
+});
+
 describe('unchanged by PR 7', () => {
   it('in a normal project: an unscoped set, an unflagged run and a reset work', () => {
     init(cwd);
