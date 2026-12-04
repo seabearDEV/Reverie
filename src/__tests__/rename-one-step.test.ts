@@ -458,12 +458,18 @@ describe('#259: undoing a write that failed part-way', () => {
   });
 
   it('an undo that fails keeps the flags the list gained, so the leftover is gated', async () => {
-    // a.one is written as n.one, n.two cannot be, and n.one cannot be taken
-    // back. The list keeps n.one's flag: restoring the old list left a copy
-    // of a flagged command that ran unasked.
-    seed({ entries: { a: { one: 'echo one', two: 'echo two' } }, confirm: { 'a.one': true } });
-    blockWrite('n.two');
-    const leftover = path.join(tmp.storeDir, 'n.one.json');
+    // The first leaf is written under n, the second cannot be, and the first
+    // cannot be taken back. The list keeps the leftover's flag: restoring the
+    // old list left a copy of a flagged command that ran unasked.
+    seed({ entries: { a: { one: 'echo one', two: 'echo two' } }, confirm: { 'a.one': true, 'a.two': true } });
+    // #305 F30: the leaves are written in the order the directory lists them,
+    // sorted on APFS but in hash order on ext4, so which leaf goes first is
+    // read from the listing rather than assumed.
+    const [first, second] = fs.readdirSync(tmp.storeDir)
+      .filter(f => f === 'a.one.json' || f === 'a.two.json')
+      .map(f => f.slice('a.'.length, -'.json'.length));
+    blockWrite(`n.${second}`);
+    const leftover = path.join(tmp.storeDir, `n.${first}.json`);
     const realUnlink = fs.unlinkSync.bind(fs);
     vi.spyOn(fs, 'unlinkSync').mockImplementation(((p: fs.PathLike) => {
       if (String(p) === leftover) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
@@ -473,9 +479,8 @@ describe('#259: undoing a write that failed part-way', () => {
     vi.restoreAllMocks();
     expect(process.exitCode).toBe(1);
     const d = onDisk();
-    expect(flattenObject(d.entries)).toMatchObject({ 'a.one': 'echo one', 'a.two': 'echo two', 'n.one': 'echo one' });
-    expect(d.confirm['n.one']).toBe(true);
-    expect(d.confirm['a.one']).toBe(true);
+    expect(flattenObject(d.entries)).toEqual({ 'a.one': 'echo one', 'a.two': 'echo two', [`n.${first}`]: `echo ${first}` });
+    expect(d.confirm).toMatchObject({ 'a.one': true, 'a.two': true, [`n.${first}`]: true });
   });
 
   it('a namespace holding a leaf and an entry under it is refused, writing nothing', async () => {
