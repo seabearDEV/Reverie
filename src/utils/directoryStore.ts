@@ -471,7 +471,7 @@ function dropControlCharacterNames(map: Record<string, unknown>): void {
 
 /** #305 F70: what the store ignores in `dir` for a control character in its name, for lint. */
 export interface ControlCharacterName {
-  kind: 'entry' | 'aliases' | 'confirm';
+  kind: 'entry' | 'aliases' | 'confirm' | 'reply';
   path: string;
   name: string;
   /** An alias kept, whose target holds one: it reaches no entry, and prints raw. */

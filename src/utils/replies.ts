@@ -31,7 +31,7 @@ import fs from 'fs';
 import path from 'path';
 import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES, atomicWriteFileSync } from './atomicWrite';
 import { COMMITTER_HANDLE_RE, UNKNOWN_COMMITTER } from './committer';
-import { assertNotTestCheckout, isValidEntryKey } from './directoryStore';
+import { assertNotTestCheckout, hasControlCharacter, isValidEntryKey } from './directoryStore';
 import { classifyUnparseable, displayPath, type UnreadableReason } from './unreadable';
 import { getBinaryName } from './binaryName';
 import { HANDOFF_FUTURE_SKEW_MS, HANDOFF_KEY } from './handoff';
@@ -252,6 +252,24 @@ function listNames(dir: string): { names: string[] } | { unreadable: UnreadableR
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { names: [] };
     return { unreadable: { path: p, reason: 'read' } };
   }
+}
+
+/**
+ * #305 F84: the files in `dir`'s `_replies/` named as replies to a key that
+ * holds a control character. parseReplyFilename takes no such key (#305
+ * F70), so no thread, cascade or reset reaches them: lint names them, for
+ * removal by hand.
+ */
+export function controlCharacterReplyFiles(dir: string): { path: string; key: string }[] {
+  const listed = listNames(dir);
+  if ('unreadable' in listed) return [];
+  const found: { path: string; key: string }[] = [];
+  for (const name of [...listed.names].sort()) {
+    const at = name.lastIndexOf('@');
+    const key = name.slice(0, Math.max(at, 0));
+    if (at > 0 && hasControlCharacter(key) && SUFFIX_RE.test(name.slice(at + 1))) found.push({ path: path.join(dir, REPLIES_DIR, name), key });
+  }
+  return found;
 }
 
 /**

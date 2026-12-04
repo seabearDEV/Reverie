@@ -1,7 +1,7 @@
 import { getEntriesFlat, entryStoreOf, Scope } from '../storage';
 import { color } from '../formatting';
 import { findProjectFile, hasProjectStore } from '../store';
-import { foldReplyKey, repliesPhrase, scanReplies } from '../utils/replies';
+import { controlCharacterReplyFiles, foldReplyKey, repliesPhrase, scanReplies } from '../utils/replies';
 import { replyStoreDir } from '../utils/replyStoreDirs';
 import { HANDOFF_KEY } from '../utils/handoff';
 import type { UnreadableFile } from '../utils/unreadable';
@@ -280,7 +280,11 @@ function storeControlCharacterNames(global: boolean | undefined): ControlCharact
     } catch {
       dir = undefined;
     }
-    return dir === undefined ? [] : controlCharacterNames(dir);
+    // #305 F84: and reply files of such a key.
+    return dir === undefined ? [] : [
+      ...controlCharacterNames(dir),
+      ...controlCharacterReplyFiles(dir).map((r): ControlCharacterName => ({ kind: 'reply', path: r.path, name: r.key })),
+    ];
   });
 }
 
@@ -290,13 +294,13 @@ function controlCharacterHeadline(n: number): string {
 
 /** Spelled as bash and zsh read it, `$'…'`: printed raw, such a name prints lines and terminal escapes of its own. */
 function describeControlCharacterName(c: ControlCharacterName): string {
-  if (c.kind === 'entry') return `${shellSpelling(displayPath(c.path)) ?? displayPath(c.path)} (an entry file, not read)`;
+  if (c.kind === 'entry' || c.kind === 'reply') return `${shellSpelling(displayPath(c.path)) ?? displayPath(c.path)} (${c.kind === 'entry' ? 'an entry' : 'a reply'} file, not read)`;
   if (c.target !== undefined) return `${displayPath(c.path)}: the alias ${c.name} -> ${shellSpelling(c.target) ?? c.target}, which reaches no entry`;
   return `${displayPath(c.path)}: the ${c.kind === 'aliases' ? 'alias' : 'flag'} ${shellSpelling(c.name) ?? c.name}, ignored`;
 }
 
 const CONTROL_CHARACTER_FIX = 'A key, an alias or a flag may not hold a control character (U+0000 to U+001F, U+007F), and no command reads one. '
-  + 'Rename or delete such an entry file by hand, and edit such a name out of _aliases.json or _confirm.json.';
+  + 'Rename or delete such an entry or reply file by hand, and edit such a name out of _aliases.json or _confirm.json.';
 
 function deletionHeadline(n: number): string {
   return `${n} store file${n === 1 ? ' has' : 's have'} a modify/delete conflict`;

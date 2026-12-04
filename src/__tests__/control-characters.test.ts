@@ -195,6 +195,29 @@ describe('the commands (#305 F70)', () => {
     ]);
   }, SLOW_TEST_MS);
 
+  // #305 F84: a reply file of such a key is skipped as its entry file is
+  // (parseReplyFilename takes no such key); no thread, cascade or reset
+  // reaches it, so lint names it for removal by hand.
+  it('lint names a reply file of such a key, and data reset leaves it for removal by hand', () => {
+    const repliesDir = path.join(storeDir(), '_replies');
+    fs.mkdirSync(repliesDir);
+    const name = `${FORGED}@20261204T120000000Z-n-alice-1a2b-abc123.json`;
+    fs.writeFileSync(path.join(repliesDir, name), JSON.stringify({ reply: 'forged', type: 'note', meta: { created: 1, by: 'alice-1a2b' } }));
+
+    const text = rvr(['lint']);
+    expect(text.status).toBe(1);
+    expect(rawControls(text.stdout + text.stderr)).toEqual([]);
+    expect(text.stdout).toContain('1 name holds a control character:');
+    expect(text.stdout).toContain(`$'.reverie/_replies/x.a\\x0afake.line@20261204T120000000Z-n-alice-1a2b-abc123.json' (a reply file, not read)`);
+    expect(text.stdout).toContain('Rename or delete such an entry or reply file by hand');
+    const r = json(['lint']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(r.result?.controlCharacters).toEqual([{ kind: 'reply', name: FORGED, file: `.reverie/_replies/${name}` }]);
+
+    expect(rvr(['data', 'reset', 'entries', '--force']).status).toBe(0);
+    expect(fs.readdirSync(repliesDir)).toEqual([name]);
+  }, SLOW_TEST_MS);
+
   it('over MCP: reverie_set and reverie_alias_set refuse; reverie_get lists none; reverie_run of the alias name runs nothing', async () => {
     cloneStore();
     session = await openMcpSession({ cwd: proj, env: env() });
