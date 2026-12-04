@@ -9,6 +9,7 @@
  * - Boundary conditions
  */
 
+import { createRequire } from 'node:module';
 import { mockNameView, resolutionOver } from './helpers/resolverMocks';
 
 type ToolHandler = (params: any) => Promise<any>;
@@ -421,6 +422,15 @@ function resetMocks() {
 
 beforeAll(async () => {
   await import('../mcp-server');
+});
+
+// #305 F96: a `bun test` run without --isolate takes the next file in this
+// process, with this module cache. The server module registered its tools
+// with this file's McpServer mock; drop it, so the next file's import
+// registers them with its own.
+afterAll(() => {
+  const require = createRequire(import.meta.url);
+  delete require.cache[require.resolve('../mcp-server')];
 });
 
 describe('MCP Server - Advanced Tests', () => {

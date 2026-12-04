@@ -4,6 +4,29 @@ import { getEntriesFlat } from '../storage';
 import { configureOutput, buildEnvelope } from '../utils/output';
 import { findProjectFile } from '../store';
 import fs from 'fs';
+import * as realStorage from '../storage';
+import * as realStore from '../store';
+import * as realAlias from '../alias';
+import * as realTrackedKeys from '../utils/trackedKeys';
+import * as realFormatting from '../formatting';
+import * as realFs from 'fs';
+
+// #305 F96: the modules this file mocks, as they are before it does, to put
+// back after it: a `bun test` run without --isolate takes the next file in
+// this process, which would read these mocks (lint-seed-quality's
+// interpolation read a mocked fs). bun:test runs vi.mock in source order,
+// so these copies are of the real exports.
+const realModules: Record<string, Record<string, unknown>> = {
+  '../storage': { ...realStorage },
+  '../store': { ...realStore },
+  '../alias': { ...realAlias },
+  '../utils/trackedKeys': { ...realTrackedKeys },
+  '../formatting': { ...realFormatting },
+  fs: { ...realFs },
+};
+afterAll(() => {
+  for (const [id, exports] of Object.entries(realModules)) vi.mock(id, () => exports);
+});
 
 vi.mock('../storage', () => ({
   getEntriesFlat: vi.fn(() => ({})),
