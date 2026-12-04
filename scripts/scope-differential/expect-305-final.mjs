@@ -36,6 +36,14 @@
 //        world's command creates gets the new text, so that file differs by
 //        exactly main's text against this one's, and the other rules judge
 //        whatever else differs.
+//   F28, F105, F113  a replace import (`data import … --force` without
+//        `--merge`, `reverie_import` with `merge: false`) refused for its
+//        file refuses before it writes its `pre-import` backup, where main
+//        wrote the backup and then refused (the worlds' alias imports are
+//        built to collide, #279). So `proj/.reverie.backups`, which main
+//        left, is absent from the refused replace's record, and the other
+//        rules judge whatever else differs. A replace that lands still
+//        writes the backup, so a missing one there stays unexpected.
 // Each predicate checks what changed as well as where, word for word.
 
 import path from 'node:path';
@@ -333,12 +341,41 @@ function asNamedNow(inv, b) {
   return { ...b, result: deepRenamed(b.result, renames), audit: rows(b.audit), telemetry: rows(b.telemetry) };
 }
 
+/** F28, F105, F113: a replace import, not a preview, on either surface. */
+function replaceImport(inv) {
+  if (inv.surface === 'cli') {
+    const [d, i, , , ...rest] = inv.argv;
+    return d === 'data' && i === 'import' && !rest.includes('--merge') && !rest.includes('--preview');
+  }
+  return inv.surface === 'mcp' && inv.tool === 'reverie_import' && inv.args.merge === false && inv.args.preview !== true;
+}
+const BACKUPS = 'proj/.reverie.backups';
+
+/** The differences left once a refused replace's missing backup (main made one, as a directory) is set aside. */
+function besideBackup(inv, a, diffs) {
+  const refused = inv.surface === 'cli' ? a.result.exit !== 0 : a.result.isError === true;
+  if (!replaceImport(inv) || !refused) return { backup: false, rest: diffs };
+  let backup = false;
+  const rest = [];
+  for (const d of diffs) {
+    if (d.part !== 'files') { rest.push(d); continue; }
+    const others = d.files.filter(f => !(f.path === BACKUPS && f.a === null && f.b === 'not a file'));
+    if (others.length < d.files.length) backup = true;
+    if (others.length > 0) rest.push({ ...d, files: others });
+  }
+  return { backup, rest };
+}
+
 export default function expect305final(inv, a, b, diffs) {
   const named = asNamedNow(inv, b);
   const left = compareRecords(a, named);
   const renamedOnly = left.length === 0 && diffs.length > 0;
   if (renamedOnly) return 'F93/F99: a hint names the CLI as it was run';
-  const { readme, rest } = besideReadme(left);
-  if (rest.length === 0) return readme ? "F53: a new store's _README.md names --keep for a git work tree only" : null;
+  const { readme, rest: unreadme } = besideReadme(left);
+  const { backup, rest } = besideBackup(inv, a, unreadme);
+  if (rest.length === 0) {
+    if (backup) return 'F28/F105/F113: a refused replace import makes no backup first';
+    return readme ? "F53: a new store's _README.md names --keep for a git work tree only" : null;
+  }
   return rules(inv, a, named, rest);
 }
