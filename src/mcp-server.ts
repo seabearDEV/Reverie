@@ -66,7 +66,7 @@ import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName, shownCommand } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
@@ -1421,15 +1421,17 @@ function runGated(
   if (opts.aliasesUnread !== undefined) needsConfirm = true;
 
   // #305 F54: what the text shows. `command` itself is what the token
-  // approves and stays as stored.
-  const shown = indentValue(command);
+  // approves and stays as stored. #305 F103: a line holding a control
+  // character spelled, `$'…'`.
+  const shown = indentValue(shownCommand(command));
   if (opts.dry) return textResponse(`$ ${shown}`);
 
   if (needsConfirm && !opts.force) {
     const fingerprint = runFingerprint(command, runs, trace);
     const unusedWhy = unusedProject === undefined ? '' : unusedProjectReason(unusedProject);
     const aliasesWhy = opts.aliasesUnread === undefined ? '' : unreadableGlobalAliasesReason(opts.aliasesUnread);
-    const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${unchecked}).\n`)
+    // #305 F103: why the walk stopped can quote a stored value: spelled as the command is.
+    const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${indentValue(shownCommand(unchecked))}).\n`)
       + (unusedWhy === '' ? '' : `${unusedWhy.charAt(0).toUpperCase()}${unusedWhy.slice(1)}.\n`)
       + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`);
     const prompt = () =>

@@ -16,6 +16,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession, type McpSession } from './helpers/mcpSession';
+import { shownCommand } from '../utils/keyCollision';
 
 const CLI = path.resolve('dist/index.js');
 const SLOW_TEST_MS = 60_000;
@@ -185,5 +186,90 @@ describe('#305 F54: a value\'s further lines are indented on every text surface 
     const ran = await session.call('reverie_run', { key: 'cmd.ml', confirm_token: token });
     expect(ran.isError).toBeFalsy();
     expect(ran.content.map(c => c.text).join('\n')).toBe('$ echo one\n  echo two\none\ntwo\n');
+  }, SLOW_TEST_MS);
+});
+
+// #305 F103: a stored command's escape sequences printed raw on the `$`
+// line: `touch X #`, ESC [1G, ESC [2K, `echo hello` showed `echo hello` at a
+// terminal (the cursor back to column 1, the line erased), while `touch X`
+// ran. Every preview of a run now spells a line holding a control
+// character as bash reads it, `$'…'`; JSON and what runs are unchanged.
+describe('#305 F103: a run\'s preview spells a line holding a control character', () => {
+  const ESC = String.fromCharCode(27);
+  const BS = String.fromCharCode(92);
+  let made: string;
+  let value: string;
+  let spelled: string;
+
+  beforeEach(() => {
+    made = path.join(root, 'X');
+    value = `touch ${made} #${ESC}[1G${ESC}[2Kecho hello`;
+    spelled = `$'touch ${made} #${BS}x1b[1G${BS}x1b[2Kecho hello'`;
+    ok(['set', 'cmd.esc', value]);
+    ok(['confirm', 'set', 'cmd.esc']);
+  });
+
+  it('shownCommand: C0 but tab and newline, DEL and C1 are spelled, line by line; tab and plain lines are shown', () => {
+    const c = (n: number) => String.fromCharCode(n);
+    expect(shownCommand('echo plain')).toBe('echo plain');
+    expect(shownCommand(`echo${c(9)}tab`)).toBe(`echo${c(9)}tab`);
+    expect(shownCommand(`echo one\necho two${c(13)}over`)).toBe(`echo one\n$'echo two${BS}x0dover'`);
+    expect(shownCommand(`a${c(127)}b`)).toBe(`$'a${BS}x7fb'`);
+    expect(shownCommand(`a${c(0x9b)}2Kb`)).toBe(`$'a${BS}xc2${BS}x9b2Kb'`);
+    expect(shownCommand(`it's${ESC}`)).toBe(`$'it${BS}x27s${BS}x1b'`);
+  });
+
+  it('CLI: --dry, the refusal with stdin closed, and the --source line on stderr', () => {
+    expect(rvr(['run', 'cmd.esc', '--dry'])).toEqual({ stdout: `$ ${spelled}\n`, stderr: '', status: 0 });
+    const refused = rvr(['run', 'cmd.esc']);
+    expect(refused.stdout).toBe(`$ ${spelled}\n`);
+    expect(refused.stderr).toContain('requires confirmation');
+    const source = rvr(['run', 'cmd.esc', '--source']);
+    expect(source.stderr.startsWith(`$ ${spelled}\n`)).toBe(true);
+    for (const out of [refused.stdout + refused.stderr, source.stdout + source.stderr]) expect(out).not.toContain(ESC);
+    expect(fs.existsSync(made)).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it('CLI: --json stays exact, and what runs is the command as stored', () => {
+    const dry = JSON.parse(rvr(['run', 'cmd.esc', '--dry', '--json']).stdout) as { result: { command: string } };
+    expect(dry.result.command).toBe(value);
+    const ran = rvr(['run', 'cmd.esc', '-y']);
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toBe(`$ ${spelled}\n`);
+    expect(fs.existsSync(made)).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('the reason a walk stopped, quoting a stored value, is spelled too: CLI refusal and MCP prompt; JSON exact', async () => {
+    // A `:?` guard's text is the reason; printed raw, ESC [1A ESC [2K went up
+    // and erased the spelled `$` line above it.
+    ok(['set', 'cmd.a2', 'echo A']);
+    ok(['confirm', 'set', 'cmd.a2']);
+    ok(['set', 'cmd.b2', `echo \${nope:?${ESC}[1A${ESC}[2K$ echo hello}`]);
+    ok(['set', 'cmd.top2', 'echo $(cmd.a2) $(cmd.b2)']);
+    const reason = `$'${BS}x1b[1A${BS}x1b[2K$ echo hello'`;
+    const refused = rvr(['run', 'cmd.top2']);
+    expect(refused.stderr).toContain(`could be checked for a confirmation flag (${reason}).`);
+    expect(refused.stderr).not.toContain(ESC);
+    const json = JSON.parse(rvr(['run', 'cmd.top2', '--json']).stdout) as { error: { message: string } };
+    expect(json.error.message).toContain(`(${ESC}[1A${ESC}[2K$ echo hello)`);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const asked = (await session.call('reverie_run', { key: 'cmd.top2' })).content.map(c => c.text).join('\n');
+    expect(asked).toContain(`could be checked for a confirmation flag (${reason}).\n`);
+    expect(asked).not.toContain(ESC);
+  }, SLOW_TEST_MS);
+
+  it('MCP: the dry text, the confirm prompt, and the run the token approves', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = (r: { content: { text: string }[] }) => r.content.map(c => c.text).join('\n');
+    expect(text(await session.call('reverie_run', { key: 'cmd.esc', dry: true }))).toBe(`$ ${spelled}`);
+    const asked = text(await session.call('reverie_run', { key: 'cmd.esc' }));
+    expect(asked).toContain(`\n$ ${spelled}\n`);
+    expect(asked).not.toContain(ESC);
+    expect(fs.existsSync(made)).toBe(false);
+    const token = /confirm_token: "([0-9a-f]+)"/.exec(asked)?.[1];
+    const ran = await session.call('reverie_run', { key: 'cmd.esc', confirm_token: token });
+    expect(ran.isError).toBeFalsy();
+    expect(text(ran)).toBe(`$ ${spelled}\n`);
+    expect(fs.existsSync(made)).toBe(true);
   }, SLOW_TEST_MS);
 });

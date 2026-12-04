@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -288,14 +288,20 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // process has no store for (next to a legacy .codexcli.json that cannot
     // be migrated): its confirmation list was never read.
     const unusedProject = nameView().unusedProject;
-    const reasons = [
-      ...(unchecked === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${unchecked})`]),
-      ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
-      ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
-    ];
-    const refusal = reasons.length === 0
-      ? 'Entry requires confirmation.'
-      : `Entry requires confirmation: ${reasons.join('; ')}.`;
+    // #305 F103: why the walk stopped can quote a stored value (a `:?`
+    // guard's text): in text, spelled as the command is.
+    const uncheckedShown = unchecked === undefined ? undefined : indentValue(shownCommand(unchecked));
+    const refusalWith = (why: string | undefined): string => {
+      const reasons = [
+        ...(why === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${why})`]),
+        ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
+        ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
+      ];
+      return reasons.length === 0
+        ? 'Entry requires confirmation.'
+        : `Entry requires confirmation: ${reasons.join('; ')}.`;
+    };
+    const refusal = refusalWith(unchecked);
     // #215: fail closed. An unreadable confirmation list loads as empty, so
     // while one is unreadable every entry is gated. hasConfirm runs first —
     // it does the scan the second check reads.
@@ -362,10 +368,12 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     }
 
     if (options.source) {
-      process.stderr.write(color.gray('$ ') + color.white(value) + '\n');
+      // #305 F103: a line holding a control character spelled, `$'…'`.
+      process.stderr.write(color.gray('$ ') + color.white(shownCommand(value)) + '\n');
     } else {
       // #305 F54: the command's further lines indented (indentValue).
-      console.log(color.gray('$ ') + color.white(indentValue(value)));
+      // #305 F103: and a line holding a control character spelled, `$'…'`.
+      console.log(color.gray('$ ') + color.white(indentValue(shownCommand(value))));
     }
 
     if (options.dry) {
@@ -376,7 +384,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     const needsConfirm = anyKeyNeedsConfirm;
     if (needsConfirm && !options.yes) {
       if (process.stdin.isTTY) {
-        if (unchecked !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${unchecked}).`);
+        if (uncheckedShown !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${uncheckedShown}).`);
         if (unusedProject !== undefined) console.error(`warning: ${unusedProjectReason(unusedProject)}.`);
         if (globalAliasesUnread !== undefined) console.error(`warning: ${unreadableGlobalAliasesReason(globalAliasesUnread)}.`);
         const answer = await askConfirmation('Run this? [y/N] ', options.source ? process.stderr : undefined);
@@ -394,7 +402,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         // unconfirmed on the non-interactive (agent/CI/piped) surface the
         // tripwire is meant to protect. Refuse and tell the caller how to opt in.
         printError(
-          `${refusal} Re-run with --yes to execute non-interactively.`,
+          `${refusalWith(uncheckedShown)} Re-run with --yes to execute non-interactively.`,
           'REQUIRES_CONFIRMATION',
         );
         process.exitCode = 1;

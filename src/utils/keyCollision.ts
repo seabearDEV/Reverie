@@ -124,6 +124,29 @@ export function spelledName(name: string): string {
   return hasControlCharacter(name) ? shellSpelling(name) ?? name : name;
 }
 
+/**
+ * #305 F103: a command as a run shows it for approval: the `$` line, the
+ * confirm prompt, `--dry`, the MCP preview. A line of it that holds a
+ * control character (C0 but the tab, DEL, C1) is spelled as bash and zsh
+ * read it, `$'…'` (shellSpelling): printed raw, an escape sequence moved
+ * the cursor and erased what was printed, so the line shown was not the
+ * line run (`touch X #ESC[1GESC[2Kecho hello` showed `echo hello`). A
+ * carriage return is spelled too. A tab is shown: it moves the cursor on
+ * and hides nothing. Lines stay lines (F54 indents the further ones).
+ */
+export function shownCommand(command: string): string {
+  return command.split('\n').map(line => (hidesText(line) ? shellSpelling(line) ?? line : line)).join('\n');
+}
+
+/** Does `line` hold a C0 control other than the tab, DEL, or a C1 control (U+0080 to U+009F)? */
+function hidesText(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if ((c < 0x20 && c !== 0x09) || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
 /** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */
 export function quotedName(name: string): string {
   const printed = printableName(name);
