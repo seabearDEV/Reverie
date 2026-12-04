@@ -1,7 +1,7 @@
 import { execSync } from 'child_process';
 import { resolveReferenceName } from '../alias';
 import { getValueWithStore } from '../storage';
-import type { NameScope } from './nameResolver';
+import type { NameScope, Resolution } from './nameResolver';
 import { flattenObject } from './objectPath';
 import { isEncrypted } from './crypto';
 import { StoreUnreadableError } from './unreadable';
@@ -63,6 +63,46 @@ export interface ReferenceTrace {
    * message. What comes after that point was not checked.
    */
   incomplete?: string;
+  /**
+   * #305 F61: every lookup the walk made, by the store of the entry holding
+   * the reference and the name as written (lookUp). The exec pass reads only
+   * these.
+   */
+  lookups: Map<string, Lookup>;
+}
+
+/** One reference's lookup in a run: what its alias resolved to, the value and the store it is in; or what the lookup threw. */
+type Lookup = { named: Resolution; value: CodexValue | undefined; store: EntryStore } | { error: unknown };
+
+/**
+ * What `name`, written in an entry of `from`, names and holds (#280).
+ *
+ * #305 F61: a run executes from one snapshot. The gate's walk (a trace, not
+ * `replay`) looks each reference up once, keeps the answer — a failure
+ * too — and gates on it; the exec pass (`replay`) reads only those answers.
+ * Before, exec looked every reference up again, after the commands before
+ * it had run, so a `$(…)` could change what a later reference ran past the
+ * gate: rewrite an entry (by `set` or in its file), remove a flag, create an
+ * alias or a project entry over a global one. A lookup the walk did not make
+ * throws: nothing the gate did not see runs. Reads (no trace) look up live.
+ */
+function lookUp(name: string, from: EntryStore, trace: ReferenceTrace | undefined, replay: boolean): { named: Resolution; value: CodexValue | undefined; store: EntryStore } {
+  const at = `${from}:${name}`;
+  let found = trace?.lookups.get(at);
+  if (replay && found === undefined) {
+    throw new Error(`Interpolation refused: "${name}" was not looked up when the run was checked`);
+  }
+  if (found === undefined) {
+    try {
+      const named = resolveReferenceName(name, from);
+      found = { named, ...readIn(named.key, named.scope, from) };
+    } catch (error) {
+      found = { error };
+    }
+    trace?.lookups.set(at, found);
+  }
+  if ('error' in found) throw found.error;
+  return found;
 }
 
 /**
@@ -306,8 +346,9 @@ function parseRef(ref: string): { key: string; modifier?: ':-' | ':?'; modValue?
 function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache: Map<string, string>, allowExec: boolean, trace?: ReferenceTrace, noExec = false, tolerated?: Tolerated[], from: EntryStore = 'project'): string {
   const { key: rawKey, modifier, modValue } = parseRef(ref);
   const name = rawKey.trim();
-  // #280: aliases and values as the store of the entry holding this ref sees them.
-  const named = resolveReferenceName(name, from);
+  // #280: aliases and values as the store of the entry holding this ref sees
+  // them. #305 F61: on the exec pass, as the gate's walk saw them.
+  const { named, value: resolved, store } = lookUp(name, from, trace, allowExec);
   const resolvedKey = named.key;
   // #158: record every key reached through interpolation so the run-path
   // confirm gate can consult keys pulled in transitively, not just the
@@ -316,7 +357,6 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
   // only the key its alias names.
   if (trace) for (const k of named.gateNames) trace.keys.add(k);
 
-  const { value: resolved, store } = readIn(resolvedKey, named.scope, from);
   const id = entryId(store, resolvedKey);
   trace?.reads.set(id, resolved ?? null);
 
@@ -382,13 +422,13 @@ const SHELL_SYNTAX = /[`$;&|<>()'"\\#\n]/;
 function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCache: Map<string, string>, trace?: ReferenceTrace, noExec = false, from: EntryStore = 'project'): string {
   const name = ref.trim();
   // #280: the command a global entry's `$(key)` runs is the global store's.
-  const named = resolveReferenceName(name, from);
+  // #305 F61: on the exec pass, the command the gate's walk saw.
+  const { named, value: resolved, store } = lookUp(name, from, trace, !noExec);
   const resolvedKey = named.key;
   // #158: an exec ref pulls in a key transitively too — record it for the
   // confirm gate. #279: under the name as written as well.
   if (trace) for (const k of named.gateNames) trace.keys.add(k);
 
-  const { value: resolved, store } = readIn(resolvedKey, named.scope, from);
   const id = entryId(store, resolvedKey);
   trace?.reads.set(id, resolved ?? null);
 
@@ -668,12 +708,14 @@ export function interpolateFrom(value: string, from: EntryStore): string {
  * it for the explicit `run`-execution moment, past the confirm gate and with
  * `dry` false. Everything else must use `interpolate()` (safe default).
  *
- * `from` is the store the value was read from (#280). Pass one `execCache`
- * to several calls to run an entry's command once across them (the
- * segments of one `run`).
+ * `trace` is the gate's walk of the run (collectRunReferences): every
+ * reference is read from it, never from the stores (#305 F61). `from` is the
+ * store the value was read from (#280). Pass one `execCache` to several
+ * calls to run an entry's command once across them (the segments of one
+ * `run`).
  */
-export function interpolateExec(value: string, from: EntryStore = 'project', execCache = new Map<string, string>()): string {
-  return interpolate(value, MAX_DEPTH, new Set<string>(), execCache, true, undefined, false, undefined, from);
+export function interpolateExec(value: string, trace: ReferenceTrace, from: EntryStore = 'project', execCache = new Map<string, string>()): string {
+  return interpolate(value, MAX_DEPTH, new Set<string>(), execCache, true, trace, false, undefined, from);
 }
 
 /**
@@ -697,10 +739,11 @@ export function collectReferences(value: string, from: EntryStore = 'project'): 
  *
  * The walk stops at the first error, as exec does, and says so in
  * `incomplete`: the trace then holds only what came before. The gate unions
- * the keys, and fails closed on walkUnchecked.
+ * the keys, and fails closed on walkUnchecked. Its lookups are what the run
+ * then executes from (interpolateExec, #305 F61).
  */
 export function collectRunReferences(values: readonly { value: string; from: EntryStore }[], shareCache: boolean): ReferenceTrace {
-  const trace: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0 };
+  const trace: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0, lookups: new Map() };
   let execCache = new Map<string, string>();
   for (const { value, from } of values) {
     if (!shareCache) execCache = new Map<string, string>();

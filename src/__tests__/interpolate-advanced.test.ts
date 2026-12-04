@@ -1,5 +1,5 @@
 import type { Mock } from 'bun:test';
-import { interpolate, interpolateExec, interpolateObject } from '../utils/interpolate';
+import { interpolate, interpolateExec as interpolateExecFrom, interpolateObject, collectReferences } from '../utils/interpolate';
 import { getValue } from '../storage';
 import { resolveKey } from '../alias';
 import { referenceOver } from './helpers/resolverMocks';
@@ -45,6 +45,9 @@ vi.mock('child_process', () => ({
 const mockGetValue = getValue as Mock<typeof getValue>;
 const mockResolveKey = resolveKey as Mock<typeof resolveKey>;
 const mockExecSync = execSync as Mock<typeof execSync>;
+
+/** A run: the gate's walk, then the exec pass, which reads only that walk (#305 F61). */
+const interpolateExec = (value: string): string => interpolateExecFrom(value, collectReferences(value));
 
 beforeEach(() => {
   vi.clearAllMocks();

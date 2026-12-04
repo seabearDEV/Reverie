@@ -71,7 +71,7 @@ import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError } from "./utils/interpolate";
+import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
 import { logToolCall, computeStats, classifyOp, getTelemetryPath, getMissPathsPath, TelemetryExtras, MissWindowTracker, appendMissPath, getSessionId, extractNamespace, keyIsEntryKey } from "./utils/telemetry";
 import { getProjectId } from "./utils/projectId";
@@ -243,10 +243,11 @@ interface RunValue {
  * them, each in its store — the value in the store a reference resolves in,
  * not whichever a lookup by name finds first.
  */
-function runFingerprint(command: string, runs: RunValue[]): string {
-  // As the gate walks them (#289): in order, each value with its own exec cache.
-  const reads = collectRunReferences(runs, false).reads;
-  const values = [...reads].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+function runFingerprint(command: string, runs: RunValue[], trace: ReferenceTrace): string {
+  // The gate's walk (#289: in order, each value with its own exec cache), the
+  // one the run executes from (#305 F61): a second walk could read another
+  // store state than the one that runs.
+  const values = [...trace.reads].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return crypto.createHash('sha256').update(JSON.stringify([command, runs.map((r) => [r.from, r.value]), values])).digest('hex');
 }
 
@@ -1376,7 +1377,7 @@ function runGated(
   if (opts.dry) return textResponse(`$ ${command}`);
 
   if (needsConfirm && !opts.force) {
-    const fingerprint = runFingerprint(command, runs);
+    const fingerprint = runFingerprint(command, runs, trace);
     const unusedWhy = unusedProject === undefined ? '' : unusedProjectReason(unusedProject);
     const aliasesWhy = opts.aliasesUnread === undefined ? '' : unreadableGlobalAliasesReason(opts.aliasesUnread);
     const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${unchecked}).\n`)
@@ -1401,10 +1402,11 @@ function runGated(
     }
   }
 
-  // Past the gates — resolve exec refs for real.
+  // Past the gates — resolve exec refs for real. #305 F61: every reference
+  // as the gate's walk read it.
   let execCommand: string;
   try {
-    execCommand = runs.map((r) => interpolateExec(r.value, r.from)).join(' && ');
+    execCommand = runs.map((r) => interpolateExec(r.value, trace, r.from)).join(' && ');
   } catch (err) {
     if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err; // #215, as above
     return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);

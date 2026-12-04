@@ -308,9 +308,10 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       try {
         // One exec cache for the whole run: an entry's command runs once,
         // as it did when the joined text was interpolated in one pass.
+        // #305 F61: every reference as the gate's walk read it.
         const execCache = new Map<string, string>();
         return rawCommands
-          .map(group => group.map(seg => interpolateExec(seg.value, seg.from, execCache)).join(' '))
+          .map(group => group.map(seg => interpolateExec(seg.value, trace, seg.from, execCache)).join(' '))
           .join(' && ');
       } catch (err) {
         if (err instanceof StoreUnreadableError) throw err; // #215, as above
