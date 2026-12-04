@@ -352,6 +352,53 @@ describe('a value or reply that says [encrypted] (#305 F60)', () => {
   });
 });
 
+// #305 F88: an import preview shows an encrypted value as `get` and an
+// export do, never its ciphertext; the import itself is unchanged.
+describe('an import preview shows an encrypted value as [encrypted] (#305 F88)', () => {
+  const OTHER = 'encrypted::v1:another-one';
+  function stageCipher(): string {
+    fs.writeFileSync(out('cipher-a.json'), JSON.stringify({ sec: { k: CIPHER } }));
+    ok(['data', 'import', 'entries', out('cipher-a.json'), '-f', '--merge'], dst);
+    fs.writeFileSync(out('cipher-b.json'), JSON.stringify({ sec: { k: OTHER, n: CIPHER, plain: 'shown' } }));
+    return out('cipher-b.json');
+  }
+
+  it('CLI: text and --json, merge and replace', () => {
+    const file = stageCipher();
+    const merge = ok(['data', 'import', 'entries', file, '--preview', '--merge'], dst);
+    expect(merge).toContain([
+      '  [modify] sec.k: [encrypted] → [encrypted]',
+      '  [add]    sec.n: [encrypted]',
+      '  [add]    sec.plain: shown',
+    ].join('\n'));
+    const replace = ok(['data', 'import', 'entries', file, '--preview'], dst);
+    expect(replace).toContain('  [remove] sec.k: [encrypted]\n');
+    expect(replace).toContain('  [add]    sec.k: [encrypted]\n');
+    for (const preview of [merge, replace]) expect(preview).not.toContain('encrypted::v1:');
+    const j = json(['data', 'import', 'entries', file, '--preview', '--merge'], dst);
+    expect((j.result as { sections: { entries: unknown } }).sections.entries).toEqual([
+      { op: 'modify', key: 'sec.k', from: '[encrypted]', to: '[encrypted]' },
+      { op: 'add', key: 'sec.n', to: '[encrypted]' },
+      { op: 'add', key: 'sec.plain', to: 'shown' },
+    ]);
+    expect(JSON.stringify(json(['data', 'import', 'entries', file, '--preview'], dst).result)).not.toContain('encrypted::v1:');
+    // The import writes the ciphertext, as before.
+    ok(['data', 'import', 'entries', file, '-f', '--merge'], dst);
+    ok(['data', 'export', 'entries', '-o', out('cipher-x.json'), '--include-encrypted'], dst);
+    expect(fs.readFileSync(out('cipher-x.json'), 'utf8')).toContain(OTHER);
+  });
+
+  it('MCP: the preview, merge and replace', async () => {
+    const data = fs.readFileSync(stageCipher(), 'utf8');
+    const s = await server(dst);
+    const merge = text(await s.call('reverie_import', { type: 'entries', data, merge: true, preview: true }));
+    expect(merge).toContain('  [modify] sec.k: [encrypted] → [encrypted]\n  [add]    sec.n: [encrypted]\n  [add]    sec.plain: shown');
+    const replace = text(await s.call('reverie_import', { type: 'entries', data, merge: false, preview: true }));
+    expect(replace).toContain('  [remove] sec.k: [encrypted]\n');
+    for (const preview of [merge, replace]) expect(preview).not.toContain('encrypted::v1:');
+  });
+});
+
 describe('data import --json returns what the text says (#305 F27)', () => {
   const result = (args: string[]) => {
     const r = rvr(['--json', ...args], dst);

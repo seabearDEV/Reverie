@@ -10,7 +10,7 @@ import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataType
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from '../utils/importSections';
 import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
-import { maskEncryptedValues } from '../utils/crypto';
+import { isEncrypted, maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
 import { resetSections, type ResetSection } from '../utils/resetSections';
@@ -675,7 +675,11 @@ function showImportPreview(sections: {
   if (entriesSection) {
     const currentFlat = flattenObject(loadData(written));
     const importFlat = flattenObject(expandFlatKeys(entriesSection));
-    changes.entries = computeDiff(currentFlat, importFlat, merge);
+    // #305 F88: an encrypted value shows as `[encrypted]`, as `get` and an export show it.
+    const mask = (v: string): string => isEncrypted(v) ? '[encrypted]' : v;
+    changes.entries = computeDiff(currentFlat, importFlat, merge).map(c => ({
+      ...c, ...(c.from !== undefined && { from: mask(c.from) }), ...(c.to !== undefined && { to: mask(c.to) }),
+    }));
     if (!merge) {
       // #305 L20: a replace also deletes each entry stored under another
       // entry (#267) that the file does not hold. The tree above cannot show

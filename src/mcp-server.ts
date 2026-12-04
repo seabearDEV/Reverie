@@ -1806,26 +1806,28 @@ server.tool(
         const has = Object.hasOwn;
         // #305 F54: a value's further lines start past the rows' own indent.
         const shown = (v: string): string => indentValue(String(v), '  ');
-        const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean): string[] => {
+        // #305 F88: an entry's encrypted value shows as `[encrypted]`, as the CLI's preview.
+        const shownEntry = (v: string): string => isEncrypted(v) ? '[encrypted]' : shown(v);
+        const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean, show = shown): string[] => {
           const result: string[] = [];
           if (doMerge) {
             const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
             for (const key of [...allKeys].sort()) {
               if (has(incoming, key) && !has(current, key)) {
-                result.push(`  [add]    ${key}: ${shown(incoming[key])}`);
+                result.push(`  [add]    ${key}: ${show(incoming[key])}`);
               } else if (has(incoming, key) && has(current, key) && current[key] !== incoming[key]) {
-                result.push(`  [modify] ${key}: ${shown(current[key])} → ${shown(incoming[key])}`);
+                result.push(`  [modify] ${key}: ${show(current[key])} → ${show(incoming[key])}`);
               }
             }
           } else {
             for (const key of Object.keys(current).sort()) {
               if (!has(incoming, key) || current[key] !== incoming[key]) {
-                result.push(`  [remove] ${key}: ${shown(current[key])}`);
+                result.push(`  [remove] ${key}: ${show(current[key])}`);
               }
             }
             for (const key of Object.keys(incoming).sort()) {
               if (!has(current, key) || current[key] !== incoming[key]) {
-                result.push(`  [add]    ${key}: ${shown(incoming[key])}`);
+                result.push(`  [add]    ${key}: ${show(incoming[key])}`);
               }
             }
           }
@@ -1839,7 +1841,7 @@ server.tool(
           const currentFlat = flattenObject(loadData(previewed));
           const importFlat = flattenObject(importObj);
           lines.push(`Entries (${merge ? "merge" : "replace"}):`);
-          const diff = diffEntries(currentFlat, importFlat, !!merge);
+          const diff = diffEntries(currentFlat, importFlat, !!merge, shownEntry);
           if (!merge) {
             // #305 L20: a replace also deletes each entry stored under
             // another entry (#267) that the data does not hold, which the
