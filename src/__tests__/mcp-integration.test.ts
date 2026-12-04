@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { readStoreState, writeDirectoryStore } from './helpers/readStoreState';
+import { openMcpSession } from './helpers/mcpSession';
 
 let tmpDir: string;
 
@@ -1330,4 +1331,33 @@ describe('MCP Integration (real I/O)', () => {
       expect(writes('telemetry.jsonl').map(r => r.scope)).toEqual(['global', 'global', 'global']);
     });
   });
+});
+
+// #305 F19: the server appended a call's audit and telemetry rows without
+// waiting, and sent the reply first. A client that ended the session on the
+// reply could lose the rows: the tests that read them after closing lost
+// that race on loaded CI runners. The reply now waits for both appends. The
+// slowAppend preload makes every append a second late, so the order is not
+// left to the scheduler: a reply that does not wait arrives first.
+describe('F19: a call\'s rows are on disk when its reply arrives', () => {
+  it('audit and telemetry, with every append a second late', async () => {
+    const env: Record<string, string | undefined> = { ...process.env, RVR_DATA_DIR: tmpDir, RVR_NO_PROJECT: '1' };
+    for (const name of ['RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION']) delete env[name];
+    const session = await openMcpSession({ cwd: tmpDir, env: env as NodeJS.ProcessEnv, preload: path.resolve('src/__tests__/helpers/slowAppend.ts') });
+    const rowsFor = (file: string) => {
+      const p = path.join(tmpDir, file);
+      if (!fs.existsSync(p)) return [];
+      return fs.readFileSync(p, 'utf8').split('\n').filter(Boolean)
+        .map(l => JSON.parse(l) as { tool?: string; key?: string; ns?: string; src?: string })
+        .filter(r => r.tool === 'reverie_set' && (r.key === 'rows305.a' || r.ns === 'rows305'));
+    };
+    try {
+      const reply = await session.call('reverie_set', { key: 'rows305.a', value: 'v', scope: 'global' });
+      expect(reply.isError).toBeFalsy();
+      expect(rowsFor('audit.jsonl')).toHaveLength(1);
+      expect(rowsFor('telemetry.jsonl')).toHaveLength(1);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
 });

@@ -531,9 +531,11 @@ server.tool = ((...args: any[]) => {
         selfRef,
         ...guardrails,
       };
-      void logToolCall(name, key, 'mcp', resolvedScope, telemetryExtras);
+      // #305 F19: the reply waits for both rows (awaited below), so a client
+      // that ends the session on the reply does not lose them.
+      const telemetryRow = logToolCall(name, key, 'mcp', resolvedScope, telemetryExtras);
 
-      void logAudit({
+      const auditRow = logAudit({
         src: 'mcp',
         tool: name,
         op,
@@ -582,6 +584,8 @@ server.tool = ((...args: any[]) => {
       for (const mp of closedPaths) {
         void appendMissPath(mp);
       }
+
+      await Promise.all([telemetryRow, auditRow]);
     }
 
     return result;
