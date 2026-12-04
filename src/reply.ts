@@ -117,8 +117,9 @@ function keysHeld(id: 'project' | 'global'): string[] {
 }
 
 /**
- * Two stored keys that differ only by Unicode normalization (or case, on a
- * disk that keeps both) would share one thread: the refusal, naming both, or
+ * Two stored keys that a disk folding names reads as one (case, Unicode
+ * normalization, or letters such as a long s: foldReplyKey, #305 F42), on a
+ * disk that keeps both, would share one thread: the refusal, naming both, or
  * undefined. Asks the store's last scan (the caller loads it first).
  */
 export function threadTwinRefusal(store: 'project' | 'global', key: string): ReplyRefusal | undefined {
@@ -126,7 +127,7 @@ export function threadTwinRefusal(store: 'project' | 'global', key: string): Rep
   const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
   if (twins.length === 0) return undefined;
   return new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
-    + `(their keys differ only by case or Unicode form). Rename or remove one of them first.`, 'INVALID_INPUT');
+    + `(their keys differ only by case, Unicode form or letters such as a long s, which a Mac stores as one file). Rename or remove one of them first.`, 'INVALID_INPUT');
 }
 
 /**

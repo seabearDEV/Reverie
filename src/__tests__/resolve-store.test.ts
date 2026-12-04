@@ -427,18 +427,20 @@ describe('#305 L63 (#336 confirmation): a conflicted key stored beside its twin'
     return !fs.existsSync(path.join(dir, b));
   }
 
-  // The store's form check (step 3d) skips the key being resolved: its own
-  // file is there. Only a disk that keeps both spellings can hold the pair.
+  // Only a disk that keeps both spellings can hold the pair. Since #305 F42
+  // the two keys share one reply thread, as two Unicode forms do (below), so
+  // the side not kept could not be saved as a note on one key alone: refused
+  // as for two forms, before the store. (#336 resolved them.)
   it.each([
     ['a long s', 'k.sx', `k.${LONG_S}x`],
     ['the fi ligature', 'k.file', `k.${FI}le`],
-  ])('beside its twin by %s, written by an older build: resolves', (_name, key, twin) => {
+  ])('beside its twin by %s, written by an older build: refused (one thread for two keys, F42)', (_name, key, twin) => {
     if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
     seed({ entries: { k: { [key.slice(2)]: 'one', [twin.slice(2)]: 'twin' } } });
     const c = conflicted(key, 'main value', 'feature value');
-    keepEntrySide(c, 'ours', 'rvr');
-    expect(fs.readFileSync(file(`${key}.json`), 'utf8'))
-      .toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
+    const before = fs.readFileSync(file(`${key}.json`), 'utf8');
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow('would share one thread');
+    expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(before);
     expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
   });
 
