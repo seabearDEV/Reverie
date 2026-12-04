@@ -811,7 +811,8 @@ export const STALE_MS = STALE_DAYS * 86400000;
  * - Untracked (no timestamp): returns ' [untracked]'
  */
 export function getStalenessTag(key: string, meta: Record<string, number>): string {
-  const ts = meta[key];
+  // Object.hasOwn: a key may be named `toString` (context.prototypeKeys).
+  const ts = Object.hasOwn(meta, key) ? meta[key] : undefined;
   if (ts === undefined) return ' [untracked]';
   if (ts < Date.now() - STALE_MS) return ` [${Math.floor((Date.now() - ts) / 86400000)}d]`;
   return '';

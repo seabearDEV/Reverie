@@ -5,7 +5,12 @@ import {
   DEFAULT_PINNED_NAMESPACES,
   PINNED_CONFIG_KEY,
   ESSENTIAL_PREFIXES,
+  composeContext,
+  contextLines,
+  MCP_HINTS,
+  type ComposeOptions,
 } from '../commands/context';
+import { getStalenessTag } from '../store';
 
 const flat: Record<string, string> = {
   'project.name': 'test',
@@ -85,5 +90,41 @@ describe('isContextTier', () => {
     expect(isContextTier('full')).toBe(true);
     expect(isContextTier('bogus')).toBe(false);
     expect(isContextTier('')).toBe(false);
+  });
+});
+
+// #305 F20: a key may be named like an Object.prototype member
+// (context.prototypeKeys). The front page tested membership with `in`, so
+// `toString` printed as the native function and essential listed it.
+describe('keys named like prototype members on the front page (#305 F20)', () => {
+  const flat = { 'project.name': 'p', toString: 'ts value', valueOf: 'vo value', 'arch.a': 'x'.repeat(300) };
+  const opts = (over: Partial<ComposeOptions> = {}): ComposeOptions => ({
+    tier: 'standard', meta: {}, aliases: {}, budgetBytes: 1_000_000, gistChars: 160, hints: MCP_HINTS, ...over,
+  });
+  const linesOf = (p: ReturnType<typeof composeContext>) => contextLines(p, {}).map(l => `${l.key}: ${l.text}`);
+
+  it('standard: their values, indexed', () => {
+    const p = composeContext(flat, opts());
+    expect(linesOf(p)).toEqual(['project.name: p', 'toString: ts value', 'valueOf: vo value', `arch.a: ${'x'.repeat(160)}… [+140B]`]);
+    expect(linesOf(p).join('\n')).not.toContain('native code');
+  });
+
+  it('essential: the pinned entries alone', () => {
+    const p = composeContext(flat, opts({ tier: 'essential' }));
+    expect(p.order).toEqual(['project.name']);
+    expect(linesOf(p)).toEqual(['project.name: p']);
+  });
+
+  it('a budget that sheds does not throw; they are sized as their own values', () => {
+    // No shed rule names them (they have no namespace), so they stay, cut as every index line is.
+    const p = composeContext(flat, opts({ budgetBytes: 10 }));
+    expect(p.shed.map(s => s.label)).toEqual(['arch.*']);
+    expect(p.order).toEqual(['project.name', 'toString', 'valueOf']);
+    expect(linesOf(p).join('\n')).not.toContain('native code');
+  });
+
+  it('an untracked one is tagged [untracked]', () => {
+    expect(getStalenessTag('toString', {})).toBe(' [untracked]');
+    expect(getStalenessTag('valueOf', { 'project.name': Date.now() })).toBe(' [untracked]');
   });
 });

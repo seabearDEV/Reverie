@@ -495,8 +495,8 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
-      if (k in full) display[k] = full[k];
-      else if (k in index) display[k] = formatIndexText(index[k]);
+      if (Object.hasOwn(full, k)) display[k] = full[k];
+      else if (Object.hasOwn(index, k)) display[k] = formatIndexText(index[k]);
     }
     const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
@@ -541,7 +541,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
 
     const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes);
     for (const k of Object.keys(shrink.display)) {
-      if (!(k in drop.kept)) {
+      if (!Object.hasOwn(drop.kept, k)) {
         delete full[k];
         delete index[k];
       }
@@ -550,7 +550,8 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     pathologicalOverflow = drop.pathologicalOverflow;
   }
 
-  const order = Object.keys(entries).filter(k => k in full || k in index);
+  // Object.hasOwn throughout: a key may be named `toString` (context.prototypeKeys).
+  const order = Object.keys(entries).filter(k => Object.hasOwn(full, k) || Object.hasOwn(index, k));
   const replies: Record<string, FrontPageThread> = {};
   for (const k of order) if (Object.hasOwn(threads, k)) replies[k] = threads[k];
   const gistShrunk = gistChars !== opts.gistChars;
@@ -595,7 +596,7 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
   return payload.order.map(k => {
     const ageTag = getStalenessTag(k, meta);
     const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
-    return k in payload.full
+    return Object.hasOwn(payload.full, k)
       ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
       : { key: k, text: formatIndexText(payload.index[k]), ageTag, replyTag, kind: 'index' as const };
   });
