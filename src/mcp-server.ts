@@ -2185,7 +2185,7 @@ server.tool(
           const age = ts ? `${Math.floor((Date.now() - ts) / 86400000)}d ago` : 'untracked';
           return `${key}  (${age})`;
         });
-        text = `${stale.length} entries not updated in ${threshold}+ days:\n${lines.join('\n')}`;
+        text = `${stale.length} ${stale.length === 1 ? 'entry' : 'entries'} not updated in ${threshold}+ days:\n${lines.join('\n')}`;
       }
       // #227: the threads due for a fold, whatever their posts' age.
       const due = dueThreads(scope, flat);

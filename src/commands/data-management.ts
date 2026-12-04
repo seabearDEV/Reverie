@@ -898,7 +898,7 @@ function mergeScaffoldEntries(discovered: ScaffoldEntry[]): number {
   if (count === 0) {
     console.log(color.gray('  All discovered entries already exist. Nothing to add.'));
   } else {
-    printSuccess(`Scaffolded ${count} entries.`);
+    printSuccess(`Scaffolded ${count} ${count === 1 ? 'entry' : 'entries'}.`);
   }
 
   return count;

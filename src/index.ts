@@ -744,7 +744,7 @@ reverie
         } else {
           // Sort: untracked first (most suspect), then oldest-first
           stale.sort((a, b) => (a.lastUpdated ?? 0) - (b.lastUpdated ?? 0));
-          console.log(color.bold(`\n${stale.length} entries not updated in ${threshold}+ days:\n`));
+          console.log(color.bold(`\n${stale.length} ${stale.length === 1 ? 'entry' : 'entries'} not updated in ${threshold}+ days:\n`));
           for (const { key, age } of stale) {
             const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
             const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
