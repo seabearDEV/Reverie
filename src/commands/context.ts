@@ -558,7 +558,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
 
     const demotion = demoteToFitBudget(
-      display, Object.keys(full), (k) => formatIndexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes);
+      display, Object.keys(full), (k) => formatIndexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of demotion.demotedKeys) {
       index[k] = indexOf(fullRaw[k]);
       delete full[k];
@@ -580,7 +580,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       }));
     }
 
-    const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes);
+    const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of Object.keys(shrink.display)) {
       if (!Object.hasOwn(drop.kept, k)) {
         delete full[k];

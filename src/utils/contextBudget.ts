@@ -81,6 +81,8 @@ export function shedToFitBudget(
   ageTag: (k: string) => string,
   fixedOverheadBytes: number,
   budgetBytes: number,
+  /** The key the page reads the handoff post from (handoffPostKey, #305 F76): never shed under any spelling. */
+  postKey: string = HANDOFF_KEY,
 ): ShedDecision {
   const kept: Record<string, string> = { ...entries };
 
@@ -99,7 +101,7 @@ export function shedToFitBudget(
     if (projected <= budgetBytes) break;
 
     const candidates = Object.entries(kept)
-      .filter(([k, v]) => rule.matches(k, v) && !NEVER_SHED_PREFIXES.some(p => k.startsWith(p)));
+      .filter(([k, v]) => rule.matches(k, v) && k !== postKey && !NEVER_SHED_PREFIXES.some(p => k.startsWith(p)));
 
     if (candidates.length === 0) continue;
 
@@ -251,6 +253,8 @@ export function demoteToFitBudget(
   ageTag: (k: string) => string,
   fixedOverheadBytes: number,
   budgetBytes: number,
+  /** As shedToFitBudget's: the handoff post is never demoted under any spelling (#305 F76). */
+  postKey: string = HANDOFF_KEY,
 ): DemoteDecision {
   const next: Record<string, string> = { ...display };
   let projected = fixedOverheadBytes;
@@ -259,7 +263,7 @@ export function demoteToFitBudget(
 
   const byNs = new Map<string, string[]>();
   for (const k of fullKeys) {
-    if (k === HANDOFF_KEY || !(k in next)) continue;
+    if (k === HANDOFF_KEY || k === postKey || !(k in next)) continue;
     const ns = namespaceOf(k);
     const list = byNs.get(ns) ?? [];
     list.push(k);
