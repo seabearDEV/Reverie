@@ -36,6 +36,15 @@ fs.writeFileSync(probe, '');
 const FOLDS_CASE = fs.existsSync(path.join(ROOT, 'caseprobe'));
 fs.rmSync(probe);
 const APFS = process.platform === 'darwin' && FOLDS_CASE;
+/** Whether this disk keeps `sx` and `ſx` (long s) as two files, as Linux does and APFS does not. */
+function keepsBothSpellings() {
+  const d = fs.mkdtempSync(path.join(ROOT, 'form-probe-'));
+  fs.writeFileSync(path.join(d, 'sx'), '1');
+  fs.writeFileSync(path.join(d, `${String.fromCodePoint(0x17f)}x`), '2');
+  const both = fs.readdirSync(d).length === 2;
+  fs.rmSync(d, { recursive: true, force: true });
+  return both;
+}
 
 const LONG_S = String.fromCodePoint(0x17f); // ſ
 const FI = String.fromCodePoint(0xfb01); // ﬁ
@@ -247,6 +256,16 @@ await check('Upgrading: lint fails on two git-tracked spellings a case-insensiti
   const j = b.r(['--json', 'lint'], { cwd: p });
   expect(j.code === 1 && j.json?.result?.caseCollisions?.some((c) => c.tracked), `lint: ${show(j)}`);
 }, { only: () => (FOLDS_CASE ? null : 'needs a case-insensitive disk') });
+
+await check('Upgrading (#305): lint fails on two keys a Mac stores as one file, on a disk that keeps both', () => {
+  const b = box('lint-form');
+  const p = b.proj();
+  b.r(['set', 'k.sx', 'one'], { cwd: p });
+  // The pair as a disk that keeps both spellings holds it (1.4.0 refuses writing the second).
+  fs.writeFileSync(store(p, `k.${LONG_S}x.json`), read(store(p, 'k.sx.json')));
+  const j = b.r(['--json', 'lint'], { cwd: p });
+  expect(j.code === 1 && j.ecode === 'INVALID_INPUT' && j.json?.result?.caseCollisions?.some((c) => c.form), `lint: ${show(j)}`);
+}, { only: () => (keepsBothSpellings() ? null : 'needs a disk that keeps `sx` and `ſx` apart') });
 
 await check('Upgrading: lint fails on an alias named after an entry', () => {
   const b = box('lint-alias');
@@ -512,7 +531,17 @@ await check('Refused: an explicit project scope outside a project (PROJECT_UNRES
     expect(get.isError && /PROJECT_UNRESOLVED/.test(get.text), `reverie_get scope project: ${get.text.slice(0, 300)}`);
     const run = await s.call('reverie_run', { key: 'g.k', scope: 'project', dry: true });
     expect(run.isError && /PROJECT_UNRESOLVED/.test(run.text), `reverie_run scope project: ${run.text.slice(0, 300)}`);
+    // #305 F29: an unscoped import preview refuses as the import it previews.
+    const pv = await s.call('reverie_import', { data: { 'g.k': 'new' }, type: 'entries', merge: true, preview: true });
+    expect(pv.isError && /PROJECT_UNRESOLVED/.test(pv.text), `reverie_import preview, no scope: ${pv.text.slice(0, 300)}`);
   } finally { s.close(); }
+  const file = path.join(b.dir, 'in.json');
+  fs.writeFileSync(file, JSON.stringify({ 'g.k': 'new' }));
+  for (const mode of [['--merge'], []]) {
+    expect(b.r(['--json', 'data', 'import', 'entries', file, '--preview', ...mode], { cwd: out }).ecode === 'PROJECT_UNRESOLVED', `import --preview ${mode[0] ?? '(replace)'}`);
+  }
+  expect(/\[modify\]\s+g\.k/.test(b.r(['data', 'import', 'entries', file, '--preview', '--merge', '-G'], { cwd: out }).out), 'import --preview -G did not preview the global store');
+  if (OLD) expect(b.o(['--json', 'data', 'import', 'entries', file, '--preview', '--merge'], { cwd: out }).json?.ok === true, '1.3.0 refused the preview');
 });
 
 await check('Refused: on an MCP server started outside a project, once one appears, unscoped writes refuse and runs ask', async () => {
@@ -721,6 +750,31 @@ await check('Reads (#284): with -G, a name resolves through the global aliases o
   fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ notes: 'g.secret' }));
   expect(b.r(['--json', 'get', '-G', 'notes'], { cwd: p }).ecode === 'NOT_FOUND', 'get -G went through the project alias');
   if (OLD) expect(b.o(['get', '-G', 'notes', '-p'], { cwd: p }).out.includes('global value'), '1.3.0 did not');
+});
+
+await check('Reads (#305): RVR_PROJECT naming a legacy .codexcli/ or .codexcli.json names its directory\'s store, after migration too', () => {
+  const b = box('env-legacy');
+  const elsewhere = path.join(b.dir, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  b.r(['set', '-G', 'k', 'global value'], { cwd: elsewhere });
+  for (const form of ['.codexcli.json', '.codexcli']) {
+    const p = path.join(b.dir, `p${form}`.replace(/\./g, '-'));
+    fs.mkdirSync(p);
+    if (form === '.codexcli.json') fs.writeFileSync(path.join(p, form), JSON.stringify({ entries: { k: 'project value' }, aliases: {}, confirm: {} }));
+    else {
+      // A legacy directory store: a .reverie/ written by this build, under the old name.
+      b.r(['init', '--no-scan', '--no-claude', '--no-agents'], { cwd: p });
+      b.r(['set', 'k', 'project value'], { cwd: p });
+      fs.renameSync(path.join(p, '.reverie'), path.join(p, form));
+    }
+    const env = { RVR_PROJECT: path.join(p, form) };
+    for (const round of ['first', 'after migration']) {
+      const got = b.r(['get', 'k', '-p'], { cwd: elsewhere, env });
+      expect(got.out.trim() === 'project value', `${form}, ${round}: ${show(got)}`);
+    }
+    expect(fs.statSync(path.join(p, '.reverie')).isDirectory(), `${form}: not migrated`);
+    expect(b.r(['--json', 'set', 'k2', 'v'], { cwd: elsewhere, env }).json?.ok === true && fs.existsSync(store(p, 'k2.json')), `${form}: an unscoped set did not write the project`);
+  }
 });
 
 // ── Behavior changes: runs and confirmation flags ────────────────────────
