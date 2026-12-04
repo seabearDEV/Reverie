@@ -846,6 +846,10 @@ export function createDirectoryStore(
         return;
       }
       scannedMtimeMs = dirStat.mtimeMs;
+      // #305 F4: and the mark of the scan before this one goes now. The
+      // scan below prunes the caches as it goes, and if it throws part-way
+      // the next read must not take the fast skip over what it pruned.
+      dirMtimeMs = -1;
     } catch (err) {
       if (isENOENT(err)) {
         entryCache.clear();

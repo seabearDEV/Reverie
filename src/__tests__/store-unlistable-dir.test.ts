@@ -47,6 +47,29 @@ describe.skipIf(isRoot)('a store directory that cannot be listed', () => {
     expect(store.load().aliases).toEqual({ dup: 'g.flag' });
   });
 
+  // #305 F4: a scan that passed the fast skip (a file recorded as unparseable
+  // changed) and then threw part-way, its entries pruned, kept the mark of the
+  // scan before it. The next read took the fast skip and found no entries, and
+  // went on finding none once the directory could be read again.
+  it('a scan that throws after the fast skip leaves no mark: no empty read, then or after', () => {
+    const store = open();
+    store.save({ entries: { g: { flag: 'echo flag' } }, aliases: { dup: 'g.flag' }, confirm: {} });
+    const bad = path.join(dir, 'bad.json');
+    fs.writeFileSync(bad, '{ not json');
+    expect(store.load().entries).toEqual({ g: { flag: 'echo flag' } });   // bad.json recorded
+
+    // Rewritten in place: its mtime moves, the directory's does not.
+    const later = new Date(Date.now() + 10_000);
+    fs.utimesSync(bad, later, later);
+    fs.chmodSync(dir, 0o600);   // its names can be listed, its files not reached
+    expect(() => store.load()).toThrow();
+    expect(() => store.load()).toThrow();
+
+    fs.chmodSync(dir, 0o755);
+    expect(store.load().entries).toEqual({ g: { flag: 'echo flag' } });
+    expect(store.load().aliases).toEqual({ dup: 'g.flag' });
+  });
+
   it('a store first opened while it cannot be listed fails its reads too', () => {
     open().save({ entries: { k: 'v' }, aliases: { a: 'k' }, confirm: {} });
     fs.chmodSync(dir, 0o300);
