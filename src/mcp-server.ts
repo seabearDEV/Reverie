@@ -38,6 +38,7 @@ import {
   assertNoAliasHidesNow,
   aliasOverEntryFor,
   restoredAliasesOverEntries,
+  otherStoreAliases,
 } from "./alias";
 import { chainMemberContext, typedContext } from "./utils/nameResolver";
 import {
@@ -61,7 +62,7 @@ import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
-import { computeImportSections, assertImportedAliasesFree } from "./utils/importSections";
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
 import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
@@ -1727,6 +1728,13 @@ server.tool(
               otherEntryKeys: () => otherStoreEntryKeys(previewed),
             });
           }
+          // #305 F8: an entry the apply would refuse under an alias name, refused here too.
+          assertImportedEntriesUnhidden({ entries: entriesSection, aliases: aliasesSection }, !!merge, {
+            entries: () => loadData(previewed),
+            aliases: () => loadAliases(previewed),
+            written: previewed,
+            otherAliases: () => otherStoreAliases(previewed),
+          });
           // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
           replyPreview = previewReplies(entriesSection, repliesSection, !!merge, previewed);
         } catch (err) {
@@ -1868,7 +1876,10 @@ server.tool(
       // Compute each section's final value (shared #133 contract: omitted
       // sections are never touched, including type:'all' replace), and
       // commit all sections in a single store write.
-      const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
+      const written = getEffectiveScope(scope);
+      const otherKeys = aliasesSection ? otherStoreEntryKeys(written) : [];
+      // #305 F8: as the CLI does (commands/data-management.ts importData).
+      const otherAliases = entriesSection ? otherStoreAliases(written) : undefined;
       let hiddenRemoved: string[] = [];
       // #186 slice 10: as the CLI does (commands/data-management.ts importData).
       const replace = !merge && entriesSection !== undefined;
@@ -1896,6 +1907,8 @@ server.tool(
           // other store either. Read before the lock, as that store is not
           // the one written.
           otherEntryKeys: () => otherKeys,
+          written,
+          otherAliases: () => otherAliases,
         },
         );
         hiddenRemoved = next.removed ?? [];

@@ -474,6 +474,11 @@ await check('Refused: an alias named after an entry, and a new entry under an al
   const al = path.join(b.dir, 'aliases.json');
   fs.writeFileSync(al, JSON.stringify({ 'e.one': 'e.two' }));
   expect(b.r(['--json', 'data', 'import', 'aliases', al, '--merge', '-f'], { cwd: p }).ecode === 'INVALID_INPUT', 'import of an alias in front of a held entry accepted');
+  const ent = path.join(b.dir, 'entries.json');
+  fs.writeFileSync(ent, JSON.stringify({ al: 'echo hidden' }));
+  for (const mode of [['--merge'], []]) {
+    expect(b.r(['--json', 'data', 'import', 'entries', ent, ...mode, '-f'], { cwd: p }).ecode === 'INVALID_INPUT' && !fs.existsSync(store(p, 'al.json')), `import of an entry under an alias name accepted (${mode[0] ?? 'replace'})`);
+  }
 });
 
 await check('Refused: writes onto an unreadable entry or sidecar (STORE_UNREADABLE); rm removes an invalid file, not a conflicted one', () => {

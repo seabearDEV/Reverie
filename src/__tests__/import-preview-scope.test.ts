@@ -99,12 +99,12 @@ describe('an unscoped import preview outside any project refuses as its apply do
     const before = globalStore();
     session = await openMcpSession({ cwd, env: env() });
     for (const merge of [true, false]) {
-      const r = await session.call('reverie_import', { data: DATA, type: 'entries', merge, preview: true });
+      const r = await session.call('reverie_import', { data: DATA.entries, type: 'entries', merge, preview: true });
       expect({ merge, isError: r.isError, code: mcpCode(r) }).toEqual({ merge, isError: true, code: 'PROJECT_UNRESOLVED' });
     }
-    const g = await session.call('reverie_import', { data: DATA, type: 'entries', preview: true, scope: 'global' });
+    const g = await session.call('reverie_import', { data: DATA.entries, type: 'entries', preview: true, scope: 'global' });
     expect(g.isError).toBeFalsy();
-    expect(g.content[0]!.text).toContain('ent.new');
+    expect(g.content[0]!.text).toMatch(/\[add\]\s+ent\.new: added/);
     expect(globalStore()).toEqual(before);
   });
 });

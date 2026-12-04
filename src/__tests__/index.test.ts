@@ -62,6 +62,8 @@ function setupMocks() {
     aliasOverEntryFor: (): undefined => undefined,
     aliasesOverEntriesIn: (): never[] => [],
     restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
     removeAlias: mockRemoveAlias,
     resolveKey: mockResolveKey,
     // The resolver's wrapper for a typed name, over the same mock: what a

@@ -343,6 +343,65 @@ describe('L43 (#300 comment): a write that would put an entry under an alias nam
   });
 });
 
+describe('#305 F8: an import that would put an entry under an alias name is refused (L43 for import)', () => {
+  const importFile = (entries: Record<string, string>) => {
+    // A file without an export envelope is the entries map itself.
+    const f = path.join(root, `imp-${Object.keys(entries).join('-')}.json`);
+    fs.writeFileSync(f, JSON.stringify(entries));
+    return f;
+  };
+
+  beforeEach(() => {
+    ok(['set', 'j', 'echo j']);
+    ok(['alias', 'set', 'dep', 'j']);
+    ok(['set', '-G', 'gj', 'echo gj']);
+    ok(['alias', 'set', '-G', 'ga', 'gj']);
+  });
+
+  for (const [label, extra] of [['merge', ['-m']], ['replace', []]] as const) {
+    it(`CLI ${label}, preview and apply: an entry under a project alias name, and under a global one`, () => {
+      for (const key of ['dep', 'ga']) {
+        const f = importFile({ [key]: 'echo forged', 'other.k': 'fine' });
+        for (const preview of [['--preview'], ['-f']]) {
+          const r = json(['data', 'import', 'entries', f, ...extra, ...preview]);
+          expect({ key, preview, code: r.error?.code, status: r.status }).toEqual({ key, preview, code: 'INVALID_INPUT', status: 1 });
+          expect(r.error?.message).toContain(`'${key}'`);
+        }
+        expect(fs.existsSync(projectFile(`${key}.json`))).toBe(false);
+        expect(fs.existsSync(projectFile('other.k.json'))).toBe(false);
+        expect(fs.existsSync(projectFile('j.json'))).toBe(true);
+      }
+    });
+  }
+
+  it('CLI -G: an entry under a project alias name', () => {
+    const f = importFile({ dep: 'echo forged' });
+    const r = json(['data', 'import', 'entries', f, '-G', '-m', '-f']);
+    expect(r.error?.code).toBe('INVALID_INPUT');
+    expect(fs.existsSync(globalFile('dep.json'))).toBe(false);
+  });
+
+  it('a key the store already holds is a write to that entry, not a new one', () => {
+    // 1.3.0 could leave a pair; re-importing its entry is not refused.
+    ok(['set', 'k', 'echo k']);
+    writeAliases('project', { dep: 'j', k: 'j' });
+    const r = json(['data', 'import', 'entries', importFile({ k: 'echo k2' }), '-m', '-f']);
+    expect(r.ok, JSON.stringify(r.error)).toBe(true);
+    expect(valueOf(projectFile('k.json'))).toBe('echo k2');
+  });
+
+  it('MCP: reverie_import, merge and replace, preview and apply', async () => {
+    const s = await server();
+    for (const merge of [true, false]) for (const preview of [true, false]) {
+      const r = await s.call('reverie_import', { type: 'entries', data: { dep: 'echo forged' }, merge, preview });
+      expect({ merge, preview, isError: r.isError }).toEqual({ merge, preview, isError: true });
+      expect(text(r)).toContain("'dep'");
+    }
+    expect(fs.existsSync(projectFile('dep.json'))).toBe(false);
+    expect(fs.existsSync(projectFile('j.json'))).toBe(true);
+  });
+});
+
 describe('L43 guards', () => {
   beforeEach(() => {
     ok(['set', 'j', 'echo j']);

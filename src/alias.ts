@@ -442,6 +442,18 @@ export function assertNoAliasHidesNow(keys: readonly string[], written: StoreNam
 }
 
 /**
+ * #305 F8: the alias map of the store a write does not touch, named, for
+ * an import's check that no entry it adds is named by an alias. Read before
+ * the written store's lock, as otherStoreEntryKeys reads that store's keys.
+ * None when the global store is written and there is no project.
+ */
+export function otherStoreAliases(written: StoreName): StoreAliases | undefined {
+  if (written === 'global' && !hasProjectStore()) return undefined;
+  const store: StoreName = written === 'project' ? 'global' : 'project';
+  return { store, aliases: loadAliasMap(store) };
+}
+
+/**
  * #305 L45: of the aliases an import just wrote to `written`, those that
  * stand in front of an entry of that store — a pair the file brought back.
  */

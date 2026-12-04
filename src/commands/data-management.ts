@@ -1,13 +1,13 @@
 import { loadData, getValue, setValue, handleError, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from '../storage';
 import { color } from '../formatting';
 import fs from 'fs';
-import { loadAliases, restoredAliasesOverEntries } from '../alias';
+import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
-import { computeImportSections, assertImportedAliasesFree } from '../utils/importSections';
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden } from '../utils/importSections';
 import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
 import { maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
@@ -366,6 +366,13 @@ export async function importData(type: string, file: string, options: ImportOpti
             otherEntryKeys: () => otherStoreEntryKeys(previewed),
           });
         }
+        // #305 F8: an entry the apply would refuse under an alias name, refused here too.
+        assertImportedEntriesUnhidden({ entries: entriesSection, aliases: aliasesSection }, !!options.merge, {
+          entries: () => loadData(previewed),
+          aliases: () => loadAliases(previewed),
+          written: previewed,
+          otherAliases: () => otherStoreAliases(previewed),
+        });
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
         replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed);
       } catch (err) {
@@ -437,7 +444,11 @@ export async function importData(type: string, file: string, options: ImportOpti
     // store write. Closes the cross-section tear window: even with process
     // death or disk error mid-apply, the store never ends up with new
     // entries and stale aliases / confirm (or vice versa).
-    const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
+    const written = getEffectiveScope(scope);
+    const otherKeys = aliasesSection ? otherStoreEntryKeys(written) : [];
+    // #305 F8: the other store's aliases, which an imported entry must not
+    // be named after either; read before the lock, as its keys are.
+    const otherAliases = entriesSection ? otherStoreAliases(written) : undefined;
     let hiddenRemoved: string[] = [];
     // #186 slice 10: the store the import writes keeps the replies (handoff
     // notes too: a `set` in this scope writes there). Asked only when the
@@ -469,6 +480,8 @@ export async function importData(type: string, file: string, options: ImportOpti
         // other store either. Read before the lock, as that store is not
         // the one written.
         otherEntryKeys: () => otherKeys,
+        written,
+        otherAliases: () => otherAliases,
       },
       );
       hiddenRemoved = next.removed ?? [];

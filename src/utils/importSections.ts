@@ -1,7 +1,7 @@
 import { deepMerge } from './deepMerge';
 import { expandFlatKeys, flattenObject } from './objectPath';
 import { assertKeysWritable } from './keyCollision';
-import { assertAliasNamesFree, entryKeysIn } from './aliasNames';
+import { aliasHiding, assertAliasNamesFree, assertNoAliasHides, entryKeysIn, type StoreAliases } from './aliasNames';
 import { entryNamedBy } from './entryIdentity';
 import type { CodexData } from '../types';
 
@@ -43,11 +43,16 @@ export function computeImportSections(
     hidden?: () => readonly string[];
     /** #279: the entry keys of the store the import does not write, read before the lock. */
     otherEntryKeys?: () => readonly string[];
+    /** #305 F8: the store written, which the refusal names. */
+    written?: 'project' | 'global';
+    /** #305 F8: the alias map of the store the import does not write, read before the lock. */
+    otherAliases?: () => StoreAliases | undefined;
   },
 ): ImportSections {
   const next: ImportSections = {};
   const incoming = sections.entries ? expandFlatKeys(sections.entries) : undefined;
   assertImportedAliasesFree(sections, merge, current);
+  assertImportedEntriesUnhidden(sections, merge, current);
   if (sections.entries && incoming) {
     if (merge) {
       const existing = current.entries();
@@ -129,6 +134,50 @@ export function assertImportedAliasesFree(
   const rest = added.filter(name => !restored.includes(name));
   assertAliasNamesFree(rest, [...kept, ...incoming, ...other]);
   assertAliasNamesFree(restored, [...kept, ...other]);
+}
+
+/**
+ * #305 F8: L43 for import — an imported entry must not be stored under an
+ * alias's name, in either store: the alias is looked up first, so the
+ * entry could not be reached by its name, and a `run` of that name runs
+ * the alias's target. Refused (KeyCollisionError, INVALID_INPUT), merge or
+ * replace. Only the entries the import adds are asked about: a key the
+ * store already holds is a write to that entry (assertNoAliasHidesNow's
+ * rule for `set`). The written store's aliases are the ones it keeps
+ * after the import; an alias this file brings is exempt, so a file that
+ * brings both halves of a pair restores it (L45, assertImportedAliasesFree).
+ * The store's entries are read only when an alias names an incoming key.
+ *
+ * computeImportSections runs it under the store lock; a preview runs it on
+ * the store as it stands.
+ */
+export function assertImportedEntriesUnhidden(
+  sections: { entries?: Record<string, unknown> | undefined; aliases?: Record<string, unknown> | undefined },
+  merge: boolean,
+  current: {
+    entries: () => CodexData;
+    aliases: () => Record<string, string>;
+    hidden?: () => readonly string[];
+    written?: 'project' | 'global';
+    otherAliases?: () => StoreAliases | undefined;
+  },
+): void {
+  if (!sections.entries) return;
+  const incoming = Object.keys(flattenObject(expandFlatKeys(sections.entries)));
+  if (incoming.length === 0) return;
+  const brought = sections.aliases;
+  const kept = brought && !merge ? {} : current.aliases();
+  const own: StoreAliases = {
+    store: current.written ?? 'project',
+    aliases: Object.fromEntries(Object.entries(kept).filter(([name]) => !(brought && Object.hasOwn(brought, name)))),
+  };
+  const other = current.otherAliases?.();
+  // Lookup order: the project's aliases, then the global store's.
+  const maps = !other ? [own] : own.store === 'project' ? [own, other] : [other, own];
+  const named = incoming.filter(k => aliasHiding(k, maps) !== undefined);
+  if (named.length === 0) return;
+  const stored = new Set(entryKeysIn({ entries: current.entries(), hidden: current.hidden?.() }));
+  assertNoAliasHides(named.filter(k => !stored.has(k)), maps);
 }
 
 /**
