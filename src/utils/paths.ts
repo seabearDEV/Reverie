@@ -410,6 +410,12 @@ function resolveProjectFile(): { path: string | null; diagnostic: ResolverDiagno
       if (fs.existsSync(fileCandidate)) {
         return { path: fileCandidate, diagnostic };
       }
+      // #305 F11: as the walk does, look once more: another process's
+      // migration can put `.reverie/` in place after the first look and
+      // take the legacy store away before the next.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
+        return { path: reverieCandidate, diagnostic };
+      }
     }
 
     // Env var was set but didn't resolve — treat as "no project" rather than
@@ -637,6 +643,11 @@ export function findProjectStoreDir(): string | null {
       const legacyCandidate = path.join(resolved, LEGACY_PROJECT_DIR_NAME);
       if (fs.existsSync(legacyCandidate) && isRealDirectory(legacyCandidate)) {
         migrateLegacyProjectDir(legacyCandidate, reverieCandidate, resolved);
+        projectStoreDirCache = reverieCandidate;
+        return reverieCandidate;
+      }
+      // #305 F11: look once more, as in resolveProjectFile.
+      if (fs.existsSync(reverieCandidate) && isRealDirectory(reverieCandidate)) {
         projectStoreDirCache = reverieCandidate;
         return reverieCandidate;
       }

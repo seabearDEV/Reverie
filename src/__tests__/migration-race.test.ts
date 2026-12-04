@@ -156,3 +156,47 @@ describe('a migration waits for one another process holds (#305 F11)', () => {
     }
   });
 });
+
+// #305 F11 (the same race in RVR_PROJECT's containing-directory branch): the
+// branch looks for `.reverie/`, then the legacy store, in the walk's order,
+// and missed a store another process's migration put in place between the two.
+describe('RVR_PROJECT naming a directory whose legacy store another process migrates (#305 F11)', () => {
+  afterEach(() => { vi.restoreAllMocks(); delete process.env.RVR_PROJECT; });
+  for (const kind of ['json', 'dir'] as const) for (const value of ['dir', 'legacy'] as const) for (const fn of ['findProjectFile', 'findProjectStoreDir'] as const) {
+    it(`RVR_PROJECT=${value === 'dir' ? '<p>' : '<p>/<legacy>'}, legacy ${kind}, ${fn}`, async () => {
+      const paths = await import('../utils/paths');
+      const ds = await import('../utils/directoryStore');
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-f11-env-')));
+      try {
+        const proj = path.join(root, 'p');
+        fs.mkdirSync(proj);
+        fs.mkdirSync(path.join(root, 'data'));
+        process.env.RVR_DATA_DIR = path.join(root, 'data');
+        paths.clearDataDirectoryCache();
+        const json = path.join(proj, '.codexcli.json'), dir = path.join(proj, '.codexcli'), reverie = path.join(proj, '.reverie');
+        if (kind === 'json') fs.writeFileSync(json, JSON.stringify({ entries: { k: 'P' }, aliases: {}, confirm: {} }));
+        else fs.mkdirSync(path.join(dir, 'x'), { recursive: true });
+        process.env.RVR_PROJECT = value === 'dir' ? proj : (kind === 'json' ? json : dir);
+        paths.clearProjectFileCache();
+        const real = fs.existsSync.bind(fs);
+        let fired = false;
+        // "The other process": its migration runs the moment this lookup's first look at `.reverie` misses.
+        vi.spyOn(fsNs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+          const r = real(p);
+          if (!fired && !r && String(p) === reverie) {
+            fired = true;
+            if (kind === 'json') ds.migrateFileToDirectory(json, reverie);
+            else fs.renameSync(dir, reverie);
+          }
+          return r;
+        }) as typeof fs.existsSync);
+        const got = fn === 'findProjectFile' ? paths.findProjectFile() : paths.findProjectStoreDir();
+        expect(fired).toBe(true);
+        expect(got).toBe(reverie);
+      } finally {
+        vi.restoreAllMocks();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+});
