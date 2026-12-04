@@ -100,7 +100,12 @@ export function gitCommand(verb: string, files: string[]): string {
   return `git ${verb} ${files.map(f => shellWord(displayPath(f))).join(' ')}`;
 }
 
-/** Whether the working directory's real path is outside the work tree `dir` is in; false when `dir` is in none. */
+/**
+ * Whether git started in the working directory finds another work tree than
+ * the one `dir` is in: the cwd is outside it, or in a repository nested in it
+ * (a submodule, a clone under `vendor/`; #305 R1), and git there would refuse
+ * the store's paths. False when `dir` is in none.
+ */
 function cwdOutsideWorkTree(dir: string): boolean {
   const top = workTreeTop(dir);
   if (top === undefined) return false;
@@ -110,8 +115,7 @@ function cwdOutsideWorkTree(dir: string): boolean {
   } catch {
     return false;
   }
-  const rel = path.relative(top, cwd);
-  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  return workTreeTop(cwd) !== top;
 }
 
 function subject(f: UnreadableFile): string {

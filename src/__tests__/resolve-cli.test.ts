@@ -690,6 +690,27 @@ describe('the commands the hints print run as printed', () => {
     expect(git(['ls-files', '-u'])).toBe('');
   });
 
+  // #305 R1: from a repository nested in the store's work tree (a submodule,
+  // a clone under vendor/), git finds that repository and refuses the
+  // store's paths: `git -C` the store there too.
+  it('from a repository nested in the store\'s work tree: git -C the store (#305 F51)', () => {
+    merge(() => put('k', 'base', T0), () => put('k', 'feat', T0 + HOUR), () => put('k', 'main', T0 + 2 * HOUR));
+    const nested = path.join(proj, 'vendor', 'n');
+    fs.mkdirSync(nested, { recursive: true });
+    git(['init', '-q'], false, nested);
+    const hint = json(['get', 'k'], nested).error!.message;
+    expect(commands(hint)).toEqual([`${BIN} resolve k`, `git -C ${store()} add ./k.json`]);
+    // The bootstrap's line for its list names the same form.
+    expect(rvr(['context'], nested).stdout).toContain(`then \`git -C ${store()} add ./<file>\`.`);
+    const kept = rvr(['resolve', 'k', '--keep', 'theirs'], nested);
+    expect(kept.status).toBe(0);
+    const add = commands(kept.stdout).find(c => c.startsWith('git '))!;
+    expect(add).toBe(`git -C ${store()} add ./k.json ./_replies`);
+    const added = sh(add, nested);
+    expect(added.status, added.stderr).toBe(0);
+    expect(git(['ls-files', '-u'])).toBe('');
+  });
+
   it('from outside the work tree, by RVR_PROJECT or through a link: git -C the store (#305 F51)', () => {
     const sub = path.join(proj, 'sub');
     fs.mkdirSync(sub);
