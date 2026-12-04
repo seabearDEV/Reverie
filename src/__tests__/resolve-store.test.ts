@@ -138,7 +138,7 @@ describe('sides that cannot be rebuilt', () => {
     expect(err).toBeInstanceOf(ResolveRefusal);
     expect((err as ResolveRefusal).code).toBe('STORE_UNREADABLE');
     expect((err as Error).message).toMatch(new RegExp('^Cannot rebuild both sides of (\\S+k\\.json): its conflict markers do not give two valid store files, '
-      + 'and git has no stages for it\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
+      + 'and there is no git work tree to ask\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
   });
 });

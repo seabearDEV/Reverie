@@ -108,22 +108,7 @@ export interface UnmergedStages {
  * when nothing there is unmerged.
  */
 export function gitUnmergedFiles(dir: string): Map<string, UnmergedStages> | undefined {
-  return stagesListed(git(dir, ['ls-files', '-u', '-z', '--', '.']));
-}
-
-/**
- * The files directly in the store directory `dir` that git tracks, by
- * filename, or undefined when git cannot say (#305 L66: a conflicted file
- * git does not track came from no merge in this repository).
- */
-export function gitTrackedFiles(dir: string): Map<string, UnmergedStages> | undefined {
-  const out = git(dir, ['ls-files', '-z', '--', '.']);
-  if (out === undefined) return undefined;
-  return new Map(out.toString('utf8').split('\0').filter(n => n !== '' && !n.includes('/')).map(n => [n, {}]));
-}
-
-/** `ls-files -u` output, by filename. */
-function stagesListed(out: Buffer | undefined): Map<string, UnmergedStages> | undefined {
+  const out = git(dir, ['ls-files', '-u', '-z', '--', '.']);
   if (out === undefined) return undefined;
   const files = new Map<string, UnmergedStages>();
   // `<mode> <object> <stage>\t<path>`, NUL-terminated; paths relative to `dir`.

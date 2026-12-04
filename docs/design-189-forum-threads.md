@@ -88,9 +88,9 @@ The handoff and `project.inFlight` are per-committer state under one shared key,
 
 For the residual case, two edits to one post.
 
-- `rvr resolve <key>` rebuilds both sides from index stages 2 and 3, and from the conflict markers in the file only when git does not track it; a tracked file git no longer lists as unmerged is refused, naming `git checkout -m` (#305 L66: the side a merge brought in can hold lines shaped like markers), and prints each side's value and `updated` time. Ours and theirs swap under a rebase, so it shows both and names neither as the default.
+- `rvr resolve <key>` rebuilds both sides from index stages 2 and 3, and from the conflict markers in the file only outside a git work tree; in one, a file git does not list as unmerged is refused (#305 L66: the side a merge brought in can hold lines shaped like markers), and prints each side's value and `updated` time. Ours and theirs swap under a rebase, so it shows both and names neither as the default.
 - `--keep ours|theirs` writes that side and saves the other as a `note` reply, so nothing is discarded. The note is dated at the other side's own `updated` (owner decision 2026-12-02) and written first; a failed post write takes it back.
-- Sidecars (`rvr resolve _aliases`, `_confirm`): a key-wise merge of both maps, three-way when the merge base is at hand (stage 1, or diff3 markers in a file git does not track), so an alias one side removed stays removed; a clash on one name needs `--keep`. So does one entry with a different alias on each side (an entry has one alias). Flags are the union: none is dropped. From the markers, every flag line in the file counts (#305 L65).
+- Sidecars (`rvr resolve _aliases`, `_confirm`): a key-wise merge of both maps, three-way when the merge base is at hand (stage 1, or diff3 markers outside a work tree), so an alias one side removed stays removed; a clash on one name needs `--keep`. So does one entry with a different alias on each side (an entry has one alias). Flags are the union: none is dropped. From the markers, every flag line in the file counts (#305 L65).
 - It is the one writer allowed past #222's refusal, and only while the file classifies as a conflict. It does not run `git add`. CLI only.
 - A modify/delete conflict leaves no markers. Only `resolve` and `lint`, through `git ls-files -u`, would see one.
 
