@@ -6,6 +6,7 @@ import {
   buildHandoffBanner,
   formatHandoffAge,
 } from '../utils/handoff';
+import { handoffPostKey } from '../commands/context';
 
 describe('formatHandoffAge', () => {
   it('returns "just now" for sub-minute ages', () => {
@@ -253,5 +254,29 @@ describe('buildHandoffBanner with handoff notes', () => {
     const t = now - HOUR;
     const b = buildHandoffBanner({}, {}, now, { notes: [{ text: 'a', created: t, by: 'x-0001' }, { text: 'b', created: t, by: 'y-0002' }] });
     expect(b!.value).toBe('b');
+  });
+});
+
+// #305 F56: a post stored under another case of the key (`set
+// CONTEXT.NEXT_SESSION`) is the handoff post: its thread is the handoff
+// thread already (replies fold case), so the banner reads it too.
+describe('the handoff post under another spelling (#305 F56)', () => {
+  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const UPPER = HANDOFF_KEY.toUpperCase();
+
+  it('handoffPostKey: the exact key first, else the one key that folds to it, else none', () => {
+    expect(handoffPostKey({ [HANDOFF_KEY]: 'a', [UPPER]: 'b' })).toBe(HANDOFF_KEY);
+    expect(handoffPostKey({ 'arch.a': 'x', [UPPER]: 'b' })).toBe(UPPER);
+    expect(handoffPostKey({ 'arch.a': 'x' })).toBe(HANDOFF_KEY);
+    // Two spellings and neither exact: no post is the handoff post; both stay entry lines.
+    expect(handoffPostKey({ [UPPER]: 'b', 'Context.Next_Session': 'c' })).toBe(HANDOFF_KEY);
+    expect(handoffPostKey({ toString: 'x' })).toBe(HANDOFF_KEY);
+  });
+
+  it('buildHandoffBanner reads the post and its time under the key it is given', () => {
+    const b = buildHandoffBanner({ [UPPER]: 'the upper post' }, { [UPPER]: now - 60 * 60_000 }, now, { postKey: UPPER });
+    expect(b?.lines).toEqual(['→ Handoff from previous session (1h ago):', '  the upper post']);
+    expect(b?.showsPost).toBe(true);
+    expect(buildHandoffBanner({ [UPPER]: 'the upper post' }, {}, now)).toBeUndefined();
   });
 });

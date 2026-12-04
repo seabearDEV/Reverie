@@ -420,13 +420,28 @@ export function handoffGetHint(hints: SurfaceHints, scope: Scope | undefined): s
   }
 }
 
-/** The handoff banner of a front page: the post and the notes, the others gisted as index lines are. */
+/**
+ * The key a front page reads the handoff post from (#305 F56): HANDOFF_KEY
+ * when an entry is stored so; else the one key that folds to it
+ * (`CONTEXT.NEXT_SESSION`), whose thread is the handoff thread already.
+ * Several such keys and none exact: none of them is the post, and each
+ * stays an entry line. Returns HANDOFF_KEY when there is no post.
+ */
+export function handoffPostKey(flat: Record<string, string>): string {
+  if (Object.hasOwn(flat, HANDOFF_KEY)) return HANDOFF_KEY;
+  const handoff = foldReplyKey(HANDOFF_KEY);
+  const spelled = Object.keys(flat).filter(k => foldReplyKey(k) === handoff);
+  return spelled.length === 1 ? spelled[0] : HANDOFF_KEY;
+}
+
+/** The handoff banner of a front page: the post (under `postKey`) and the notes, the others gisted as index lines are. */
 function handoffBannerOf(flat: Record<string, string>, meta: Record<string, number>, notes: readonly HandoffNote[] | undefined,
-  gistChars: number, getHint: string): HandoffBanner | undefined {
+  gistChars: number, getHint: string, postKey: string): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
     gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
     getHint,
+    postKey,
   });
 }
 
@@ -437,11 +452,12 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // when the banner shows it, so the content isn't duplicated: it leads, or
   // a newer note does and the post is one of the earlier lines. A post the
   // banner does not show stays an ordinary entry line, so nothing is hidden.
+  const postKey = handoffPostKey(flat);
   const handoff = handoffBannerOf(flat, opts.meta, opts.handoffNotes, opts.gistChars,
-    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY));
+    opts.handoffGetHint ?? opts.hints.get.replace('<key>', HANDOFF_KEY), postKey);
   const entries: Record<string, string> = { ...flat };
   const handoffValue = handoff?.value;
-  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
+  if (handoff?.showsPost) delete entries[postKey];
 
   const unreadable = opts.unreadable ?? [];
   const unreadableLines = bootstrapUnreadableLines(unreadable);
@@ -775,7 +791,7 @@ export function computeContextSizes(
 /**
  * Build the size report the way the real bootstrap accounts for itself:
  * handoff banner bytes move from the entry list to the overhead estimate
- * (mirroring the HANDOFF_KEY drop in composeContext), and `fitsBudget`
+ * (mirroring the post's drop in composeContext), and `fitsBudget`
  * answers "would a bootstrap at this tier demote, shorten gists, or shed?" — the same
  * `entries + fixed overhead <= budget` check the budget step runs. At
  * `full`, which bypasses the budget, the overhead is still the banner, the
@@ -788,10 +804,11 @@ export function computeContextSizeReport(
   hints: SurfaceHints = cliHints(),
 ): ContextSizeReport {
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
-  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope));
+  const postKey = handoffPostKey(flat);
+  const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope), postKey);
   const aliases = loadAliases(scope);
   const entries = handoff?.showsPost ? { ...flat } : flat;
-  if (handoff?.showsPost) delete entries[HANDOFF_KEY];
+  if (handoff?.showsPost) delete entries[postKey];
   const pinned = resolvePinnedNamespaces(entries);
   const { full, rest } = partitionByTier(entries, tier, pinned.prefixes);
   const entryCount = Object.keys(full).length + Object.keys(rest).length;

@@ -385,6 +385,27 @@ describe('the banner leads with the newest of the post and the notes', () => {
   });
 });
 
+describe('a post stored under another case of the key (#305 F56)', () => {
+  it('leads the banner, leaves the entry lines, and a newer note makes it an earlier line', () => {
+    // A store with one spelling of the key: no disk refuses it, so this runs on every one.
+    const UPPER = HK.toUpperCase();
+    ok(['set', UPPER, 'the upper post']);
+    const page = rvr(['context', '--plain']).stdout.split('\n');
+    expect(page.slice(0, 3)).toEqual(['→ Handoff from previous session (just now):', '  the upper post', '']);
+    expect(page.some(l => l.startsWith(`${UPPER}:`))).toBe(false);
+    const j = json(['context']).result as { handoff?: { value: string }; index?: Record<string, unknown> };
+    expect(j.handoff?.value).toBe('the upper post');
+    expect(Object.keys(j.index ?? {})).toEqual(['arch.api']);
+    expect(json(['context', '--size-only']).result?.totalEntries).toBe(1);
+
+    put(projectReplies(), HK, 'a newer note', Date.now());
+    const after = rvr(['context', '--plain']).stdout.split('\n');
+    expect(after[1]).toBe('  a newer note');
+    expect(after).toContain('  - just now, the post: the upper post');
+    expect(after.some(l => l.startsWith(`${UPPER}:`))).toBe(false);
+  });
+});
+
 describe('the size report at full (#305 F57)', () => {
   it('counts the banner, the aliases and every question as overhead, and the post the banner shows leaves the entries', () => {
     putPost('the post', Date.now() - 2 * HOUR);

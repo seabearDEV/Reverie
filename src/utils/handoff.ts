@@ -90,6 +90,13 @@ export interface HandoffBannerOptions {
   gist?: ((text: string) => string) | undefined;
   /** How to open the whole thread, e.g. `rvr get context.next_session`. */
   getHint?: string | undefined;
+  /**
+   * The key the post is stored under, when another case of HANDOFF_KEY
+   * (`CONTEXT.NEXT_SESSION`, #305 F56): its thread is the handoff thread, as
+   * replies fold case. The caller resolves it (handoffPostKey in context.ts:
+   * this module cannot import foldReplyKey). Defaults to HANDOFF_KEY.
+   */
+  postKey?: string | undefined;
 }
 
 interface Candidate {
@@ -125,8 +132,9 @@ export function buildHandoffBanner(
   opts: HandoffBannerOptions = {},
 ): HandoffBanner | undefined {
   // Object.hasOwn: the map is a plain object (context.prototypeKeys).
-  const post: Candidate | undefined = Object.hasOwn(entries, HANDOFF_KEY)
-    ? { from: 'post', text: entries[HANDOFF_KEY], created: Object.hasOwn(meta, HANDOFF_KEY) ? meta[HANDOFF_KEY] : undefined }
+  const postKey = opts.postKey ?? HANDOFF_KEY;
+  const post: Candidate | undefined = Object.hasOwn(entries, postKey)
+    ? { from: 'post', text: entries[postKey], created: Object.hasOwn(meta, postKey) ? meta[postKey] : undefined }
     : undefined;
   // Oldest first (a stable sort keeps the caller's order for equal times), so the newest is last.
   const notes: Candidate[] = [...(opts.notes ?? [])]
