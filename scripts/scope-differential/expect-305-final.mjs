@@ -9,6 +9,13 @@
 //        scope) refuses as its apply does, PROJECT_UNRESOLVED with the
 //        resolver's diagnostic, instead of diffing the file against the
 //        global store. The rows change only by that refusal.
+//   F17  `rm` of a name no store holds, from a directory in no project, in
+//        the default scope, refuses as every write does (PROJECT_UNRESOLVED,
+//        exit 1) instead of warning "not found" and exiting 0.
+//   F6   (and F81, its reply and confirm remove) in a world whose alias map
+//        cannot be read, a command that looks a name up and finds nothing
+//        answers as get does (STORE_UNREADABLE, naming the map) instead of
+//        NOT_FOUND, or ok with "not found" / "no flag is listed".
 // Each predicate checks what changed as well as where, word for word.
 
 const parse = s => { try { return JSON.parse(s); } catch { return undefined; } };
@@ -51,6 +58,103 @@ function rowsMoveTo(rowsA, rowsB, { error, refusedReason }) {
   return same(strip(ja), strip(jb));
 }
 
+/**
+ * One row each; the build under test's refused with `code` (and `refusedReason`),
+ * its error one of `errors` (undefined: none); the other build's row as
+ * `before` says; otherwise the same but for the response size.
+ */
+function rowsRefused(rowsA, rowsB, { code, errors, refusedReason, before }) {
+  if (rowsA.length !== 1 || rowsB.length !== 1) return false;
+  const ja = parse(rowsA[0]), jb = parse(rowsB[0]);
+  if (!ja || !jb || ja.success !== false || ja.errorCode !== code) return false;
+  if (!errors.includes(ja.error) || ja.refusedReason !== refusedReason || !before(jb)) return false;
+  const strip = r => { const c = { ...r }; for (const k of ['success', 'errorCode', 'responseSize', 'error', 'refusedReason']) delete c[k]; return c; };
+  return same(strip(ja), strip(jb));
+}
+
+const scoped = argv => argv.some(x => x === '-G' || x === '-P' || x === '--global' || x === '--project');
+
+/** The "not found" warning `rm` gave for a name no store holds. */
+const rmNotFound = (key, w) => w.code === 'WARNING' && w.message === `Entry '${key}' not found.`;
+
+/** The key `rm` looked up (the typed name through the aliases): the other build's audit row's. */
+const rowKey = rows => (rows.length === 1 ? parse(rows[0])?.key : undefined);
+
+/** F17: `rm <name>` from `out`, default scope. */
+function f17(inv, a, b, diffs) {
+  if (inv.surface !== 'cli' || inv.cwd !== 'out' || inv.argv[0] !== 'remove' || scoped(inv.argv)) return null;
+  if (diffs.some(x => x.part === 'files' || x.part === 'sidecars')) return null;
+  const ra = a.result, rb = b.result, key = rowKey(b.audit);
+  if (key === undefined || rb.exit !== 0 || rb.stdout?.ok !== true || !(rb.stdout.warnings ?? []).some(w => rmNotFound(key, w))) return null;
+  const warnings = rb.stdout.warnings.filter(w => !rmNotFound(key, w));
+  const expected = {
+    reverie: '1', ok: false, command: 'remove',
+    ...(warnings.length > 0 && { warnings }),
+    error: { code: 'PROJECT_UNRESOLVED', message: UNRESOLVED_OUT },
+  };
+  if (ra.exit !== 1 || ra.stderr !== '' || !same(ra.stdout, expected)) return null;
+  const was = r => r.success === true && r.errorCode === undefined;
+  if (!rowsRefused(a.audit, b.audit, { code: 'PROJECT_UNRESOLVED', errors: [`ProjectResolutionError: ${UNRESOLVED_OUT}`], refusedReason: 'project_unresolved', before: was })) return null;
+  if (!rowsRefused(a.telemetry, b.telemetry, { code: 'PROJECT_UNRESOLVED', errors: [undefined], refusedReason: 'project_unresolved', before: was })) return null;
+  return 'F17: cli rm outside a project is PROJECT_UNRESOLVED';
+}
+
+/**
+ * The refusal F6 gives for an alias map the other build only warned about:
+ * "<file> is not a valid store file — no aliases are being read. <rest>"
+ * becomes "Cannot read the alias map: <file> is not a valid store file. It
+ * exists; this is not "not found". <rest>". Undefined for any other warning.
+ */
+function mapRefusal(warning) {
+  const m = /^(.+) is not a valid store file \u2014 no aliases are being read\. (Restore .+)$/s.exec(warning);
+  if (!m) return undefined;
+  return { file: m[1], message: `Cannot read the alias map: ${m[1]} is not a valid store file. It exists; this is not "not found". ${m[2]}` };
+}
+
+const F6_CLI = new Set(['run', 'remove', 'copy', 'rename', 'edit', 'set', 'confirm', 'reply']);
+const F6_MCP = new Set(['reverie_run', 'reverie_remove', 'reverie_copy', 'reverie_rename', 'reverie_reply']);
+const notFoundBefore = r => (r.success === true && r.errorCode === undefined) || (r.success === false && r.errorCode === 'NOT_FOUND');
+
+/** F6 / F81 on the CLI, in a world whose alias map cannot be read. */
+function f6Cli(inv, a, b, diffs) {
+  if (inv.surface !== 'cli' || !inv.world.startsWith('unreadable-') || !F6_CLI.has(inv.argv[0])) return null;
+  if (diffs.some(x => x.part === 'files' || x.part === 'sidecars')) return null;
+  const ra = a.result, rb = b.result;
+  if (typeof rb.stdout !== 'object' || rb.stderr !== '') return null;
+  const wasNotFound = rb.exit === 1 && rb.stdout.ok === false && rb.stdout.error?.code === 'NOT_FOUND';
+  const wasOk = rb.exit === 0 && rb.stdout.ok === true;
+  if (!wasNotFound && !wasOk) return null;
+  const all = rb.stdout.warnings ?? [];
+  const maps = all.filter(w => w.code === 'STORE_UNREADABLE');
+  if (maps.length !== 1) return null;
+  const refusal = mapRefusal(maps[0].message);
+  if (!refusal) return null;
+  // What the other build said instead: rm's "not found" warning, or nothing more.
+  if (all.some(w => w !== maps[0] && !(inv.argv[0] === 'remove' && rmNotFound(rowKey(b.audit), w)))) return null;
+  const expected = { reverie: '1', ok: false, command: rb.stdout.command, warnings: maps, error: { code: 'STORE_UNREADABLE', message: refusal.message } };
+  if (ra.exit !== 1 || ra.stderr !== '' || !same(ra.stdout, expected)) return null;
+  if (!rowsRefused(a.audit, b.audit, { code: 'STORE_UNREADABLE', errors: [undefined, `StoreUnreadableError: ${refusal.message}`], before: notFoundBefore })) return null;
+  if (!rowsRefused(a.telemetry, b.telemetry, { code: 'STORE_UNREADABLE', errors: [undefined], before: notFoundBefore })) return null;
+  return 'F6: cli lookup of a name an unreadable alias map may hold is STORE_UNREADABLE';
+}
+
+/** F6 / F81 over MCP, in a world whose alias map cannot be read. */
+function f6Mcp(inv, a, b, diffs) {
+  if (inv.surface !== 'mcp' || !inv.world.startsWith('unreadable-') || !F6_MCP.has(inv.tool)) return null;
+  if (diffs.some(x => x.part === 'files' || x.part === 'sidecars')) return null;
+  if (a.result.isError !== true || b.result.isError !== true) return null;
+  const [first, ...rest] = b.result.text.split('\n');
+  if (!/^(Key|Entry) '[^']*' not found\./.test(first) || rest.length !== 1 || !rest[0].startsWith('warning: ')) return null;
+  const refusal = mapRefusal(rest[0].slice('warning: '.length));
+  if (!refusal) return null;
+  const block = JSON.stringify({ code: 'STORE_UNREADABLE', attempted: 'read', files: [{ kind: 'aliases', file: refusal.file, reason: 'parse' }] }, null, 2);
+  if (a.result.text !== `${refusal.message}\n\`\`\`json\n${block}\n\`\`\``) return null;
+  const was = r => r.success === false && r.errorCode === 'NOT_FOUND';
+  if (!rowsRefused(a.audit, b.audit, { code: 'STORE_UNREADABLE', errors: [`StoreUnreadableError: ${refusal.message}`], before: was })) return null;
+  if (!rowsRefused(a.telemetry, b.telemetry, { code: 'STORE_UNREADABLE', errors: [undefined], before: was })) return null;
+  return 'F6: mcp lookup of a name an unreadable alias map may hold is STORE_UNREADABLE';
+}
+
 /** F29 on the CLI: `data import <type> <file> --preview` from `out`, no -G/-P. */
 function f29Cli(inv, a, b, diffs) {
   if (inv.surface !== 'cli' || inv.cwd !== 'out') return null;
@@ -90,5 +194,6 @@ function f29Mcp(inv, a, b, diffs) {
 }
 
 export default function expect305final(inv, a, b, diffs) {
-  return f29Cli(inv, a, b, diffs) ?? f29Mcp(inv, a, b, diffs);
+  return f29Cli(inv, a, b, diffs) ?? f29Mcp(inv, a, b, diffs) ?? f17(inv, a, b, diffs)
+    ?? f6Cli(inv, a, b, diffs) ?? f6Mcp(inv, a, b, diffs);
 }
