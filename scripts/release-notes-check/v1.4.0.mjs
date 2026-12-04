@@ -579,6 +579,31 @@ await check('Refused: a project reset whose .reverie.backups is a symbolic link 
   expect(fs.existsSync(store(p, 'k.v.json')) && fs.readdirSync(b.dir).sort().join() === before, 'something changed');
 });
 
+await check('Security (#305): init writes neither CLAUDE.md nor AGENTS.md through a symbolic link, even with --force', () => {
+  const b = box('init-link');
+  /** A repository shipping both names as links out of it: CLAUDE.md dangling, AGENTS.md to a file. */
+  const linked = (sub) => {
+    const p = path.join(b.dir, sub);
+    const out = path.join(b.dir, `${sub}-outside`);
+    fs.mkdirSync(p);
+    fs.mkdirSync(out);
+    spawnSync('git', ['init', '-q'], { cwd: p });
+    fs.writeFileSync(path.join(out, 'agents.txt'), 'precious');
+    fs.symlinkSync(path.join(out, 'claude.txt'), path.join(p, 'CLAUDE.md'));
+    fs.symlinkSync(path.join(out, 'agents.txt'), path.join(p, 'AGENTS.md'));
+    return { p, out };
+  };
+  const n = linked('new');
+  for (const force of [[], ['--force']]) b.r(['init', '--no-scan', ...force], { cwd: n.p });
+  expect(!fs.existsSync(path.join(n.out, 'claude.txt')), 'the dangling CLAUDE.md link\'s target was created');
+  expect(read(path.join(n.out, 'agents.txt')) === 'precious', 'the AGENTS.md link\'s target was replaced');
+  if (OLD) {
+    const o = linked('old');
+    b.o(['init', '--no-scan'], { cwd: o.p });
+    expect(fs.existsSync(path.join(o.out, 'claude.txt')), '1.3.0 did not create the dangling link\'s target');
+  }
+});
+
 await check('Refused: rm of a global-only key without -G (NOT_FOUND); alias remove of a global-only alias names it global', () => {
   const b = box('rm-global');
   const p = b.proj();

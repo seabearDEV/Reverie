@@ -4,8 +4,8 @@
  * conflict in a store file, the one case replies do not prevent, two edits
  * to one post.
  *
- * - An entry: both sides are rebuilt from the conflict markers, or from git's
- *   index when the markers do not give two valid files. `--keep ours|theirs`
+ * - An entry: both sides are git's index (stages 2 and 3) while git lists
+ *   the file as unmerged, else the file's conflict markers (#305 L66). `--keep ours|theirs`
  *   writes that side, with its own timestamps, and saves the other as a
  *   `note` reply dated at the other side's own `updated` (owner decision
  *   2026-12-02), so nothing is discarded and a handoff's banner orders the
@@ -177,51 +177,45 @@ function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Re
 }
 
 /**
- * Both sides of a conflicted file: from its markers, else from git's index
- * (stages 2 and 3), each checked by `parse`. Undefined when neither gives
- * two valid sides.
+ * Both sides of a conflicted file, each checked by `parse`: git's index
+ * (stages 2 and 3, and the base, stage 1) while git lists the file as
+ * unmerged, else the file's conflict markers (#305 L65, L66). The index
+ * first: the side a merge brought in is bytes its author chose, and lines in
+ * it shaped like markers move lines from one side to the other, so the
+ * markers say what each side holds only where git cannot (no git, or the
+ * file was added). `noSides` names the source used when it does not give
+ * two valid files.
  */
 function rebuildSides<T>(raw: string, filePath: string, dir: string, parse: (raw: string | undefined) => T | undefined, withBase = false):
-  { ours: T; theirs: T; base?: T; from: 'markers' | 'index'; labels: SideLabels } | undefined {
+  { ours: T; theirs: T; base?: T; from: 'markers' | 'index'; labels: SideLabels } | { noSides: 'markers' | 'index' } {
   const split = splitConflict(raw);
   const labels: SideLabels = {};
   if (split?.oursLabel !== undefined) labels.ours = split.oursLabel;
   if (split?.theirsLabel !== undefined) labels.theirs = split.theirsLabel;
-  let stages: UnmergedStages | undefined;
-  let staged = false;
-  const stagesOf = (): UnmergedStages | undefined => {
-    if (!staged) stages = gitUnmergedFiles(dir)?.get(path.basename(filePath));
-    staged = true;
-    return stages;
-  };
-  // The base: the markers' own, else git's stage 1. None for an add/add conflict.
-  const baseOf = (fromMarkers: string | undefined): T | undefined => {
-    if (!withBase) return undefined;
-    const b = fromMarkers !== undefined ? parse(fromMarkers) : undefined;
-    if (b !== undefined) return b;
-    const s1 = stagesOf()?.[1];
-    return s1 !== undefined ? parse(gitBlob(dir, s1)) : undefined;
-  };
   const withBaseOf = <S extends { ours: T; theirs: T }>(sides: S, base: T | undefined): S & { base?: T } =>
     (base !== undefined ? { ...sides, base } : sides);
-  if (split) {
-    const ours = parse(split.ours);
-    const theirs = parse(split.theirs);
-    if (ours !== undefined && theirs !== undefined) return withBaseOf({ ours, theirs, from: 'markers' as const, labels }, baseOf(split.base));
+  const s = gitUnmergedFiles(dir)?.get(path.basename(filePath));
+  if (s !== undefined) {
+    const ours = s[2] !== undefined ? parse(gitBlob(dir, s[2])) : undefined;
+    const theirs = s[3] !== undefined ? parse(gitBlob(dir, s[3])) : undefined;
+    if (ours === undefined || theirs === undefined) return { noSides: 'index' };
+    // The base: git's stage 1. None for an add/add conflict.
+    const base = withBase && s[1] !== undefined ? parse(gitBlob(dir, s[1])) : undefined;
+    return withBaseOf({ ours, theirs, from: 'index' as const, labels }, base);
   }
-  const s = stagesOf();
-  if (s?.[2] !== undefined && s[3] !== undefined) {
-    const ours = parse(gitBlob(dir, s[2]));
-    const theirs = parse(gitBlob(dir, s[3]));
-    if (ours !== undefined && theirs !== undefined) return withBaseOf({ ours, theirs, from: 'index' as const, labels }, baseOf(undefined));
-  }
-  return undefined;
+  const ours = split ? parse(split.ours) : undefined;
+  const theirs = split ? parse(split.theirs) : undefined;
+  if (ours === undefined || theirs === undefined) return { noSides: 'markers' };
+  const base = withBase && split?.base !== undefined ? parse(split.base) : undefined;
+  return withBaseOf({ ours, theirs, from: 'markers' as const, labels }, base);
 }
 
-function noSidesRefusal(file: UnreadableFile): ResolveRefusal {
+function noSidesRefusal(file: UnreadableFile, from: 'markers' | 'index'): ResolveRefusal {
   const p = file.path;
-  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, `
-    + `and git's index has no two sides of it. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
+  const why = from === 'index'
+    ? 'git\'s index does not hold two valid store files for it'
+    : 'its conflict markers do not give two valid store files, and git\'s index has no two sides of it';
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${why}. Which side to keep is the user's call: \`git checkout --ours -- ${displayRel(p)}\` `
     + `(or \`--theirs\`), then \`git add ${displayRel(p)}\`.`, 'STORE_UNREADABLE', file);
 }
 
@@ -252,7 +246,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, r => asSidecarSide(r, kind), kind === 'aliases');
-    if (!sides) throw noSidesRefusal(file);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
     const conflict: SidecarConflict = {
       kind, store, path: file.path, from: sides.from, labels: sides.labels, raw,
       ours: sides.ours, theirs: sides.theirs,
@@ -274,7 +268,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     const raw = readRaw(file.path);
     if (raw === undefined || parseEntryWrapper(raw) !== null || classifyUnparseable(raw) !== 'conflict') throw changedRefusal(file);
     const sides = rebuildSides(raw, file.path, dir, asEntrySide);
-    if (!sides) throw noSidesRefusal(file);
+    if ('noSides' in sides) throw noSidesRefusal(file, sides.noSides);
     return { kind: 'entry', key, store, path: file.path, from: sides.from, labels: sides.labels, raw, ours: sides.ours, theirs: sides.theirs };
   }
 
@@ -582,7 +576,11 @@ export function mergeSidecar(conflict: SidecarConflict, side: Side | undefined):
       && (conflict.base === undefined || own(conflict.base, n) !== conflict[other][n]);
     dropped = Object.keys(conflict[other]).filter(lost).sort();
   } else {
-    merged = { ...conflict.ours, ...conflict.theirs };
+    // Sides rebuilt from the markers may not hold every flag either side
+    // had (#305 L65): every line of both sides is in the file, so a flag
+    // line anywhere in it stays flagged. That can keep a flag both sides
+    // removed (a diff3 base section); never drop one.
+    merged = { ...conflict.ours, ...conflict.theirs, ...(conflict.from === 'markers' ? flagLines(conflict.raw) : {}) };
   }
   const written = Object.fromEntries(Object.keys(merged).sort().map(k => [k, merged[k]]));
   const resolveSidecar = { kind: conflict.kind, raw: conflict.raw };
@@ -592,6 +590,20 @@ export function mergeSidecar(conflict: SidecarConflict, side: Side | undefined):
   const result: SidecarResolution = { kind: conflict.kind, store: conflict.store, merged: written, dropped, removed };
   if (decided !== undefined) result.kept = decided;
   return result;
+}
+
+/** Every `"<key>": true` line of a confirmation list's text, as the store writes one, wherever it stands. */
+function flagLines(raw: string): Record<string, string> {
+  const flags: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const m = /^\s*("(?:[^"\\]|\\.)*")\s*:\s*true\s*,?\s*$/.exec(line);
+    if (!m) continue;
+    try {
+      const key: unknown = JSON.parse(m[1]);
+      if (typeof key === 'string' && isValidEntryKey(key)) flags[key] = 'true';
+    } catch { /* not a JSON string: no flag */ }
+  }
+  return flags;
 }
 
 /** One line per clash, for the refusal and the listing. */

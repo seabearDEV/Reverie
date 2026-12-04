@@ -89,6 +89,35 @@ ${REVERIE_FIRST_SESSION}
 `;
 
 /**
+ * Write one of init's files at the top of the repository (#305 L67). A cloned
+ * repository can ship `CLAUDE.md` or `AGENTS.md` as a symbolic link, so
+ * neither is written through a link, nor over anything that is not a regular
+ * file, with or without --force. A new file is created with 'wx': O_EXCL
+ * does not follow a link, even one that appears after the check.
+ *
+ * @returns Whether the file was written.
+ */
+function writeInitFile(target: string, name: string, content: string, force: boolean | undefined): boolean {
+  let st: fs.Stats | undefined;
+  try {
+    st = fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (st && !st.isFile()) {
+    printWarning(`${name} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a regular file'}: init does not write it, even with --force. `
+      + 'Replace it with a regular file, or remove it, to have init write one.');
+    return false;
+  }
+  if (st && !force) {
+    printWarning(`${name} already exists. Use --force to overwrite.`);
+    return false;
+  }
+  fs.writeFileSync(target, content, { encoding: 'utf8', flag: st ? 'w' : 'wx' });
+  return true;
+}
+
+/**
  * Generate a CLAUDE.md file in the given directory.
  *
  * @returns The written content, or null if skipped.
@@ -107,12 +136,7 @@ export function generateClaudeMd(options: {
     return content;
   }
 
-  if (fs.existsSync(target) && !options.force) {
-    printWarning('CLAUDE.md already exists. Use --force to overwrite.');
-    return null;
-  }
-
-  fs.writeFileSync(target, content, { encoding: 'utf8' });
+  if (!writeInitFile(target, 'CLAUDE.md', content, options.force)) return null;
   printSuccess(`Created: ${target}`);
   return content;
 }
@@ -136,12 +160,7 @@ export function generateAgentsMd(options: {
     return content;
   }
 
-  if (fs.existsSync(target) && !options.force) {
-    printWarning('AGENTS.md already exists. Use --force to overwrite.');
-    return null;
-  }
-
-  fs.writeFileSync(target, content, { encoding: 'utf8' });
+  if (!writeInitFile(target, 'AGENTS.md', content, options.force)) return null;
   printSuccess(`Created: ${target}`);
   return content;
 }

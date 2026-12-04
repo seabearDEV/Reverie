@@ -23,6 +23,7 @@ import { isEntryFilename, isValidEntryKey, keyFromFilename } from './directorySt
 import { storedSpellingOf } from './entryIdentity';
 import { storedKeysOf } from './keyCollision';
 import { findProjectStoreDir } from './paths';
+import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
 
 /** How long the bootstrap waits on git before going on without the check. */
 const GIT_TIMEOUT_MS = 2000;
@@ -62,15 +63,18 @@ function spawnDir(dir: string): string {
  * shell; `-z` keeps every name byte for byte. git is started from the home
  * directory (spawnDir) and pointed at the store with `-C`: a program is
  * looked up in the working directory first on some systems (Windows), and
- * the store is the repository's to fill. core.fsmonitor is off: it names a
- * program for git to start, and a repository's config could set one.
+ * the store is the repository's to fill. gitSafety.ts's options keep a
+ * repository's config from making git start a program (core.fsmonitor, a
+ * bare repository found on the way up, a lazy fetch: #305 L68).
  */
 export function gitTrackedEntryKeys(dir: string): string[] | undefined {
   if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.'], {
+    r = spawnSync('git', ['-C', dir, ...GIT_SAFE_CONFIG, 'ls-files', '-z', '--', '.'], {
       cwd: spawnDir(dir),
+      // Passed, or Bun gives git the environment the process started with.
+      env: gitSafeEnv(process.env),
       timeout: GIT_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,

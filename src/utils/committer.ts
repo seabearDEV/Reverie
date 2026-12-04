@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
 
 /** The handle of a writer whose identity could not be resolved. */
 export const UNKNOWN_COMMITTER = 'unknown';
@@ -96,7 +97,7 @@ export function resolveCommitter(opts: ResolveCommitterOptions = {}): Committer 
 // The posture of trackedKeys.ts (#305 L44), whose helpers are copied here
 // rather than exported from there: ask the filesystem for a work tree before
 // starting git, start git from the home directory, point it at the store
-// with -C, no shell, a timeout, and core.fsmonitor off.
+// with -C, no shell, a timeout, and gitSafety.ts's options (#305 L68).
 
 /** How long a write waits on git before going on without it. */
 const GIT_TIMEOUT_MS = 2000;
@@ -139,11 +140,12 @@ export function gitUserEmail(dir: string): string | undefined {
   if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['-C', path.resolve(dir), '-c', 'core.fsmonitor=false', 'config', '--get', 'user.email'], {
+    r = spawnSync('git', ['-C', path.resolve(dir), ...GIT_SAFE_CONFIG, 'config', '--get', 'user.email'], {
       cwd: spawnDir(dir),
       // Bun gives a child the environment the process started with unless
-      // one is passed; pass the current one, as the RVR_* reads above see it.
-      env: process.env,
+      // one is passed; pass the current one, as the RVR_* reads above see
+      // it, with gitSafety.ts's (#305 L68).
+      env: gitSafeEnv(process.env),
       timeout: GIT_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,

@@ -143,3 +143,74 @@ describe('shared core (#121)', () => {
     expect(AGENTS_MD_TEMPLATE).toContain(REVERIE_CORE_GUIDE);
   });
 });
+
+// #305 L67 (release audit): a cloned repository can ship CLAUDE.md or
+// AGENTS.md as a symbolic link. init writes neither through one, with or
+// without --force: a dangling link no longer creates its target, a live one
+// no longer has its target replaced.
+describe('a CLAUDE.md or AGENTS.md that is a symbolic link (#305 L67)', () => {
+  const generators = [
+    ['CLAUDE.md', generateClaudeMd],
+    ['AGENTS.md', generateAgentsMd],
+  ] as const;
+
+  for (const [name, generate] of generators) {
+    describe(name, () => {
+      let repo: string;
+      let outside: string;
+      let warn: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        repo = path.join(tmpDir, 'repo');
+        outside = path.join(tmpDir, 'outside');
+        fs.mkdirSync(repo);
+        fs.mkdirSync(outside);
+        // printWarning writes to stdout.
+        warn = vi.spyOn(console, 'log').mockImplementation(() => {});
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      const warned = () => warn.mock.calls.map(c => String(c[0])).join('\n');
+
+      it('a dangling link: its target is not created, even with --force', () => {
+        const target = path.join(outside, 'created.md');
+        fs.symlinkSync(target, path.join(repo, name));
+        for (const force of [false, true]) {
+          expect(generate({ cwd: repo, force })).toBeNull();
+          expect(fs.existsSync(target)).toBe(false);
+        }
+        expect(fs.lstatSync(path.join(repo, name)).isSymbolicLink()).toBe(true);
+        expect(warned()).toContain(`${name} is a symbolic link`);
+      });
+
+      it('a live link: its target is left as it was, even with --force', () => {
+        const target = path.join(outside, 'precious.txt');
+        fs.writeFileSync(target, 'precious');
+        fs.symlinkSync(target, path.join(repo, name));
+        for (const force of [false, true]) {
+          expect(generate({ cwd: repo, force })).toBeNull();
+          expect(fs.readFileSync(target, 'utf8')).toBe('precious');
+        }
+        expect(fs.lstatSync(path.join(repo, name)).isSymbolicLink()).toBe(true);
+      });
+
+      it('a directory at the name is not a file to write either', () => {
+        fs.mkdirSync(path.join(repo, name));
+        expect(generate({ cwd: repo, force: true })).toBeNull();
+        expect(fs.statSync(path.join(repo, name)).isDirectory()).toBe(true);
+      });
+
+      it('a regular file is still overwritten with --force, and a missing one created', () => {
+        fs.writeFileSync(path.join(repo, name), 'old');
+        expect(generate({ cwd: repo, force: true })).not.toBeNull();
+        expect(fs.readFileSync(path.join(repo, name), 'utf8')).not.toBe('old');
+        fs.rmSync(path.join(repo, name));
+        expect(generate({ cwd: repo })).not.toBeNull();
+        expect(fs.lstatSync(path.join(repo, name)).isFile()).toBe(true);
+      });
+    });
+  }
+});

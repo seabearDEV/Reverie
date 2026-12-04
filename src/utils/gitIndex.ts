@@ -6,14 +6,16 @@
  * committer.ts copies them (several suites mock trackedKeys.ts with a
  * factory): ask the filesystem for a work tree before starting git, start
  * git from the home directory, point it at the store with -C, no shell, a
- * timeout, and core.fsmonitor off. A stage is read by its blob id with
- * `cat-file blob`, which applies no filter or textconv a repository's
- * config could name, and needs no path quoting.
+ * timeout, and gitSafety.ts's options (#305 L68: no fsmonitor, no bare
+ * repository found on the way up, no lazy fetch). A stage is read by its
+ * blob id with `cat-file blob`, which applies no filter or textconv a
+ * repository's config could name, and needs no path quoting.
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
 
 /** How long a command waits on git before going on without it. */
 const GIT_TIMEOUT_MS = 2000;
@@ -39,7 +41,7 @@ export function resetGitIndexAvailability(): void {
 const RELOCATING = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
 
 function gitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = gitSafeEnv(process.env);
   for (const name of RELOCATING) delete env[name];
   return env;
 }
@@ -64,10 +66,11 @@ function git(dir: string, args: string[]): Buffer | undefined {
   if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['-C', path.resolve(dir), '-c', 'core.fsmonitor=false', ...args], {
+    r = spawnSync('git', ['-C', path.resolve(dir), ...GIT_SAFE_CONFIG, ...args], {
       cwd: spawnDir(dir),
       // Bun gives a child the environment the process started with unless
-      // one is passed (context.bunSpawnEnv): this one, without RELOCATING.
+      // one is passed (context.bunSpawnEnv): this one, without RELOCATING,
+      // with gitSafeEnv's.
       env: gitEnv(),
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: MAX_BLOB_BYTES,

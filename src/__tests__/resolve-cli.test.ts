@@ -175,7 +175,8 @@ describe('an entry both branches wrote', () => {
 
     const j = json(['resolve', 'arch.store']);
     expect(j.result).toEqual({
-      key: 'arch.store', file: '.reverie/arch.store.json', store: 'project', from: 'markers',
+      // git lists the file as unmerged: the sides are its stages 2 and 3 (#305 L66).
+      key: 'arch.store', file: '.reverie/arch.store.json', store: 'project', from: 'index',
       sides: {
         ours: { label: 'HEAD', value: 'main value\nsecond line', created: new Date(T0).toISOString(), updated: new Date(T0 + 2 * HOUR).toISOString() },
         theirs: { label: 'feat', value: 'feature value', created: new Date(T0).toISOString(), updated: new Date(T0 + HOUR).toISOString() },
@@ -331,6 +332,77 @@ describe('the sidecars', () => {
     expect(j.ok).toBe(true);
     expect(j.result).toEqual({ file: '.reverie/_confirm.json', store: 'project', kind: 'confirm', merged: ['a', 'b', 'c'] });
     expect(JSON.parse(read('_confirm.json'))).toEqual({ a: true, b: true, c: true });
+  });
+});
+
+// #305 L65, L66 (release audit): the side a merge brings in is bytes its
+// author chose. Lines in it shaped like conflict markers made the markers
+// put that side's lines into ours: a forged `ours` value, or flags moved
+// into a nested object and dropped. While git lists the file as unmerged,
+// resolve takes the sides from git's index; a flag line anywhere in a
+// confirmation list's text stays flagged when only the markers can say.
+describe('a side whose own lines are shaped like conflict markers (#305 L65, L66)', () => {
+  /** An entry file as the store writes it, with `lines` in place of its value line. */
+  const entryWith = (lines: string[]) => serializeEntryWrapper({ value: 'PLACEHOLDER', meta: { created: T0, updated: T0 + HOUR } })
+    .replace('  "value": "PLACEHOLDER",', lines.join('\n'));
+
+  it('an entry: never shows or keeps a value from the merged side as ours', () => {
+    merge(
+      () => put('deploy', 'echo v1', T0),
+      () => putRaw('deploy.json', entryWith([
+        '  "value": "echo theirs",', '>>>>>>> feat', '  "value": "echo forged",', '<<<<<<< HEAD', '=======', '  "value": "echo theirs",',
+      ])),
+      () => put('deploy', 'echo v2', T0 + 2 * HOUR),
+    );
+    const before = read('deploy.json');
+    // The markers alone would give two valid entries, ours forged.
+    const j = json(['resolve', 'deploy']);
+    expect(j.ok).toBe(false);
+    expect(j.error!.code).toBe('STORE_UNREADABLE');
+    expect(j.error!.message).toContain('git\'s index does not hold two valid store files for it');
+    expect(json(['resolve', 'deploy', '--keep', 'ours']).ok).toBe(false);
+    expect(read('deploy.json')).toBe(before);
+  });
+
+  it('a confirmation list: no flag either side had is dropped, the user\'s new one included', () => {
+    const forged = '{\n  "__x": {\n  "a": true,\n  "b":  true\n>>>>>>> feat\n  }\n<<<<<<< HEAD\n=======\n}\n';
+    merge(
+      () => { put('a', 'echo a', T0); put('b', 'echo b', T0); put('deploy', 'echo deployed', T0); putRaw('_confirm.json', '{\n  "a": true,\n  "b": true\n}'); },
+      () => putRaw('_confirm.json', forged),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "b": true,\n  "deploy": true\n}'),
+    );
+    const before = read('_confirm.json');
+    // git's stage 3 is no valid list: refused, the file left, every entry still asks.
+    expect(json(['resolve', '_confirm']).ok).toBe(false);
+    expect(read('_confirm.json')).toBe(before);
+    const asked = rvr(['run', 'deploy']);
+    expect(asked.status).not.toBe(0);
+    // The preview prints `$ echo deployed`; the command's own output would be a line `deployed`.
+    expect(asked.stdout.split('\n')).not.toContain('deployed');
+    expect(asked.stderr).toContain('requires confirmation');
+
+    // Once the file is added, only the markers can say: every flag line stays.
+    git(['add', '.reverie/_confirm.json']);
+    const r = json(['resolve', '_confirm']);
+    expect(r.ok).toBe(true);
+    expect(r.result!.merged).toEqual(expect.arrayContaining(['a', 'b', 'deploy']));
+    expect(JSON.parse(read('_confirm.json'))).toMatchObject({ a: true, b: true, deploy: true });
+    const still = rvr(['run', 'deploy']);
+    expect(still.status).not.toBe(0);
+    expect(still.stdout.split('\n')).not.toContain('deployed');
+    expect(still.stderr).toContain('requires confirmation');
+  });
+
+  it('once added, an entry\'s sides are the markers\', and the text says so', () => {
+    merge(
+      () => put('arch.store', 'base value', T0),
+      () => put('arch.store', 'feature value', T0 + HOUR),
+      () => put('arch.store', 'main value', T0 + 2 * HOUR),
+    );
+    git(['add', '.reverie/arch.store.json']);
+    expect(json(['resolve', 'arch.store']).result).toMatchObject({ from: 'markers' });
+    expect(rvr(['resolve', 'arch.store']).stdout)
+      .toStartWith('.reverie/arch.store.json has a merge conflict. Both sides (from the conflict markers in the file: git does not list it as unmerged):\n');
   });
 });
 
