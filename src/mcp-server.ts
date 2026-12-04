@@ -354,6 +354,19 @@ function determineHit(result: unknown, success: boolean): boolean {
 }
 
 /** Try to extract entry count from response text */
+/**
+ * #305 F98: the `error` a tool call's audit row records. A read that
+ * decrypts reads the decrypted text, and its failure can quote it (a `:?`
+ * guard's message, a cycle's chain): the row holds `[encrypted]` instead,
+ * as F46 keeps a value asked to be encrypted out of the log
+ * (sanitizeParams). The response is not changed.
+ */
+function auditedError(tool: string, params: Record<string, unknown>, error: string | undefined): string | undefined {
+  if (error === undefined) return undefined;
+  if (tool === 'reverie_get' && params.decrypt === true) return '[encrypted]';
+  return error;
+}
+
 function extractEntryCount(text: string): number | undefined {
   // reverie_context footer: "(N entries)", "(1 entry)"
   const tierMatch = /\((\d+) entr(?:y|ies)[):]/.exec(text);
@@ -546,7 +559,7 @@ server.tool = ((...args: any[]) => {
         success,
         before: isWrite ? before : undefined,
         after: isWrite ? after : undefined,
-        error: errorMsg,
+        error: auditedError(name, params, errorMsg),
         ...(errorCode !== undefined && { errorCode }),
         params: sanitizeParams(params),
         duration,

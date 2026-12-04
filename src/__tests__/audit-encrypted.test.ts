@@ -88,6 +88,31 @@ describe('an encrypted value never reaches the audit log (#305 F46)', () => {
     }
   });
 
+  // #305 F98: reverie_get with decrypt reads the decrypted text, so a `:?`
+  // guard in it fails the call with the guard's message, and the server
+  // recorded the failed call's text as the row's `error`.
+  it('a decrypting read that fails keeps the decrypted text out of the log, CLI and MCP', async () => {
+    const guard = 'GUARD-TEXT-FROM-THE-SECRET';
+    expect(rvr(['set', 'enc.k', `run \${NOPE:?${guard}}`, '--encrypt', '--password-file', path.join(root, 'pw')]).status).toBe(0);
+    const cli = rvr(['get', 'enc.k', '-d', '--password-file', path.join(root, 'pw')]);
+    expect(cli.status).toBe(1);
+    expect(cli.stderr).toContain(guard);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const got = await session.call('reverie_get', { key: 'enc.k', decrypt: true, password: 'hunter2' });
+    expect(got.isError).toBe(true);
+    expect(text(got)).toContain(guard);   // the response is unchanged: the caller decrypted it
+    const wrong = await session.call('reverie_get', { key: 'enc.k', decrypt: true, password: 'wrong' });
+    expect(text(wrong)).toContain('Decryption failed');
+    interface Row { src?: string; tool: string; error?: string; params?: Record<string, unknown> }
+    const gets = (src: string) => (rows() as Row[]).filter(r => r.tool === 'reverie_get' && r.src === src);
+    for (let i = 0; i < 100 && gets('mcp').length < 2; i++) await new Promise(res => setTimeout(res, 50));
+    expect(gets('mcp').map(r => r.error)).toEqual(['[encrypted]', '[encrypted]']);
+    expect(gets('mcp').map(r => r.params?.password)).toEqual(['[redacted]', '[redacted]']);
+    // The CLI's row has no message: `get -d` prints its failure, it does not throw it.
+    expect(gets('cli').map(r => r.error)).toEqual([undefined]);
+    expect(fs.readFileSync(auditFile(), 'utf8')).not.toContain(guard);
+  });
+
   it('setting an encrypted entry again is not tagged redundant', () => {
     for (let i = 0; i < 2; i++) expect(rvr(['set', 'cli.one', SECRETS[0]!, '--encrypt', '--password-file', path.join(root, 'pw')]).status).toBe(0);
     const sets = rows().filter(r => r.tool === 'reverie_set' && r.key === 'cli.one');
