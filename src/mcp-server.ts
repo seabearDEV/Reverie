@@ -2490,6 +2490,14 @@ export async function startMcpServer(): Promise<void> {
 // Auto-start when run directly (e.g. `bun dist/mcp-server.js`, `rvr-dev-mcp`, or production `rvr-mcp`)
 // When imported by index.ts for the `mcp-server` subcommand, the caller invokes startMcpServer() explicitly.
 if (process.argv[1] && (process.argv[1].endsWith('mcp-server.js') || process.argv[1].endsWith('rvr-dev-mcp') || process.argv[1].endsWith('rvr-mcp'))) {
+  // #305 F99: as index.ts does for `rvr mcp-server` (#305 F45): a client
+  // that stopped reading fails the next reply with EPIPE, which killed this
+  // entry with a stack trace and exit 1. It ends quietly; process.exit runs
+  // the 'exit' flush of the open miss windows (F92).
+  process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0);
+    throw err;
+  });
   startMcpServer().catch((err) => {
     process.stderr.write(`MCP server error: ${err}\n`);
     process.exit(1);

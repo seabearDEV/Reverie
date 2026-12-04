@@ -49,6 +49,7 @@ vi.mock('../formatting', () => ({
 }));
 vi.mock('../utils/binaryName', () => ({
   getBinaryName: () => 'rvr',
+  getInvokedName: () => 'rvr',
 }));
 
 import type { Mock } from 'bun:test';

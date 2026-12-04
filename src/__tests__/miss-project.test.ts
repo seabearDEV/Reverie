@@ -292,3 +292,35 @@ describe('F92: the MCP server at its end', () => {
     }
   }, 20_000);
 });
+
+// #305 F99: the standalone entry (dist/mcp-server.js, rvr-dev-mcp) had no
+// EPIPE handler: a client that stopped reading killed it with an uncaught
+// EPIPE, a stack trace on stderr and exit 1. And its hints named the server
+// as the CLI (`mcp-server.js init`).
+describe('F99: the standalone MCP entry', () => {
+  it('ends quietly, exit 0, when a reply cannot be written, and writes its open window', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env() });
+    try {
+      expect((await session.call('reverie_get', { key: 'arch.missing99' })).isError).toBe(true);
+      session.closeOutput();
+      session.send('reverie_get', { key: 'files.missing99' });
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(session.stderr()).not.toContain('EPIPE');
+    expect(rows('miss-paths.jsonl').map(r => (r as { key?: string }).key)).toContain('arch.missing99');
+  }, 15_000);
+
+  it('a hint names the CLI beside it, not the server', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env() });
+    try {
+      const r = await session.call('reverie_set', { key: 'f99.k', value: 'v' });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain('run `index.js init` here, in a shell, to create a project store');
+      expect(r.content[0].text).not.toContain('mcp-server.js');
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+});
