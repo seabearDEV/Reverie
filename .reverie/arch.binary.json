@@ -1,7 +1,7 @@
 {
-  "value": "Production: rvr (Node.js SEA binary). Dev: rvr-dev (npm-linked). getBinaryName() auto-detects — never hardcode.",
+  "value": "Production: rvr (Bun-compiled binary; names itself from execPath). Dev: rvr-dev / rvr-dev-mcp (npm-linked). getBinaryName() is the CLI's name for hints — never hardcode; since #305 F99 it maps a server entry to the CLI beside it (mcp-server.js -> index.js, rvr-dev-mcp -> rvr-dev, rvr-mcp -> rvr). getInvokedName() is the raw name (isDev uses it). Under Bun a link's argv[1] is its target, so a linked entry names itself index.js (#305 F101, open).",
   "meta": {
     "created": 1775347252160,
-    "updated": 1778164818717
+    "updated": 1796416262902
   }
 }
