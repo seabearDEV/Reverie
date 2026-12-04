@@ -133,18 +133,27 @@ export function spelledName(name: string): string {
  * line run (`touch X #ESC[1GESC[2Kecho hello` showed `echo hello`). A
  * carriage return is spelled too. A tab is shown: it moves the cursor on
  * and hides nothing. Lines stay lines (F54 indents the further ones).
+ *
+ * So is a line holding a Unicode format character (Cf: the bidi controls,
+ * which reorder what follows on a terminal that applies bidi, the zero
+ * widths, tags), a line or paragraph separator (U+2028, U+2029), or any
+ * other code point a terminal shows as nothing (Default_Ignorable): the
+ * line shown could read otherwise than the line run.
  */
 export function shownCommand(command: string): string {
   return command.split('\n').map(line => (hidesText(line) ? shellSpelling(line) ?? line : line)).join('\n');
 }
 
-/** Does `line` hold a C0 control other than the tab, DEL, or a C1 control (U+0080 to U+009F)? */
+/** Format characters, line and paragraph separators, and the other code points shown as nothing. */
+const HIDDEN_CODE_POINT = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+/** Does `line` hold a C0 control other than the tab, DEL, a C1 control (U+0080 to U+009F), or a HIDDEN_CODE_POINT? */
 function hidesText(line: string): boolean {
   for (let i = 0; i < line.length; i++) {
     const c = line.charCodeAt(i);
     if ((c < 0x20 && c !== 0x09) || (c >= 0x7f && c <= 0x9f)) return true;
   }
-  return false;
+  return HIDDEN_CODE_POINT.test(line);
 }
 
 /** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */

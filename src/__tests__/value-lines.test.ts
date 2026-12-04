@@ -258,6 +258,39 @@ describe('#305 F103: a run\'s preview spells a line holding a control character'
     expect(asked).not.toContain(ESC);
   }, SLOW_TEST_MS);
 
+  // A bidi control (RLO here) reorders what follows on a terminal that
+  // applies bidi; a zero width or a tag shows as nothing. Printed raw.
+  const hidden = [0x061C, 0x200B, 0x200E, 0x200F, 0x202A, 0x202E, 0x2028, 0x2029, 0x2060, 0x2066, 0x2069, 0xFEFF, 0x00AD, 0xE0041];
+  const bytesOf = (ch: string) => [...new TextEncoder().encode(ch)].map(b => `${BS}x${b.toString(16).padStart(2, '0')}`).join('');
+
+  it('shownCommand: a line holding a format character, a line or paragraph separator, or a code point shown as nothing is spelled', () => {
+    for (const cp of hidden) {
+      const ch = String.fromCodePoint(cp);
+      expect({ cp: cp.toString(16), shown: shownCommand(`echo a${ch}b\necho plain`) }).toEqual({ cp: cp.toString(16), shown: `$'echo a${bytesOf(ch)}b'\necho plain` });
+    }
+    // Text past ASCII that hides nothing is shown as it is.
+    expect(shownCommand('echo café ü 漢字')).toBe('echo café ü 漢字');
+  });
+
+  it('a bidi control: CLI --dry, MCP dry text and confirm prompt spell it; JSON and what runs are unchanged', async () => {
+    const RLO = String.fromCodePoint(0x202E);
+    const bidi = `touch ${made} #${RLO}olleh ohce`;
+    const shownBidi = `$'touch ${made} #${bytesOf(RLO)}olleh ohce'`;
+    ok(['set', 'cmd.bidi', bidi]);
+    ok(['confirm', 'set', 'cmd.bidi']);
+    expect(rvr(['run', 'cmd.bidi', '--dry'])).toEqual({ stdout: `$ ${shownBidi}\n`, stderr: '', status: 0 });
+    expect((JSON.parse(rvr(['run', 'cmd.bidi', '--dry', '--json']).stdout) as { result: { command: string } }).result.command).toBe(bidi);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = (r: { content: { text: string }[] }) => r.content.map(c => c.text).join('\n');
+    expect(text(await session.call('reverie_run', { key: 'cmd.bidi', dry: true }))).toBe(`$ ${shownBidi}`);
+    const asked = text(await session.call('reverie_run', { key: 'cmd.bidi' }));
+    expect(asked).toContain(`\n$ ${shownBidi}\n`);
+    expect(asked).not.toContain(RLO);
+    const token = /confirm_token: "([0-9a-f]+)"/.exec(asked)?.[1];
+    expect((await session.call('reverie_run', { key: 'cmd.bidi', confirm_token: token })).isError).toBeFalsy();
+    expect(fs.existsSync(made)).toBe(true);
+  }, SLOW_TEST_MS);
+
   it('MCP: the dry text, the confirm prompt, and the run the token approves', async () => {
     session = await openMcpSession({ cwd: proj, env: env() });
     const text = (r: { content: { text: string }[] }) => r.content.map(c => c.text).join('\n');
