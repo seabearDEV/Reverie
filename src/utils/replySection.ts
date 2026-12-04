@@ -289,6 +289,18 @@ export function previewReplyLines(adding: readonly string[], removing: readonly 
   };
 }
 
+/** The replies of a preview as `--json` carries them (#305 F27): the lines' keys and counts. */
+export interface ReplyPreviewCounts {
+  add: { key: string; count: number }[];
+  remove: { key: string; count: number }[];
+}
+
+/** What previewReplyLines says, as counts by key. */
+export function previewReplyCounts(adding: readonly string[], removing: readonly string[]): ReplyPreviewCounts {
+  const counted = (names: readonly string[]) => countByKey(names).map(([key, count]) => ({ key, count }));
+  return { add: counted(adding), remove: counted(removing) };
+}
+
 /** What an import says of the replies it wrote. */
 export function addedRepliesLine(added: number, present: number): string {
   return `Replies imported: ${repliesPhrase(added)} added${present > 0 ? `, ${present} already there` : ''}`;

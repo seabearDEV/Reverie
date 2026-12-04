@@ -28,6 +28,7 @@ import { wrapExport, tryUnwrapImport } from '../utils/envelope';
 import { version as pkgVersion } from '../../package.json';
 import { getConfigSetting } from '../config';
 import { getBinaryName } from '../utils/binaryName';
+import { isJsonMode, setResult } from '../utils/output';
 import { StoreUnreadableError, describeUnreadable, markUnreadableShown, displayPath } from '../utils/unreadable';
 import { KeyCollisionError, entriesUnderEntries, storedKeysOf } from '../utils/keyCollision';
 
@@ -345,7 +346,7 @@ export async function importData(type: string, file: string, options: ImportOpti
       // outside a project an unscoped preview refuses (PROJECT_UNRESOLVED)
       // as its apply does, instead of diffing the file against the global store.
       const previewed = resolveScopeForWrite(scope);
-      let replyPreview: { add: string[]; remove: string[] } | undefined;
+      let replyPreview: ReturnType<typeof previewReplies>;
       // Validate raw input the same way the apply path does. Pre-fix the
       // preview silently dropped bad keys via flattenObject's prototype-
       // getter trap, so the user saw a clean preview for an import the
@@ -504,6 +505,18 @@ export async function importData(type: string, file: string, options: ImportOpti
     }
     if (aliasesSection) printSuccess(`Aliases ${options.merge ? 'merged' : 'imported'} successfully`);
     if (confirmSection) printSuccess(`Confirm keys ${options.merge ? 'merged' : 'imported'} successfully`);
+    // #305 F27: what the lines above say, for --json.
+    if (isJsonMode()) {
+      setResult({
+        store: written,
+        mode: options.merge ? 'merge' : 'replace',
+        sections: [entriesSection && 'entries', aliasesSection && 'aliases', confirmSection && 'confirm'].filter(Boolean),
+        ...((entriesSection !== undefined || replies.length > 0) && {
+          replies: { added: replyOutcome.added.added, present: replyOutcome.added.present, removed: replyOutcome.removed.done },
+          hiddenRemoved,
+        }),
+      });
+    }
     // #305 L45: a pair the file brought back is said, as lint reports it.
     if (aliasesSection) {
       for (const p of restoredAliasesOverEntries(Object.keys(aliasesSection), getEffectiveScope(scope))) {
@@ -577,8 +590,23 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
   }
 }
 
-function computeDiff(current: Record<string, string>, incoming: Record<string, string>, merge: boolean): string[] {
-  const lines: string[] = [];
+/**
+ * One change an import preview lists, as its line shows it (#305 F27:
+ * `--json` carries them so).
+ */
+interface ImportChange {
+  op: 'add' | 'modify' | 'remove';
+  key: string;
+  /** The value the store holds: a modify's or a remove's. */
+  from?: string;
+  /** The value the file brings: an add's or a modify's. */
+  to?: string;
+  /** A replace's removal of an entry stored under another entry: that entry (#305 L20). */
+  hiddenUnder?: string;
+}
+
+function computeDiff(current: Record<string, string>, incoming: Record<string, string>, merge: boolean): ImportChange[] {
+  const changes: ImportChange[] = [];
   // #305 F69: own keys only. Both are plain objects, and `key in` is true
   // for `toString` in either, which read the inherited function.
   const has = Object.hasOwn;
@@ -589,9 +617,9 @@ function computeDiff(current: Record<string, string>, incoming: Record<string, s
       const inCurrent = has(current, key);
       const inImport = has(incoming, key);
       if (inImport && !inCurrent) {
-        lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
+        changes.push({ op: 'add', key, to: incoming[key] });
       } else if (inImport && inCurrent && current[key] !== incoming[key]) {
-        lines.push(color.yellow(`  [modify] ${key}: ${current[key]} → ${incoming[key]}`));
+        changes.push({ op: 'modify', key, from: current[key], to: incoming[key] });
       }
       // unchanged keys are omitted for brevity
     }
@@ -599,26 +627,34 @@ function computeDiff(current: Record<string, string>, incoming: Record<string, s
     // Replace mode: everything current is removed, everything incoming is added
     for (const key of Object.keys(current).sort()) {
       if (!has(incoming, key) || current[key] !== incoming[key]) {
-        lines.push(color.red(`  [remove] ${key}: ${current[key]}`));
+        changes.push({ op: 'remove', key, from: current[key] });
       }
     }
     for (const key of Object.keys(incoming).sort()) {
       if (!has(current, key) || current[key] !== incoming[key]) {
-        lines.push(color.green(`  [add]    ${key}: ${incoming[key]}`));
+        changes.push({ op: 'add', key, to: incoming[key] });
       }
     }
   }
 
-  return lines;
+  return changes;
+}
+
+/** A change's preview line. */
+function changeLine(c: ImportChange): string {
+  if (c.hiddenUnder !== undefined) return color.red(`  [remove] ${c.key} (hidden under '${c.hiddenUnder}')`);
+  if (c.op === 'add') return color.green(`  [add]    ${c.key}: ${c.to}`);
+  if (c.op === 'modify') return color.yellow(`  [modify] ${c.key}: ${c.from} → ${c.to}`);
+  return color.red(`  [remove] ${c.key}: ${c.from}`);
 }
 
 function showImportPreview(sections: {
   entries?: Record<string, unknown> | undefined;
   aliases?: Record<string, unknown> | undefined;
   confirm?: Record<string, unknown> | undefined;
-}, merge: boolean, written: 'project' | 'global', replies?: { add: string[]; remove: string[] }): void {
+}, merge: boolean, written: 'project' | 'global', replies?: ReturnType<typeof previewReplies>): void {
   const { entries: entriesSection, aliases: aliasesSection, confirm: confirmSection } = sections;
-  let hasChanges = false;
+  const changes: { entries?: ImportChange[]; aliases?: ImportChange[]; confirm?: ImportChange[] } = {};
 
   // #305 L36/L37: every section is diffed against the store the import
   // writes (-G / -P, else the project's when there is one), never the
@@ -628,7 +664,7 @@ function showImportPreview(sections: {
   if (entriesSection) {
     const currentFlat = flattenObject(loadData(written));
     const importFlat = flattenObject(expandFlatKeys(entriesSection));
-    const lines = computeDiff(currentFlat, importFlat, merge);
+    changes.entries = computeDiff(currentFlat, importFlat, merge);
     if (!merge) {
       // #305 L20: a replace also deletes each entry stored under another
       // entry (#267) that the file does not hold. The tree above cannot show
@@ -636,15 +672,8 @@ function showImportPreview(sections: {
       // that deleted one. Read from the store the import writes.
       loadData(written);
       for (const [key, under] of [...entriesUnderEntries(storedKeysOf(written))].sort(([a], [b]) => a.localeCompare(b))) {
-        if (!Object.hasOwn(importFlat, key)) lines.push(color.red(`  [remove] ${key} (hidden under '${under}')`));
+        if (!Object.hasOwn(importFlat, key)) changes.entries.push({ op: 'remove', key, hiddenUnder: under });
       }
-    }
-    console.log(color.bold(`Entries (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
-      hasChanges = true;
-    } else {
-      console.log(color.gray('  No changes'));
     }
   }
 
@@ -654,14 +683,7 @@ function showImportPreview(sections: {
     const importFlat: Record<string, string> = {};
     for (const [k, v] of Object.entries(currentAliases)) currentFlat[k] = v;
     for (const [k, v] of Object.entries(aliasesSection)) importFlat[k] = String(v);
-    const lines = computeDiff(currentFlat, importFlat, merge);
-    console.log(color.bold(`Aliases (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
-      hasChanges = true;
-    } else {
-      console.log(color.gray('  No changes'));
-    }
+    changes.aliases = computeDiff(currentFlat, importFlat, merge);
   }
 
   if (confirmSection) {
@@ -670,15 +692,38 @@ function showImportPreview(sections: {
     const importFlat: Record<string, string> = {};
     for (const k of Object.keys(currentConfirm)) currentFlat[k] = 'true';
     for (const k of Object.keys(confirmSection)) importFlat[k] = 'true';
-    const lines = computeDiff(currentFlat, importFlat, merge);
-    console.log(color.bold(`Confirm keys (${merge ? 'merge' : 'replace'}):`));
-    if (lines.length > 0) {
-      lines.forEach(l => console.log(l));
+    changes.confirm = computeDiff(currentFlat, importFlat, merge);
+  }
+
+  // #305 F27: what the lines below say, for --json. A confirm flag has no value.
+  if (isJsonMode()) {
+    setResult({
+      store: written,
+      mode: merge ? 'merge' : 'replace',
+      sections: {
+        ...(changes.entries && { entries: changes.entries }),
+        ...(changes.aliases && { aliases: changes.aliases }),
+        ...(changes.confirm && { confirm: changes.confirm.map(({ op, key }) => ({ op, key })) }),
+      },
+      ...(replies && { replies: replies.counts }),
+    });
+    return;
+  }
+
+  let hasChanges = false;
+  const section = (title: string, list: ImportChange[] | undefined): void => {
+    if (!list) return;
+    console.log(color.bold(`${title} (${merge ? 'merge' : 'replace'}):`));
+    if (list.length > 0) {
+      list.forEach(c => console.log(changeLine(c)));
       hasChanges = true;
     } else {
       console.log(color.gray('  No changes'));
     }
-  }
+  };
+  section('Entries', changes.entries);
+  section('Aliases', changes.aliases);
+  section('Confirm keys', changes.confirm);
 
   // #186 slice 10: only when the import touches a thread, so a store
   // without replies previews as before.

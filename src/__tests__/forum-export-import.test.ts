@@ -297,6 +297,65 @@ describe('data import', () => {
   });
 });
 
+describe('data import --json returns what the text says (#305 F27)', () => {
+  const result = (args: string[]) => {
+    const r = rvr(['--json', ...args], dst);
+    expect(r.status, r.stdout).toBe(0);
+    return (JSON.parse(r.stdout) as { result?: unknown }).result;
+  };
+
+  it('preview: each section\'s changes, the replies by key, the store and the mode; apply: what it wrote', () => {
+    ok(['data', 'export', 'entries', '-o', out('imp-e.json')]);
+    ok(['set', 'arch.db', 'an older db'], dst);
+    expect(result(['data', 'import', 'entries', out('imp-e.json'), '--preview', '--merge'])).toEqual({
+      store: 'project',
+      mode: 'merge',
+      sections: { entries: [{ op: 'add', key: 'arch.api', to: 'the api' }, { op: 'modify', key: 'arch.db', from: 'an older db', to: 'the db' }] },
+      replies: { add: [{ key: 'arch.api', count: 2 }, { key: 'context.next_session', count: 1 }], remove: [] },
+    });
+    expect(result(['data', 'import', 'entries', out('imp-e.json'), '-f', '--merge'])).toEqual({
+      store: 'project', mode: 'merge', sections: ['entries'], replies: { added: 3, present: 0, removed: 0 }, hiddenRemoved: [],
+    });
+
+    // A replace: the dropped post goes with its thread, as the text says.
+    ok(['set', 'keep.me', 'here'], dst);
+    ok(['reply', 'keep.me', 'a note'], dst);
+    expect(result(['data', 'import', 'entries', out('imp-e.json'), '--preview'])).toEqual({
+      store: 'project',
+      mode: 'replace',
+      sections: { entries: [{ op: 'remove', key: 'keep.me', from: 'here' }] },
+      replies: { add: [], remove: [{ key: 'keep.me', count: 1 }] },
+    });
+    expect(result(['data', 'import', 'entries', out('imp-e.json'), '-f'])).toEqual({
+      store: 'project', mode: 'replace', sections: ['entries'], replies: { added: 0, present: 3, removed: 1 }, hiddenRemoved: [],
+    });
+
+    // Aliases and confirm flags, -G: no replies; a flag has no value.
+    fs.writeFileSync(out('al.json'), JSON.stringify({ api: 'arch.api' }));
+    fs.writeFileSync(out('cf.json'), JSON.stringify({ 'arch.api': true }));
+    expect(result(['data', 'import', 'aliases', out('al.json'), '--preview', '-G'])).toEqual({
+      store: 'global', mode: 'replace', sections: { aliases: [{ op: 'add', key: 'api', to: 'arch.api' }] },
+    });
+    expect(result(['data', 'import', 'confirm', out('cf.json'), '--preview', '--merge'])).toEqual({
+      store: 'project', mode: 'merge', sections: { confirm: [{ op: 'add', key: 'arch.api' }] },
+    });
+    expect(result(['data', 'import', 'aliases', out('al.json'), '-f', '--merge'])).toEqual({ store: 'project', mode: 'merge', sections: ['aliases'] });
+    // The text is as it was.
+    expect(ok(['data', 'import', 'aliases', out('al.json'), '--preview', '--merge'], dst))
+      .toBe('Aliases (merge):\n  No changes\nNo changes would be made.\n\nThis is a preview. No data was modified.\n');
+  });
+
+  it('a refused import has no result, as before', () => {
+    fs.writeFileSync(out('bad.json'), JSON.stringify({ '.bad': 'v' }));
+    for (const extra of [['--preview'], ['-f']]) {
+      const r = rvr(['--json', 'data', 'import', 'entries', out('bad.json'), ...extra], dst);
+      expect(JSON.parse(r.stdout)).toEqual({
+        reverie: '1', ok: false, command: 'data import', error: { code: 'INVALID_INPUT', message: 'Import contains invalid entry keys: ".bad"' },
+      });
+    }
+  });
+});
+
 describe('reverie_export / reverie_import', () => {
   it('round-trips the threads, refuses an orphan, and previews what it would do', async () => {
     const s = await server(src);
