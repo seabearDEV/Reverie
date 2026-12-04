@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-03 — L64 (was F22, owner yes) is Bun's bug, fixed in Bun 1.4.3; PR #337 = tests, release-notes check, sea-build floor bun ≥ 1.4.3; reviewed, R1-R9 fixed (9666a8f). Local Bun now 1.4.5. F43-F45 added to Found after freeze. NEXT: #337 merges → release security audit → the owner's one call on Found after freeze (F1-F45) → close #305 → tag 1.4.0 (project.inFlight). Read the weekly gate-fuzz run each Monday. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
+  "value": "2026-12-04 — #337 merged (3403039): L64 (was F22) is Bun's bug, fixed in Bun 1.4.3; sea-build.js refuses older bun; late-reader tests and a release-notes check. #305's ledger is all ticked (64 of 64). Local Bun is 1.4.5. F43-F45 in Found after freeze; the owner's F45 question is open. NEXT: the release security audit → the owner's one call on Found after freeze (F1-F45) → close #305 → tag 1.4.0 (project.inFlight). Read the weekly gate-fuzz run each Monday. One PR per session, in a worktree. Until 1.4.0 is installed, hand off with rvr set.",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796343787326
+    "updated": 1796355156291
   }
 }
