@@ -264,6 +264,17 @@ function getProjectStore(): ScopedStore | null {
       // intermediate `.codexcli/` directory format that v1.10–v1.0.0-beta.0 used).
       const newDir = path.join(path.dirname(legacyPath), '.reverie');
       try {
+        // #305 F114: a `.reverie` that is a symbolic link is never a store
+        // (#159), so no target: the migration followed it, took it for a
+        // store already in place, and moved the file aside unmigrated, and
+        // the walk went on to a farther store. The file stays as it is, and
+        // there is no project store, as at any legacy store that cannot be
+        // migrated (F95). Not the global store's migration: its directory
+        // is the user's own, and a link there is followed, as at the global
+        // backups (L57).
+        if (fs.lstatSync(newDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          throw new Error(`${newDir} is a symbolic link, never a project store`);
+        }
         const result = migrateFileToDirectory(legacyPath, newDir);
         if (result.status === 'migrated') {
           debug(`Migrated project store: ${legacyPath} -> ${newDir}`);

@@ -1003,6 +1003,51 @@ describe('F112: a legacy .codexcli/ that cannot be migrated, below a project', (
   }
 });
 
+// #305 F114: a legacy `.codexcli.json` beside a `.reverie` that is a
+// symbolic link (never a store, #159), below a project. The migration
+// followed the link, took it for a store already in place, and moved the
+// file aside to `.codexcli.json.backup` unmigrated; the walk then went on to
+// the farther project, where reads and unscoped writes landed. As at any
+// legacy store that cannot be migrated (F95, F112): the file stays as it is,
+// no project store, unscoped writes refuse naming it, every run asks.
+describe('F114: a legacy .codexcli.json beside a .reverie symlink, below a project', () => {
+  let far: string;
+  let sub: string;
+  let legacy: string;
+  let elsewhere: string;
+  const bytes = JSON.stringify({ entries: { l: { k: 'legacy' } }, aliases: {}, confirm: {} });
+  beforeEach(() => {
+    far = path.join(root, 'far');
+    sub = path.join(far, 'sub');
+    legacy = path.join(sub, '.codexcli.json');
+    elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(elsewhere);
+    init(far);
+    expect(rvr(['set', 'far.k', 'far value'], { cwd: far }).status).toBe(0);
+    fs.writeFileSync(legacy, bytes);
+    fs.symlinkSync(elsewhere, path.join(sub, '.reverie'));
+  });
+
+  for (const [how, value] of [['the walk', undefined], ['RVR_PROJECT naming its directory', 'dir'], ['RVR_PROJECT naming it', 'file']] as const) {
+    it(`${how}: the file is untouched, unscoped writes refuse naming it, runs ask, reads are the global store's`, () => {
+      const e = value === undefined ? {} : { RVR_PROJECT: value === 'dir' ? sub : legacy };
+      const farBefore = snapshot(path.join(far, '.reverie'));
+      expect(json(['get', 'far.k'], { cwd: sub, env: e }).envelope.error?.code).toBe('NOT_FOUND');
+      expect(rvr(['get', 'ent.a', '-p'], { cwd: sub, env: e }).stdout).toBe('hello\n');
+      const set = json(['set', 'x.y', 'v'], { cwd: sub, env: e });
+      expect(set.envelope.error?.code).toBe('PROJECT_UNRESOLVED');
+      expect(set.envelope.error?.message).toContain(`A project store was found at ${legacy}, but this process is not using it`);
+      expect(json(['run', 'commands.log'], { cwd: sub, env: e }).envelope.error?.code).toBe('REQUIRES_CONFIRMATION');
+      expect(fs.existsSync(runLog)).toBe(false);
+      expect(fs.readFileSync(legacy, 'utf8')).toBe(bytes);
+      expect(fs.existsSync(`${legacy}.backup`)).toBe(false);
+      expect(fs.readdirSync(elsewhere)).toEqual([]);
+      expect(snapshot(path.join(far, '.reverie'))).toEqual(farBefore);
+    });
+  }
+});
+
 describe('unchanged by PR 7', () => {
   it('in a normal project: an unscoped set, an unflagged run and a reset work', () => {
     init(cwd);
