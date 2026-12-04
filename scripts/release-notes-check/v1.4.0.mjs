@@ -599,7 +599,7 @@ await check('Refused: a name no key may have (INVALID_INPUT, one line): alias se
   const b = box('invalid-name');
   const p = b.proj();
   b.r(['set', 'k.a', 'v'], { cwd: p });
-  for (const args of [['alias', 'set', '__proto__', 'k.a'], ['alias', 'set', 'al', '__proto__'], ['set', 'k.b', 'v', '-a', '__proto__'], ['set', '__proto__', 'v']]) {
+  for (const args of [['alias', 'set', '__proto__', 'k.a'], ['alias', 'set', 'al', '__proto__'], ['set', 'k.b', 'v', '-a', '__proto__'], ['set', '__proto__', 'v'], ['copy', 'k.a', '__proto__']]) {
     const j = b.r(['--json', ...args], { cwd: p });
     expect(j.ecode === 'INVALID_INPUT', `${args.join(' ')} --json: ${show(j)}`);
     const t = b.r(args, { cwd: p });
@@ -730,7 +730,7 @@ await check('Reads: get of a conflicted entry, or a name an unreadable alias map
   fs.writeFileSync(store(p, '_aliases.json'), MARKERS);
   expect(b.r(['--json', 'get', 'some.name'], { cwd: p }).ecode === 'STORE_UNREADABLE', 'get of a name the alias map might hold');
   // #305 F6: the other commands that look a name up.
-  for (const args of [['run', 'some.name', '--dry'], ['rm', 'some.name'], ['copy', 'some.name', 'k.new'], ['rename', 'some.name', 'k.new'], ['confirm', 'set', 'some.name']]) {
+  for (const args of [['run', 'some.name', '--dry'], ['rm', 'some.name'], ['copy', 'some.name', 'k.new'], ['rename', 'some.name', 'k.new'], ['reply', 'some.name', 'a note'], ['confirm', 'set', 'some.name'], ['confirm', 'remove', 'some.name']]) {
     const r = b.r(['--json', ...args], { cwd: p });
     expect(r.ecode === 'STORE_UNREADABLE' && r.code === 1, `${args.join(' ')}: ${show(r)}`);
   }
