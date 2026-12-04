@@ -1608,6 +1608,14 @@ function hiddenUnder(scope: Scope | undefined, key: string): string[] {
 export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean): Promise<{ source: string; dest: string } | undefined> {
   debug('copyEntry called', { sourceKey, destKey, force, global });
   const scope = toScope(global);
+  // #305 F68's class: a destination no key may have is refused as the input
+  // it is, as rename refuses one, before anything is read. It reached the
+  // store's check: "Failed to copy entry:: Invalid …", RUNTIME.
+  if (!isValidEntryKey(destKey)) {
+    printError(`Cannot copy '${sourceKey}' to '${destKey}': that is not a valid key.`, 'INVALID_INPUT');
+    process.exitCode = 1;
+    return undefined;
+  }
   try {
     const value = getValue(sourceKey, scope);
     if (value === undefined) {

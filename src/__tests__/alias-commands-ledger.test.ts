@@ -283,6 +283,9 @@ describe('F7 / F68: a name no key may have is refused as invalid input, in one l
     [['set', 'k', '--confirm', '-a', 'prototype'], 'Invalid alias name: "prototype"'],
     [['set', '__proto__', 'v'], 'Invalid store key: "__proto__"'],
     [['set', '__proto__=v'], 'Invalid store key: "__proto__"'],
+    // copy's destination, as rename's (found fixing F7: "Failed to copy entry:: Invalid …", RUNTIME).
+    [['copy', 'k', '__proto__'], "Cannot copy 'k' to '__proto__': that is not a valid key."],
+    [['copy', 'k', '.lead'], "Cannot copy 'k' to '.lead': that is not a valid key."],
   ])('CLI %j: INVALID_INPUT, one line on stderr, nothing written', (args, message) => {
     const before = stores();
     const j = json(args);
@@ -303,6 +306,7 @@ describe('F7 / F68: a name no key may have is refused as invalid input, in one l
       ['reverie_alias_set', { alias: 'fine', key: '__proto__' }, 'Invalid alias target: "__proto__"'],
       ['reverie_set', { key: '__proto__', value: 'v' }, 'Invalid store key: "__proto__"'],
       ['reverie_set', { key: 'k', value: 'v2', alias: '__proto__' }, 'Invalid alias name: "__proto__"'],
+      ['reverie_copy', { source: 'k', dest: '__proto__' }, "Cannot copy 'k' to '__proto__': that is not a valid key."],
     ];
     for (const [tool, args, message] of cases) {
       const r = await s.call(tool, args);
@@ -312,7 +316,7 @@ describe('F7 / F68: a name no key may have is refused as invalid input, in one l
     // An MCP result carries no code: the audit row does. The server appends
     // it without waiting, so wait for the rows while the session is open.
     type Coded = AuditRow & { src?: string; errorCode?: string };
-    const refused = (): Coded[] => [...auditRows('reverie_alias_set'), ...auditRows('reverie_set')]
+    const refused = (): Coded[] => [...auditRows('reverie_alias_set'), ...auditRows('reverie_set'), ...auditRows('reverie_copy')]
       .filter((r: Coded) => r.src === 'mcp' && !r.success);
     for (let i = 0; i < 100 && refused().length < cases.length; i++) await new Promise(res => setTimeout(res, 50));
     expect(refused().map(r => r.errorCode)).toEqual(cases.map(() => 'INVALID_INPUT'));

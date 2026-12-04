@@ -1031,6 +1031,10 @@ server.tool(
   },
   async ({ source, dest, force, scope: scopeParam }) => {
     try {
+      // #305 F68's class: refused with its code, as reverie_rename refuses one.
+      if (!isValidEntryKey(dest)) {
+        return errorResponse(`Cannot copy '${source}' to '${dest}': that is not a valid key.`, 'INVALID_INPUT');
+      }
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
       const resolvedSource = resolveTypedName(source, scope).key;
