@@ -77,7 +77,7 @@ const BACKSLASH = String.fromCharCode(92);
  * key typed and pasted into a command (#336 review F3). Undefined when the
  * key is ASCII and printable: it is typed as it is.
  */
-function shellSpelling(key: string): string | undefined {
+export function shellSpelling(key: string): string | undefined {
   let plain = true;
   const out = [...key].map(ch => {
     const cp = ch.codePointAt(0) ?? 0;

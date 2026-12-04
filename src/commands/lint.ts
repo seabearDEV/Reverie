@@ -13,7 +13,8 @@ import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
 import { describeUnreadable, displayPath, gitCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, shellWord } from '../utils/unreadable';
-import { entriesUnderEntries, findCollidingPairs, findFormPairs, storedKeysOf } from '../utils/keyCollision';
+import { entriesUnderEntries, findCollidingPairs, findFormPairs, shellSpelling, storedKeysOf } from '../utils/keyCollision';
+import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
 import path from 'path';
 
@@ -265,6 +266,38 @@ function storeDeletions(global: boolean | undefined): UnmergedDeletion[] {
   return dir === undefined ? [] : unmergedDeletions(dir);
 }
 
+/**
+ * #305 F70: names the store ignores for a control character in them, in the
+ * stores lint reads entries from: the project's and the global one in the
+ * default view, the global one with -G or outside a project.
+ */
+function storeControlCharacterNames(global: boolean | undefined): ControlCharacterName[] {
+  const ids: ('project' | 'global')[] = global || !hasProjectStore() ? ['global'] : ['project', 'global'];
+  return ids.flatMap(id => {
+    let dir: string | undefined;
+    try {
+      dir = replyStoreDir(id);
+    } catch {
+      dir = undefined;
+    }
+    return dir === undefined ? [] : controlCharacterNames(dir);
+  });
+}
+
+function controlCharacterHeadline(n: number): string {
+  return `${n} name${n === 1 ? ' holds' : 's hold'} a control character`;
+}
+
+/** Spelled as bash and zsh read it, `$'…'`: printed raw, such a name prints lines and terminal escapes of its own. */
+function describeControlCharacterName(c: ControlCharacterName): string {
+  if (c.kind === 'entry') return `${shellSpelling(displayPath(c.path)) ?? displayPath(c.path)} (an entry file, not read)`;
+  if (c.target !== undefined) return `${displayPath(c.path)}: the alias ${c.name} -> ${shellSpelling(c.target) ?? c.target}, which reaches no entry`;
+  return `${displayPath(c.path)}: the ${c.kind === 'aliases' ? 'alias' : 'flag'} ${shellSpelling(c.name) ?? c.name}, ignored`;
+}
+
+const CONTROL_CHARACTER_FIX = 'A key, an alias or a flag may not hold a control character (U+0000 to U+001F, U+007F), and no command reads one. '
+  + 'Rename or delete such an entry file by hand, and edit such a name out of _aliases.json or _confirm.json.';
+
 function deletionHeadline(n: number): string {
   return `${n} store file${n === 1 ? ' has' : 's have'} a modify/delete conflict`;
 }
@@ -446,6 +479,11 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // above sees it. A broken merge, like the pairs: it fails the command.
   const deletions = storeDeletions(options.global);
 
+  // #305 F70: names the store skips for a control character. What they say
+  // is out of every listing, so lint is where they show. Fails the command,
+  // as the other names a write refuses do.
+  const controlNames = storeControlCharacterNames(options.global);
+
   if (isJsonMode()) {
     const payload: Record<string, unknown> = {
       issues: namespaceIssues,
@@ -466,6 +504,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
     if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, d) }));
+    if (controlNames.length > 0) payload.controlCharacters = controlNames.map(c => ({ kind: c.kind, name: c.name, ...(c.target !== undefined && { target: c.target }), file: displayPath(c.path) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -485,6 +524,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
     } else if (deletions.length > 0) {
       failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`);
+    } else if (controlNames.length > 0) {
+      failJson('INVALID_INPUT', `${controlCharacterHeadline(controlNames.length)}: ${controlNames.map(describeControlCharacterName).join('; ')}. ${CONTROL_CHARACTER_FIX}`);
     }
     return;
   }
@@ -548,6 +589,15 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (controlNames.length > 0) {
+    console.log(color.red(color.bold(`\n${controlCharacterHeadline(controlNames.length)}:\n`)));
+    for (const c of controlNames) console.log(`  ${color.red(describeControlCharacterName(c))}`);
+    console.log(`    ${color.gray(CONTROL_CHARACTER_FIX)}`);
+    console.log('');
+    if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0 && deletions.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 

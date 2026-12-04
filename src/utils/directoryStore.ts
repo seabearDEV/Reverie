@@ -213,13 +213,31 @@ export function keyFromFilename(name: string): string {
 }
 
 /**
+ * #305 F70: does `s` hold a C0 control character (U+0000 to U+001F) or DEL
+ * (U+007F)? Not a key, an alias name or a flag name: a newline in one
+ * printed lines of its own, an ESC a terminal escape. No filesystem folds
+ * one away: on APFS, `a<ctl>b` opens neither `ab` nor anything but itself,
+ * case aside (measured for each of them).
+ */
+export function hasControlCharacter(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
  * Returns true if the key is safe to use as a flat entry filename.
  * A valid key:
  *   - Is a non-empty string
  *   - Does not start with `_` (reserved for sidecars like `_aliases`, `_confirm`)
  *   - Does not start or end with `.` (would create empty segments and a hidden file)
  *   - Contains no path separators (`/`, `\`) — keys are flat filenames, not paths
- *   - Contains no NUL, which no filename can hold
+ *   - Contains no control character (#305 F70, hasControlCharacter): NUL,
+ *     which no filename can hold, nor any other, which printed a key as
+ *     lines and terminal escapes of its own. The scan skips such a file, and
+ *     `rvr lint` names it.
  *   - Has no empty segment, `..` segment, or prototype-polluting name (`__proto__`,
  *     `constructor`, `prototype`) when split on `.`
  *
@@ -233,8 +251,7 @@ export function isValidEntryKey(key: string): boolean {
   if (!key || key.startsWith('_')) return false;
   if (key.startsWith('.') || key.endsWith('.')) return false;
   if (key.includes('/') || key.includes('\\')) return false;
-  // NUL ends a path at the system call: no file can be named with one.
-  if (key.includes('\0')) return false;
+  if (hasControlCharacter(key)) return false;
   const parts = key.split('.');
   for (const part of parts) {
     if (!part || part === '..' ||
@@ -422,11 +439,71 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
       && (kind !== 'aliases' || Object.values(parsed).every(target => typeof target === 'string'))) {
+      dropControlCharacterNames(parsed as Record<string, unknown>);
       return { data: parsed as T };
     }
   } catch { /* classified below */ }
   debug(`Unparseable sidecar: ${filePath}`);
   return { data: {} as T, unreadable: { kind, path: filePath, reason: classifyUnparseable(raw) } };
+}
+
+/**
+ * #305 F70: a sidecar's names that hold a control character are ignored, as
+ * an entry file named so is; `rvr lint` names them. An alias by its name
+ * only: one whose target holds one resolves to a key no read accepts, and
+ * dropping it would send its name on to the entry or global alias of that
+ * name. Ignoring such a name changes nothing for a valid key: a flag gates
+ * the key named like it, case aside (case mapping keeps the control
+ * character), and a key whose file the flag's name opens, which
+ * entryIdentity.ts asks only of valid names; an alias is looked up by its
+ * exact name. Typed, such a name now resolves to itself, which no read
+ * accepts, so nothing runs under it. A later write of the list leaves it out.
+ */
+function dropControlCharacterNames(map: Record<string, unknown>): void {
+  for (const name of Object.keys(map)) if (hasControlCharacter(name)) delete map[name];
+}
+
+/** #305 F70: what the store ignores in `dir` for a control character in its name, for lint. */
+export interface ControlCharacterName {
+  kind: 'entry' | 'aliases' | 'confirm';
+  path: string;
+  name: string;
+  /** An alias kept, whose target holds one: it reaches no entry, and prints raw. */
+  target?: string;
+}
+
+/**
+ * #305 F70: the entry files in the store directory `dir` whose key holds a
+ * control character (the scan skips them), and the alias names and flags
+ * such a name that readSidecar drops, and the aliases it keeps whose target
+ * holds one. Read from disk. A file that cannot be read is reported
+ * elsewhere, as unreadable.
+ */
+export function controlCharacterNames(dir: string): ControlCharacterName[] {
+  const found: ControlCharacterName[] = [];
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir).sort();
+  } catch {
+    return found;
+  }
+  for (const file of files) {
+    if (isEntryFilename(file) && hasControlCharacter(keyFromFilename(file))) {
+      found.push({ kind: 'entry', path: path.join(dir, file), name: keyFromFilename(file) });
+    }
+  }
+  for (const [kind, file] of [['aliases', ALIASES_FILE], ['confirm', CONFIRM_FILE]] as const) {
+    const filePath = path.join(dir, file);
+    try {
+      const parsed: unknown = JSON.parse(readStoreFile(filePath));
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      for (const [name, target] of Object.entries(parsed)) {
+        if (hasControlCharacter(name)) found.push({ kind, path: filePath, name });
+        else if (kind === 'aliases' && typeof target === 'string' && hasControlCharacter(target)) found.push({ kind, path: filePath, name, target });
+      }
+    } catch { /* missing, or unreadable: reported as such */ }
+  }
+  return found;
 }
 
 /**
