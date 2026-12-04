@@ -144,6 +144,25 @@ describe('a value with a reference that does not resolve (#202)', () => {
     expect(subtree.warnings ?? []).toEqual([]);
   });
 
+  it('get -d -s returns the decrypted text as stored, without a warning, as -s does for a value not encrypted (#305 F90)', () => {
+    // -d interpolated the decrypted text whatever -s said.
+    const pw = path.join(dataDir, 'pw');
+    fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
+    expect(rvr('set', 'conventions.base', 'the base').status).toBe(0);
+    expect(rvr('set', 'secret.k', 'uses ${conventions.base}', '-e', '--password-file', pw).status).toBe(0);
+    expect(rvr('set', 'secret.u', RAW, '-e', '--password-file', pw).status).toBe(0);
+    const d = (key: string, ...flags: string[]) => rvr('get', key, '-d', ...flags, '--password-file', pw);
+    expect(d('secret.k', '-s', '-p')).toEqual({ stdout: 'uses ${conventions.base}\n', stderr: '', status: 0 });
+    expect(d('secret.u', '-s', '-p')).toEqual({ stdout: RAW + '\n', stderr: '', status: 0 });
+    const shown = d('secret.k', '-s');
+    expect(shown.status).toBe(0);
+    expect(shown.stdout).toContain('secret.k: uses ${conventions.base}');
+    expect(shown.stderr).toBe('');
+    // Without -s the decrypted text is read as before: interpolated, or with the warning.
+    expect(d('secret.k', '-p')).toEqual({ stdout: 'uses the base\n', stderr: '', status: 0 });
+    expect(d('secret.u', '-p').stderr).toContain("warning: 'secret.u' refers to ${EMPTY}");
+  });
+
   // ── set and lint say so ──────────────────────────────────────────────
 
   it('set: stores the value and warns, in text and JSON', () => {

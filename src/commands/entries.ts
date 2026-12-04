@@ -1306,16 +1306,20 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       process.exitCode = 1;
       return;
     }
-    let decryptedDisplay: string;
-    try {
-      // #202: an unresolved reference is returned as written, with a warning.
-      const read = interpolateForRead(decrypted, found.store);
-      decryptedDisplay = read.value;
-      if (read.unresolved) warnUnresolved([[key, read.unresolved]]);
-    } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exitCode = 1;
-      return;
+    // #305 F90: --source shows the decrypted text as stored, uninterpolated,
+    // as it does for a value that is not encrypted.
+    let decryptedDisplay = decrypted;
+    if (!options.source) {
+      try {
+        // #202: an unresolved reference is returned as written, with a warning.
+        const read = interpolateForRead(decrypted, found.store);
+        decryptedDisplay = read.value;
+        if (read.unresolved) warnUnresolved([[key, read.unresolved]]);
+      } catch (err) {
+        printError(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+        return;
+      }
     }
     if (options.copy) {
       try {
