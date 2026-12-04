@@ -585,6 +585,30 @@ await check('Refused: rename into itself, onto an unnameable key, from another s
   }
 });
 
+await check('Refused: rm outside a project of a name no store holds (PROJECT_UNRESOLVED); rm -G warns', () => {
+  const b = box('rm-outside');
+  const out = path.join(b.dir, 'outside');
+  fs.mkdirSync(out);
+  const r = b.r(['--json', 'rm', 'no.such'], { cwd: out });
+  expect(r.ecode === 'PROJECT_UNRESOLVED' && r.code === 1, `rm: ${show(r)}`);
+  expect(b.r(['rm', '-G', 'no.such'], { cwd: out }).code === 0, 'rm -G did not exit 0');
+  if (OLD) expect(b.o(['rm', 'no.such'], { cwd: out }).code === 0, '1.3.0 rm did not exit 0');
+});
+
+await check('Refused: a name no key may have (INVALID_INPUT, one line): alias set, set -a, set', () => {
+  const b = box('invalid-name');
+  const p = b.proj();
+  b.r(['set', 'k.a', 'v'], { cwd: p });
+  for (const args of [['alias', 'set', '__proto__', 'k.a'], ['alias', 'set', 'al', '__proto__'], ['set', 'k.b', 'v', '-a', '__proto__'], ['set', '__proto__', 'v']]) {
+    const j = b.r(['--json', ...args], { cwd: p });
+    expect(j.ecode === 'INVALID_INPUT', `${args.join(' ')} --json: ${show(j)}`);
+    const t = b.r(args, { cwd: p });
+    expect(t.code === 1 && t.err.trim().split('\n').length === 1 && !/::|\n\s+at /.test(t.err), `${args.join(' ')}: ${show(t)}`);
+  }
+  expect(!fs.existsSync(store(p, 'k.b.json')), 'set -a __proto__ wrote the entry');
+  if (OLD) expect(b.o(['--json', 'alias', 'set', '__proto__', 'k.a'], { cwd: p }).ecode === 'RUNTIME', '1.3.0 did not answer RUNTIME');
+});
+
 await check('Refused: confirm set of no entry (NOT_FOUND) or a namespace (INVALID_INPUT)', () => {
   const b = box('confirm-set');
   const p = b.proj();
@@ -705,6 +729,12 @@ await check('Reads: get of a conflicted entry, or a name an unreadable alias map
   if (OLD) expect(b.o(['--json', 'get', 'k.c'], { cwd: p }).ecode === 'NOT_FOUND', '1.3.0 did not say NOT_FOUND');
   fs.writeFileSync(store(p, '_aliases.json'), MARKERS);
   expect(b.r(['--json', 'get', 'some.name'], { cwd: p }).ecode === 'STORE_UNREADABLE', 'get of a name the alias map might hold');
+  // #305 F6: the other commands that look a name up.
+  for (const args of [['run', 'some.name', '--dry'], ['rm', 'some.name'], ['copy', 'some.name', 'k.new'], ['rename', 'some.name', 'k.new'], ['confirm', 'set', 'some.name']]) {
+    const r = b.r(['--json', ...args], { cwd: p });
+    expect(r.ecode === 'STORE_UNREADABLE' && r.code === 1, `${args.join(' ')}: ${show(r)}`);
+  }
+  if (OLD) expect(b.o(['--json', 'rm', 'some.name'], { cwd: p }).code === 0, '1.3.0 rm did not exit 0');
 });
 
 await check('Reads: an unresolved reference reads as written, exit 0, INTERPOLATION_UNRESOLVED; run refuses', () => {
