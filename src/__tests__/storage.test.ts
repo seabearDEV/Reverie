@@ -75,6 +75,15 @@ describe('Storage', () => {
       expect(process.exitCode).toBe(1);
     });
 
+    // #305: every caller's message ends in a colon ("Failed to run
+    // command:"), and the line printed "Failed to run command:: oops".
+    it('a message that ends in a colon is not given a second one', () => {
+      handleError('Failed to run command:', new Error('oops'));
+      expect(console.error).toHaveBeenCalledWith('[red]Failed to run command[/red]: oops');
+      handleError('Failed to run command:', new Error('oops'), 'ctx');
+      expect(console.error).toHaveBeenCalledWith('[red][ctx] Failed to run command[/red]: oops');
+    });
+
     it('in DEBUG mode, logs message + error + gray stack trace', () => {
       process.env.DEBUG = 'true';
       const err = new Error('oops');

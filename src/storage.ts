@@ -109,13 +109,12 @@ export function handleError(message: string, error: unknown, context?: string): 
   // Text mode: keep the same code for the telemetry and audit rows (#203).
   recordErrorCode(error instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED' : 'RUNTIME');
 
-  if (process.env.DEBUG === 'true') {
-    console.error(`${color.red(contextPrefix + message)}: ${errorText}`);
-    if (error instanceof Error && error.stack) {
-      console.error(color.gray(error.stack));
-    }
-  } else {
-    console.error(`${color.red(contextPrefix + message)}: ${errorText}`);
+  // #305: callers end the message in a colon ("Failed to run command:");
+  // the line adds its own, so drop theirs ("…command:: oops" before).
+  const label = contextPrefix + message.replace(/:\s*$/, '');
+  console.error(`${color.red(label)}: ${errorText}`);
+  if (process.env.DEBUG === 'true' && error instanceof Error && error.stack) {
+    console.error(color.gray(error.stack));
   }
 
   // Surface failure via the process exit code so scripts wrapping rvr can
