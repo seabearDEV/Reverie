@@ -76,6 +76,34 @@ function formOf(key: string): string {
   return key === key.normalize('NFD') ? 'NFD' : 'mixed';
 }
 
+/**
+ * `key` with each letter spelled as case mapping spells it, its case kept:
+ * `ſ` → `s`, `ﬁ` → `fi`, `ß` → `ss`, `ẞ` → `SS`. Two keys a disk that folds
+ * names reads as one, spelled so, differ by case where they still differ.
+ */
+function lettersCaseKept(key: string): string {
+  return [...key.normalize('NFC')].map(ch => {
+    const lower = ch.toLowerCase(), upper = ch.toUpperCase();
+    if (ch === lower && ch !== upper) return upper.toLowerCase();
+    if (ch === upper && ch !== lower) return lower.toUpperCase();
+    return ch;
+  }).join('').normalize('NFC');
+}
+
+/**
+ * #305 F38: how two keys a disk that folds names reads as one differ when
+ * they differ in letters (`ſ` for `s`, `ﬁ` for `fi`): those letters, and
+ * case and Unicode form too when they differ by those as well.
+ */
+function lettersAnd(key: string, other: string, forms: string): string {
+  const [keptKey, keptOther] = [lettersCaseKept(key), lettersCaseKept(other)];
+  const parts: string[] = [];
+  if (keptKey !== keptOther && keptKey.toLowerCase() === keptOther.toLowerCase()) parts.push('by case');
+  if (formOf(key) !== formOf(other)) parts.push(`by Unicode normalization ${forms}`);
+  const letters = 'in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+  return parts.length === 0 ? letters : `${parts.join(', ')} and ${letters}`;
+}
+
 /** How many existing keys a refusal names before it summarizes the rest. */
 const NAMED_KEYS_CAP = 5;
 
@@ -120,7 +148,7 @@ function describeCollision(c: KeyCollision): string {
       ? `only by Unicode normalization ${forms}`
       : nfcKey.toLowerCase() === nfcOther.toLowerCase()
         ? `only by case and Unicode normalization ${forms}`
-        : 'only in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+        : `only ${lettersAnd(c.key, other, forms)}`;
     const typed = shellSpelling(other);
     const spelled = typed === undefined ? '' : ` (in bash or zsh: ${typed})`;
     return `Refusing to write ${key}: it differs from the existing key '${other}' ${how}, and on a disk that folds names (APFS) `

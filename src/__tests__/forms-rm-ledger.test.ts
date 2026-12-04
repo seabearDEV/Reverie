@@ -200,6 +200,30 @@ describe('#305 L61, L63 (#336 review F3): the refusal tells the two keys apart',
     expect(m).toContain("existing key 'k.sx'");
     expect(m).not.toContain(`$'`);
   });
+
+  // #305 F38: a pair that differs in such letters and also by case, or by
+  // Unicode form, got the letters wording alone. Each difference is named.
+  describe('letters and another difference: names each (#305 F38)', () => {
+    const LONG_S = String.fromCodePoint(0x17f);
+    const LETTERS = 'in letters such a disk reads as the same (a long s for s, a ligature for its letters)';
+    it.each([
+      ['case', 'K.sx', `k.${LONG_S}x`, `only by case and ${LETTERS}`],
+      ['case, a ligature', `k.${String.fromCodePoint(0xfb01)}x`, 'K.FIX', `only by case and ${LETTERS}`],
+      ['case, a capital sharp s', `K.${String.fromCodePoint(0x1e9e)}`, 'k.ss', `only by case and ${LETTERS}`],
+      ['case, a sharp s', `k.${String.fromCodePoint(0xdf)}`, 'k.SS', `only by case and ${LETTERS}`],
+      ['form', `k.${NFD}${LONG_S}`, `k.${NFC}s`, `only by Unicode normalization (NFD; the stored key is NFC) and ${LETTERS}`],
+      ['case and form', `K.${NFD}${LONG_S}`, `k.${NFC}s`, `only by case, by Unicode normalization (NFD; the stored key is NFC) and ${LETTERS}`],
+    ])('%s', (_name, key, stored, how) => {
+      expect(message(key, stored)).toContain(`it differs from the existing key '${stored}' ${how}, and on a disk that folds names (APFS)`);
+    });
+
+    it('the three wordings before are unchanged', () => {
+      const tail = ', and on a disk that folds names (APFS)';
+      expect(message(`k.${NFD}`, `k.${NFC}`)).toContain(`'k.${NFC}' only by Unicode normalization (NFD; the stored key is NFC)${tail}`);
+      expect(message(`K.${NFD}`, `k.${NFC}`)).toContain(`'k.${NFC}' only by case and Unicode normalization (NFD; the stored key is NFC)${tail}`);
+      expect(message(`k.${LONG_S}x`, 'k.sx')).toContain(`'k.sx' only ${LETTERS}${tail}`);
+    });
+  });
 });
 
 describe('#305 L62: rm decides about unreadable entries under the key under its lock', () => {
