@@ -506,6 +506,35 @@ describe('a front page with nothing to list says what the store holds (#305 F55,
       .toBe('No pinned entries (project, commands, conventions); 2 other entries: use --tier standard to list them.\n');
   });
 
+  it('a page the budget emptied is no empty store: its notices and footer, in text, JSON and MCP, and no miss (#305 F75)', async () => {
+    // Small enough that the one entry and then the overhead do not fit.
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
+    const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
+      + `Increase bootstrap_max_response_bytes (${BIN} config set) or audit project.*, conventions.*, commands.*, deps.*, and context.next_session for over-long entries.]`;
+    expect(rvr(['context'], { env: tiny }).stdout)
+      .toBe(`\n${trimmed}\n${overflow}\n\n[tier: standard (0 entries) — use --tier full for complete context]\n`);
+    const j = json(['context'], { env: tiny });
+    expect(j.result).toMatchObject({ tier: 'standard', degraded: true, shedNamespaces: ['arch.*'] });
+    expect(j.warnings?.map(w => w.message)).toEqual([trimmed, overflow]);
+    // A custom pinned namespace the budget sheds at essential, the same.
+    ok(['set', 'system.bootstrap.pinned', 'arch']);
+    expect(rvr(['context', '--tier', 'essential'], { env: tiny }).stdout)
+      .toBe(`\n${trimmed}\n${overflow}\n\n[tier: essential (0 entries) — use --tier full for complete context]\n`);
+
+    const s = await server(tiny);
+    const page = text(await s.call('reverie_context', { tier: 'essential' })).split('\n');
+    expect(page.slice(1, 3)).toEqual(['', '']);
+    expect(page.slice(3, 4)).toEqual([`[trimmed: arch.* (1 entry, 18B) — fetch via reverie_get <key> or reverie_context tier:"full"]`]);
+    expect(page.at(-1)).toBe('[tier: essential (0 entries) — pass tier:"full" for complete context]');
+    const telemetry = path.join(dataDir, 'telemetry.jsonl');
+    const rows = (): { tool: string; src?: string; hit?: boolean }[] => (fs.existsSync(telemetry)
+      ? fs.readFileSync(telemetry, 'utf8').trim().split('\n').filter(Boolean)
+        .map(l => JSON.parse(l) as { tool: string; src?: string; hit?: boolean }).filter(r => r.tool === 'reverie_context' && r.src === 'mcp') : []);
+    for (let i = 0; i < 50 && rows().length === 0; i++) await new Promise(r => setTimeout(r, 20));
+    expect(rows().map(r => r.hit)).toEqual([true]);
+  });
+
   it('over MCP: the same lines, in the surface\'s words', async () => {
     expect(inEmpty(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
     session = await openMcpSession({ cwd: empty, env: env() });

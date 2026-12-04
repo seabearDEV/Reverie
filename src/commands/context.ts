@@ -999,8 +999,9 @@ export function showContext(options: ContextOptions = {}): void {
     questions: tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(flat), threads),
   });
 
+  // #305 F75: a page the budget emptied is no empty store: its notices and footer say what was shed.
   if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
-    && payload.questionLines.length === 0) {
+    && payload.questionLines.length === 0 && payload.shed.length === 0 && payload.demoted.length === 0) {
     if (!options.plain) {
       const lines = emptyPageLines(flat, tier, scope, hints);
       console.log(color.gray(lines.length > 0 ? lines.join('\n') : `No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
