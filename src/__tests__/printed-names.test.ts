@@ -306,3 +306,25 @@ describe("the rest of F83's class (#305 F83)", () => {
     }
   }, SLOW_TEST_MS);
 });
+
+// #305 F83: `confirm remove <alias>` names the alias's target, and so does
+// the note that the key may still be gated.
+describe('confirm remove names an alias target spelled (#305 F83)', () => {
+  it('"did not require confirmation"; --json keeps the target', () => {
+    const r = rvr(['confirm', 'remove', 'src']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(`${FORGED_SPELLED} did not require confirmation: no flag is listed for it.\n`);
+    expect(rawControls(r.stdout + r.stderr)).toEqual([]);
+    expect((json(['confirm', 'remove', 'src']).result as { key: string }).key).toBe(FORGED);
+  }, SLOW_TEST_MS);
+
+  it('the note that a list that cannot be read may still gate it', () => {
+    expect(rvr(['set', '-G', 'g.x', 'v']).status).toBe(0);
+    fs.writeFileSync(path.join(dataDir, 'store', '_confirm.json'), '{broken');
+    const r = rvr(['confirm', 'remove', 't']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${ESCAPED_SPELLED} may still require confirmation: the global store's confirmation list cannot be read`);
+    expect(rawControls(r.stdout + r.stderr)).toEqual([]);
+    expect(json(['confirm', 'remove', 't']).error?.message).toContain(`'${ESCAPED}' may still require confirmation`);
+  }, SLOW_TEST_MS);
+});

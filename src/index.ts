@@ -648,9 +648,10 @@ confirmCommand
             return undefined;
           }
         }
+        // #305 F83: an alias's target holding a control character, spelled `$'…'`.
         console.log(removed
-          ? `Confirmation removed from '${resolvedKey}'.`
-          : `'${resolvedKey}' did not require confirmation: no flag is listed for it.`);
+          ? `Confirmation removed from ${quotedName(resolvedKey)}.`
+          : `${quotedName(resolvedKey)} did not require confirmation: no flag is listed for it.`);
         // The flag was removed: the command did what it was asked (#257), and
         // says what still gates the key.
         if (note) printWarning(note.message);

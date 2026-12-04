@@ -491,18 +491,19 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
     const fix = held.map(h => `\`${bin} confirm remove ${h.scope === 'global' ? '-G ' : ''}${h.key}\``).join(', ');
     const lead = removed
-      ? `The flag listed as '${key}' was removed, but '${key}' still requires confirmation`
-      : `'${key}' still requires confirmation`;
+      ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
+      : `${quotedName(key)} still requires confirmation`;
     said.push(`${lead}: it is flagged as ${where}. A flag is removed only under the name and in the list it is in: ${fix}.`);
   }
   if (unreadable.length > 0) {
     const lists = unreadable.map(s => `the ${s} store's confirmation list`).join(' and ');
     if (held.length > 0) {
-      said.push(`And ${lists} cannot be read, so it may hold a flag for '${key}' as well.`);
+      said.push(`And ${lists} cannot be read, so it may hold a flag for ${quotedName(key)} as well.`);
     } else {
+      // #305 F83: `key` may be an alias's target holding a control character.
       const lead = removed
-        ? `The flag listed as '${key}' was removed, but '${key}' may still require confirmation`
-        : `'${key}' may still require confirmation`;
+        ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} may still require confirmation`
+        : `${quotedName(key)} may still require confirmation`;
       said.push(`${lead}: ${lists} cannot be read, and until it is repaired \`${bin} run\` treats every entry as requiring confirmation. `
         + `Repair it, then check \`${bin} confirm list\`.`);
     }
