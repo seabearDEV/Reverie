@@ -442,7 +442,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     git(['add', '.reverie/arch.store.json']);
     const r = json(['resolve', 'arch.store']);
     expect(r.ok).toBe(false);
-    expect(r.error!.message).toContain('`git checkout -m -- .reverie/arch.store.json` replaces the file with the conflict git recorded when it was last added');
+    expect(r.error!.message).toContain('`git -C .reverie checkout -m -- ./arch.store.json` replaces the file with the conflict git recorded when it was last added');
     expect(r.error!.message).toContain('or, with no record, with git\'s index copy: either way what the file holds now is lost');
     git(['checkout', '-m', '--', '.reverie/arch.store.json']);
     expect(json(['resolve', 'arch.store']).result).toMatchObject({
@@ -525,6 +525,53 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(fs.readFileSync(path.join(sto, '_aliases.json'), 'utf8')).toBe(before.aliases);
   });
 
+  it('the refusal\'s git commands work as printed: a project in a subdirectory, and through a link (#338 E1-E3)', () => {
+    // A store at the repository's root holds the same file name: a path read
+    // from the root, not from the store, would show its file instead.
+    const sub = path.join(proj, 'sub');
+    fs.mkdirSync(sub);
+    expect(rvr(['init', '--no-scan', '--no-claude', '--no-agents'], sub).status).toBe(0);
+    const entry = (value: string) => serializeEntryWrapper({ value, meta: { created: T0, updated: T0 } });
+    const subFile = path.join(sub, '.reverie', 'k.json');
+    put('k', 'root value', T0);
+    fs.writeFileSync(subFile, entry('base value'));
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base side']);
+    git(['checkout', '-qb', 'feat']);
+    fs.writeFileSync(subFile, entry('feat value'));
+    git(['commit', '-qam', 'feat side']);
+    git(['checkout', '-q', 'main']);
+    fs.writeFileSync(subFile, entry('main value'));
+    git(['commit', '-qam', 'main side']);
+    git(['merge', 'feat'], true);
+    const link = path.join(root, 'lnk');
+    fs.symlinkSync(sub, link);
+    const run = (cmd: string, cwd: string) => {
+      const r = spawnSync('git', cmd.split(' ').slice(1), { cwd, env: env() });
+      return { status: r.status, stdout: r.stdout.toString() };
+    };
+    for (const [cwd, extra] of [[sub, {}], [root, { RVR_PROJECT: link }]] as const) {
+      git(['add', '-A']);
+      const j = json(['resolve', 'k'], cwd, extra);
+      expect(j.ok).toBe(false);
+      const cmds = [...j.error!.message.matchAll(/`(git -C [^`]+)`/g)].map(m => m[1]);
+      const [log, show, checkout] = ['log', 'show', 'checkout'].map(v => cmds.find(c => c.split(' ')[3] === v)!);
+      const listed = run(log, cwd);
+      expect(listed.status).toBe(0);
+      expect(listed.stdout).toContain('feat side');
+      expect(listed.stdout).toContain('main side');
+      for (const [commit, value] of [['MERGE_HEAD', 'feat value'], ['HEAD', 'main value']]) {
+        const shown = run(show.replace('<commit>', commit), cwd);
+        expect(shown.status).toBe(0);
+        expect((JSON.parse(shown.stdout) as { value: string }).value).toBe(value);
+      }
+      expect(run(checkout, cwd).status).toBe(0);
+      expect(json(['resolve', 'k'], cwd, extra).result).toMatchObject({
+        from: 'index', sides: { ours: { value: 'main value' }, theirs: { value: 'feat value' } },
+      });
+    }
+  });
+
   it('a tracked file committed with its markers is refused, never read from them', () => {
     putRaw('k.json', '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     git(['add', '-A']);
@@ -533,7 +580,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     expect(j.ok).toBe(false);
     expect(j.error!.code).toBe('STORE_UNREADABLE');
     expect(j.error!.message).toContain('git has no unmerged stages for it');
-    expect(j.error!.message).toContain('git checkout -m -- .reverie/k.json');
+    expect(j.error!.message).toContain('`git -C .reverie checkout -m -- ./k.json`');
   });
 });
 
