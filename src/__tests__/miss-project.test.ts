@@ -91,13 +91,17 @@ beforeEach(() => {
 
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
+// #305 F14 (owner decision 2026-12-04): a window is closed only from its own
+// project; one in another project, or outside any, leaves it open.
 describe('CLI miss rows carry the project (#226)', () => {
-  it('a miss in project A closed by a write-back in project B names A, as the miss read\'s telemetry row does', () => {
+  it('a miss in project A, left open by a write-back in project B, closed by one in A from another directory, names A, as the miss read\'s telemetry row does', () => {
     // From a subdirectory: the row names the project store's directory, not the working directory.
     const sub = path.join(projectA, 'sub');
     fs.mkdirSync(sub);
     expect(rvr(sub, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(projectB, 'set', 'arch.found226', 'v')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(projectA, 'set', 'arch.found226', 'v')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);
@@ -108,10 +112,12 @@ describe('CLI miss rows carry the project (#226)', () => {
     expect([miss[0].project, miss[0].projectId]).toEqual([read.project, read.projectId]);
   });
 
-  it('a miss in project B closed by a hit outside any project names B', () => {
+  it('a miss in project B, left open by a hit outside any project, closed by a hit in B, names B', () => {
     expect(rvr(outside, 'set', '-G', 'ent.here226', 'v')).toBe(0);
     expect(rvr(projectB, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(outside, 'get', 'ent.here226')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(projectB, 'get', 'ent.here226')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);
@@ -122,9 +128,11 @@ describe('CLI miss rows carry the project (#226)', () => {
     expect([miss[0].project, miss[0].projectId]).toEqual([read.project, read.projectId]);
   });
 
-  it('a miss outside any project writes no project fields, even when closed inside one', () => {
+  it('a miss outside any project, left open by a write-back inside one, closed by a -G write-back, writes no project fields', () => {
     expect(rvr(outside, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(projectA, 'set', 'arch.found226', 'v')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(outside, 'set', '-G', 'arch.found226', 'v')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);

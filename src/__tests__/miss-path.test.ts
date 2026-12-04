@@ -205,31 +205,70 @@ describe('MissWindowTracker', () => {
   });
 
   // #226 slice 2: a miss row names the project the miss happened in.
+  // #305 F14 (owner decision 2026-12-04): windows are keyed by session,
+  // project and namespace, and a call closes and tallies only the windows of
+  // its own project (a -G call, with none, those with none), so every field
+  // of a row comes from the project it names. They were keyed session and
+  // namespace: a write-back or hit in project B closed A's window, the row
+  // naming A with B's resolution, and a miss in B opened none while A's was
+  // open. The timeout sweep closes any window.
   describe('the project of a miss', () => {
     const A = { project: '/work/a', projectId: 'github.com/o/a' };
     const B = { project: '/work/b', projectId: 'github.com/o/b' };
-    const miss = (tracker: MissWindowTracker, at: { project?: string; projectId?: string } = A, session = 's1') =>
-      tracker.onToolCall({ session, tool: 'reverie_get', namespace: 'arch', key: 'arch.mcp', op: 'read', hit: false, responseSize: 0, ...at });
+    const miss = (tracker: MissWindowTracker, at: { project?: string; projectId?: string } = A, session = 's1', key = 'arch.mcp') =>
+      tracker.onToolCall({ session, tool: 'reverie_get', namespace: 'arch', key, op: 'read', hit: false, responseSize: 0, ...at });
+    const set = (tracker: MissWindowTracker, at: { project?: string; projectId?: string }, key = 'arch.mcp', responseSize = 0) =>
+      tracker.onToolCall({ session: 's1', tool: 'reverie_set', namespace: 'arch', key, op: 'write', hit: undefined, responseSize, ...at });
+    const hit = (tracker: MissWindowTracker, at: { project?: string; projectId?: string }, responseSize = 0) =>
+      tracker.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'files', key: 'files.x', op: 'read', hit: true, responseSize, ...at });
 
-    it('a writeback, a hit and a flush all keep the project of the call that opened the window, not the closing call', () => {
+    it('a write-back or a hit in another project leaves the window open; one in its own closes it, naming it', () => {
       const writeback = new MissWindowTracker();
       miss(writeback);
-      const [w] = writeback.onToolCall({ session: 's1', tool: 'reverie_set', namespace: 'arch', key: 'arch.mcp', op: 'write', hit: undefined, responseSize: 0, ...B });
+      expect(set(writeback, B)).toEqual([]);
+      const [w] = set(writeback, A);
       expect(w.resolution).toBe('writeback');
       expect([w.project, w.projectId]).toEqual([A.project, A.projectId]);
 
-      const hit = new MissWindowTracker();
-      miss(hit);
-      const [h] = hit.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'files', key: 'files.x', op: 'read', hit: true, responseSize: 0, ...B });
+      const moved = new MissWindowTracker();
+      miss(moved);
+      expect(hit(moved, B)).toEqual([]);
+      expect(hit(moved, {})).toEqual([]);
+      const [h] = hit(moved, A);
       expect(h.resolution).toBe('moved_on');
       expect([h.project, h.projectId]).toEqual([A.project, A.projectId]);
+    });
 
-      const flush = new MissWindowTracker();
-      miss(flush);
-      flush.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'arch', key: 'arch.other', op: 'read', hit: false, responseSize: 0, ...B });
-      const [f] = flush.flushAll();
-      expect(f.resolution).toBe('timeout');
-      expect([f.project, f.projectId]).toEqual([A.project, A.projectId]);
+    it('a miss in another project opens its own window in the namespace; a flush closes each, naming its own project', () => {
+      const tracker = new MissWindowTracker();
+      miss(tracker);
+      miss(tracker, B, 's1', 'arch.other');
+      expect(tracker.openCount).toBe(2);
+      const rows = tracker.flushAll();
+      expect(rows.map(r => [r.key, r.project, r.projectId, r.resolution])).toEqual([
+        ['arch.mcp', A.project, A.projectId, 'timeout'],
+        ['arch.other', B.project, B.projectId, 'timeout'],
+      ]);
+    });
+
+    it('a window tallies only the calls of its own project', () => {
+      const tracker = new MissWindowTracker();
+      miss(tracker);
+      hit(tracker, B, 700);
+      tracker.onToolCall({ session: 's1', tool: 'reverie_get', namespace: 'files', key: 'files.y', op: 'read', hit: false, responseSize: 300, ...A });
+      const [w] = set(tracker, A);
+      expect([w.toolCalls, w.explorationBytes]).toEqual([1, 300]);
+    });
+
+    it('a -G miss (no project) has its own window: get -G arch.x, get arch.y, set arch.y write one row, for arch.y', () => {
+      const tracker = new MissWindowTracker();
+      miss(tracker, {}, 's1', 'arch.x');
+      miss(tracker, A, 's1', 'arch.y');
+      const rows = set(tracker, A, 'arch.y');
+      expect(rows.map(r => [r.key, r.project, r.resolution, r.toolCalls])).toEqual([['arch.y', A.project, 'writeback', 0]]);
+      expect(tracker.openCount).toBe(1);
+      const [g] = set(tracker, {}, 'arch.x');
+      expect([g.key, 'project' in g, g.resolution]).toEqual(['arch.x', false, 'writeback']);
     });
 
     it('a window swept by the timeout keeps its project too', () => {
@@ -250,7 +289,7 @@ describe('MissWindowTracker', () => {
     it('a miss with no project in use writes no project fields', () => {
       const tracker = new MissWindowTracker();
       miss(tracker, {});
-      const [row] = tracker.onToolCall({ session: 's1', tool: 'reverie_set', namespace: 'arch', key: 'arch.mcp', op: 'write', hit: undefined, responseSize: 0, ...B });
+      const [row] = set(tracker, {});
       expect('project' in row).toBe(false);
       expect('projectId' in row).toBe(false);
     });
@@ -273,6 +312,15 @@ describe('MissWindowTracker', () => {
       const [row] = old.flushAll();
       expect('project' in row).toBe(false);
       expect('projectId' in row).toBe(false);
+    });
+
+    it('a restored window is keyed by its project: a write-back in another leaves it, one in its own closes it', () => {
+      const first = new MissWindowTracker();
+      miss(first);
+      const second = new MissWindowTracker();
+      second.restoreOpenWindows(first.exportOpenWindows());
+      expect(set(second, B)).toEqual([]);
+      expect(set(second, A).map(r => [r.project, r.resolution])).toEqual([[A.project, 'writeback']]);
     });
   });
 

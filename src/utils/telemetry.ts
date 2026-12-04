@@ -138,6 +138,17 @@ export interface OpenMissWindow {
 
 const MISS_WINDOW_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
+/**
+ * A miss window's key (#305 F14, owner decision 2026-12-04): session,
+ * project and namespace. A call with no project (a -G read, or none in
+ * use) has windows of its own. Keyed session and namespace, a write-back
+ * in project B closed A's window, and a miss in B opened none while it
+ * was open.
+ */
+function missWindowKey(session: string, project: string | undefined, namespace: string): string {
+  return JSON.stringify([session, project ?? null, namespace]);
+}
+
 export class MissWindowTracker {
   private windows = new Map<string, OpenMissWindow>();
 
@@ -157,8 +168,8 @@ export class MissWindowTracker {
     responseSize: number;
     agent?: string | undefined;
     agentDetected?: boolean | undefined;
-    /** The project of this call. Kept only by the window this call opens:
-     *  a window closed from another project still names the one it missed in. */
+    /** The project of this call (#305 F14): it opens, closes and tallies
+     *  only windows of this project; none, only windows with none. */
     project?: string | undefined;
     projectId?: string | undefined;
   }, now = Date.now()): MissPath[] {
@@ -173,34 +184,36 @@ export class MissWindowTracker {
       }
     }
 
-    // 2. Close as moved_on: a hit on any namespace means the agent found what it needed
+    // 2. Close as moved_on: a hit on any namespace means the agent found what
+    // it needed — in that project (#305 F14): only that project's windows
     if (params.hit === true) {
       for (const [wk, w] of this.windows) {
-        if (w.session === params.session) {
+        if (w.session === params.session && w.project === params.project) {
           closed.push(this.closeWindow(wk, 'moved_on', now));
         }
       }
     }
 
-    // 3. Close as writeback: reverie_set to same session+namespace
+    // 3. Close as writeback: reverie_set to same session+project+namespace
     if (params.tool === 'reverie_set') {
-      const wk = `${params.session}:${params.namespace}`;
+      const wk = missWindowKey(params.session, params.project, params.namespace);
       if (this.windows.has(wk)) {
         closed.push(this.closeWindow(wk, 'writeback', now));
       }
     }
 
-    // 4. Accumulate: for all remaining open windows in this session, tally the call
+    // 4. Accumulate: for all remaining open windows of this session and
+    // project (#305 F14), tally the call
     for (const [, w] of this.windows) {
-      if (w.session === params.session) {
+      if (w.session === params.session && w.project === params.project) {
         w.toolCalls++;
         w.explorationBytes += params.responseSize;
       }
     }
 
-    // 5. Open new window: read miss with no existing window for this session+namespace
+    // 5. Open new window: read miss with no existing window for this session+project+namespace
     if (params.op === 'read' && params.hit === false) {
-      const wk = `${params.session}:${params.namespace}`;
+      const wk = missWindowKey(params.session, params.project, params.namespace);
       if (!this.windows.has(wk)) {
         this.windows.set(wk, {
           ts: now,
@@ -231,7 +244,7 @@ export class MissWindowTracker {
   /** Rehydrate windows persisted by a previous CLI invocation (#119). */
   restoreOpenWindows(windows: OpenMissWindow[]): void {
     for (const w of windows) {
-      this.windows.set(`${w.session}:${w.namespace}`, { ...w });
+      this.windows.set(missWindowKey(w.session, w.project, w.namespace), { ...w });
     }
   }
 
