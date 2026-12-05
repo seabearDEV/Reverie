@@ -15,7 +15,6 @@ import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
 import { inWorkTree, workTreeTop } from './gitIndex';
-import { splitConflict } from './conflictSides';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -187,13 +186,13 @@ function conflictHint(f: UnreadableFile): string {
   const g = global ? ' -G' : '';
   const outside = !inWorkTree(path.dirname(f.path));
   const add = `\`${gitCommand('add', [f.path])}\``;
+  // #305 F110: a file `resolve` cannot rebuild both sides of (outside a git
+  // work tree, markers that give no two valid files; in one, no unmerged
+  // stages or none valid): the way out its refusal gives, never `resolve`.
+  const cannot = rebuildRefusal(f, global);
+  if (cannot !== undefined) return `\`resolve\` cannot rebuild both sides of it: ${cannot}`;
   if (f.kind === 'entry') {
     const key = f.key ?? path.basename(f.path, '.json');
-    // #305 F110: outside a git work tree `resolve` reads the sides from the markers alone. Where they give
-    // no two entries it refuses (it has no sides to show): the way out that works. In a work tree it reads git's stages.
-    if (outside && !markerSidesAreEntries(f.path)) {
-      return `Its conflict markers do not give two valid store files. Which side to keep is the user's call: ${outsideWorkTreeWayOut('entry', key, global, p)}.`;
-    }
     if (outside) {
       return `Which side to keep is the user's call: \`${keyCommand(`${bin} resolve${g}`, key)}\` shows both sides, but keeps neither here (it is not in a git work tree): `
         + `${outsideWorkTreeWayOut('entry', key, global, p)}.`;
@@ -243,31 +242,6 @@ export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases' | 'reply', key: 
     + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
 }
 
-/**
- * Whether the conflict markers in the entry file at `file` split into two
- * sides that each read as an entry (the test resolve's own parse makes).
- * True when the file cannot be read, so the hint is as before.
- */
-function markerSidesAreEntries(file: string): boolean {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return true;
-  }
-  const sides = splitConflict(raw);
-  if (sides === undefined) return false;
-  const isEntry = (text: string): boolean => {
-    try {
-      const v: unknown = JSON.parse(text);
-      return typeof v === 'object' && v !== null && 'value' in v;
-    } catch {
-      return false;
-    }
-  };
-  return isEntry(sides.ours) && isEntry(sides.theirs);
-}
-
 function gitConflictHint(file: string): string {
   return `Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [file])}\` (or \`--theirs\`), then \`${gitCommand('add', [file])}\`.`;
 }
@@ -280,7 +254,15 @@ function gitConflictHint(file: string): string {
  */
 function sharedConflictHint(files: UnreadableFile[]): string {
   const bin = getBinaryName();
-  const sided = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
+  const conflicted = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
+  // #305 F110: a file `resolve` cannot rebuild gets the way out its refusal gives, after the rest.
+  const cannot = conflicted.flatMap(f => {
+    const text = rebuildRefusal(f, inGlobalStore(f));
+    return text !== undefined ? [{ f, said: `\`resolve\` cannot rebuild both sides of ${displayPath(f.path)}: ${text}` }] : [];
+  });
+  const sided = conflicted.filter(f => !cannot.some(c => c.f === f));
+  const own = cannot.map(c => ` ${c.said}`).join('');
+  if (sided.length === 0 && cannot.length > 0) return own.slice(1);
   const inTree = sided.filter(f => inWorkTree(path.dirname(f.path)));
   const outside = sided.length - inTree.length;
   // #305 F93: a file of the global store is resolved with -G.
@@ -296,12 +278,12 @@ function sharedConflictHint(files: UnreadableFile[]): string {
   ].join(', or ');
   const settles = `\`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`${g}) shows both sides of a conflicted file, `
     + `and \`--keep ours\` (or \`theirs\`) settles it; then ${add}`;
-  if (outside === 0) return `Which side to keep is the user's call: ${settles}.`;
+  if (outside === 0) return `Which side to keep is the user's call: ${settles}.${own}`;
   const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
     + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
     + `with none, for an entry, ${byHandWayOut('entry', undefined, false)}; for the alias map, ${byHandWayOut('aliases', undefined, false)} (with -G in the global store)`;
-  if (outside === sided.length) return `Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`;
-  return `Which side to keep is the user's call. In a git work tree, ${settles}. Outside one, ${neither}.`;
+  if (outside === sided.length) return `Which side to keep is the user's call, and here, outside a git work tree, ${neither}.${own}`;
+  return `Which side to keep is the user's call. In a git work tree, ${settles}. Outside one, ${neither}.${own}`;
 }
 
 /**
@@ -551,6 +533,26 @@ export function withoutShown(files: UnreadableFile[]): UnreadableFile[] {
 // store.ts registers one source per store singleton; everything else asks
 // here. Keeping the question out of store.ts means the many suites that mock
 // that module need no new export, and a mocked store simply reports nothing.
+
+/**
+ * #305 F110: resolve.ts registers what `resolve` says of a conflicted file it
+ * cannot rebuild both sides of (undefined when it can). Every CLI and MCP
+ * process loads it (index.ts through the commands, mcp-server.ts itself);
+ * where nothing is registered (a module tested alone) the hints are as before.
+ */
+let rebuildRefusalSource: ((f: UnreadableFile, global: boolean) => string | undefined) | undefined;
+
+export function registerRebuildRefusal(source: (f: UnreadableFile, global: boolean) => string | undefined): void {
+  rebuildRefusalSource = source;
+}
+
+function rebuildRefusal(f: UnreadableFile, global: boolean): string | undefined {
+  try {
+    return rebuildRefusalSource?.(f, global);
+  } catch {
+    return undefined;
+  }
+}
 
 interface UnreadableSource {
   list: () => UnreadableFile[];

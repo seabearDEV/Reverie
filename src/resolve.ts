@@ -34,8 +34,8 @@ import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import {
-  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, resolutionHint, shellWord,
-  type UnreadableFile,
+  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, registerRebuildRefusal,
+  resolutionHint, shellWord, type UnreadableFile,
 } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
 import { threadTwinRefusal, threadTwins } from './reply';
@@ -229,17 +229,22 @@ type NoSides = 'markers' | 'index' | 'git' | 'unlisted';
 const IN_PROGRESS = { MERGE_HEAD: 'a merge', REBASE_HEAD: 'a rebase', CHERRY_PICK_HEAD: 'a cherry-pick' } as const;
 
 function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): ResolveRefusal {
+  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(file.path)}: ${noSidesText(file, why, store)}`, 'STORE_UNREADABLE', file);
+}
+
+/** Why `resolve` cannot rebuild both sides of `file`, and the way out: noSidesRefusal's message past its lead. */
+function noSidesText(file: UnreadableFile, why: NoSides, store: 'project' | 'global'): string {
   const p = file.path;
   // #305 F72: where git has nothing to name, the way out by hand, by kind.
   const kind = file.kind === 'aliases' || file.kind === 'confirm' ? file.kind : 'entry';
   const lead = kind === 'entry' ? 'Which side to keep is the user\'s call' : kind === 'aliases' ? 'Which aliases to keep is the user\'s call' : 'No flag either side has may be dropped';
   if (why === 'unlisted') {
-    const unlisted = `Cannot rebuild both sides of ${displayRel(p)}: it holds conflict markers, but git has no unmerged stages for it, `
+    const unlisted = 'it holds conflict markers, but git has no unmerged stages for it, '
       + `and in a git work tree \`resolve\` takes the sides from git, never from the markers (either side's text can imitate them). `;
     // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128.
     if (!hasCommit(path.dirname(p))) {
-      return new ResolveRefusal(`${unlisted}The repository has no commit yet, so git has no history of it either. `
-        + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
+      return `${unlisted}The repository has no commit yet, so git has no history of it either. `
+        + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`;
     }
     // Each command runs in the store directory, its path relative to it:
     // `<commit>:<path>` is read from the repository's root, and a store
@@ -255,25 +260,45 @@ function noSidesRefusal(file: UnreadableFile, why: NoSides, store: 'project' | '
     const take = kind === 'confirm'
       ? 'take both sides from git\'s history, never from the markers, and keep every `"<key>": true` line either holds'
       : 'take each from git\'s history, never from the markers';
-    return new ResolveRefusal(`${unlisted}${lead}: ${take}. `
-      + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`,
-    'STORE_UNREADABLE', file);
+    return `${unlisted}${lead}: ${take}. `
+      + `${log}, and \`${git} show <commit>:${name}\` prints the file as one holds it.`;
   }
   if (why === 'markers') {
-    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
-      + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`, 'STORE_UNREADABLE', file);
+    return 'its conflict markers do not give two valid store files, and there is no git work tree to ask. '
+      + `${lead}: ${byHandWayOut(kind, file.key, store === 'global')}.`;
   }
   const reason = why === 'index'
     ? 'git\'s stages for it are not two valid store files'
     : 'it is in a git work tree, and git did not list the store\'s unmerged files';
   // #305 F102: one side of a confirmation list drops the other side's flags, and an entry only that side flagged runs unasked: never a one-side checkout.
   if (kind === 'confirm') {
-    return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. ${lead}: ${byHandWayOut(kind, file.key, store === 'global')}, `
-      + `then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
+    return `${reason}. ${lead}: ${byHandWayOut(kind, file.key, store === 'global')}, `
+      + `then \`${gitCommand('add', [p])}\`.`;
   }
-  return new ResolveRefusal(`Cannot rebuild both sides of ${displayRel(p)}: ${reason}. Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [p])}\` `
-    + `(or \`--theirs\`), then \`${gitCommand('add', [p])}\`.`, 'STORE_UNREADABLE', file);
+  return `${reason}. Which side to keep is the user's call: \`${gitCommand('checkout --ours --', [p])}\` `
+    + `(or \`--theirs\`), then \`${gitCommand('add', [p])}\`.`;
 }
+
+/**
+ * #305 F110: what `resolve` says of the conflicted entry or sidecar `f` when
+ * it cannot rebuild both sides (noSidesText), from the decision readConflict
+ * makes; undefined when it can, or when `f` is no such conflict. The
+ * warnings name this instead of `resolve` for such a file.
+ */
+function rebuildRefusalOf(f: UnreadableFile, global: boolean): string | undefined {
+  if (f.reason !== 'conflict') return undefined;
+  const kind = f.kind;
+  if (kind !== 'entry' && kind !== 'aliases' && kind !== 'confirm') return undefined;
+  const raw = readRaw(f.path);
+  if (raw === undefined || classifyUnparseable(raw) !== 'conflict') return undefined;
+  const dir = path.dirname(f.path);
+  const sides = kind === 'entry'
+    ? rebuildSides(raw, f.path, dir, asEntrySide)
+    : rebuildSides(raw, f.path, dir, r => asSidecarSide(r, kind), kind === 'aliases');
+  return 'noSides' in sides ? noSidesText(f, sides.noSides, global ? 'global' : 'project') : undefined;
+}
+
+registerRebuildRefusal(rebuildRefusalOf);
 
 /** A file `resolve` found unreadable for another reason than a conflict: its own fix. */
 function notConflictRefusal(file: UnreadableFile, what: string): ResolveRefusal {

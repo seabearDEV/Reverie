@@ -60,6 +60,8 @@ import { exportedReplies, previewReplies, writtenReplyDir } from "./replyData";
 import { threadFor, threadLines } from "./utils/threadView";
 import { HANDOFF_KEY } from "./utils/handoff";
 import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, retiredLine, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
+// #305 F110: for its warnings, `resolve` registers what it says of a file it cannot rebuild (registerRebuildRefusal).
+import "./resolve";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";

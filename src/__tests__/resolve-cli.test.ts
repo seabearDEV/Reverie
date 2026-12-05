@@ -976,19 +976,19 @@ describe('the global store', () => {
   });
 
   // #305 F110: outside a work tree, where the markers give no two entries,
-  // resolve has no sides to show and refuses: the warning names the way out
-  // that works instead. In a work tree resolve reads git's stages, not them.
+  // resolve has no sides to show and refuses: the warning gives the way out
+  // its refusal gives instead. In a work tree resolve reads git's stages, not them.
   it('an entry whose markers give no two valid sides: outside a work tree the warning names no resolve', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
     const broken = '{\n<<<<<<< HEAD\n  "value": ,\n=======\n  "value": "theirs v"\n>>>>>>> feat\n}\n';
     fs.writeFileSync(path.join(g, 'gk.json'), broken);
     const outside = json(['get', '-G', 'gk']).error!.message;
-    expect(outside).toContain(`Its conflict markers do not give two valid store files. Which side to keep is the user's call: keep it with the version control `
-      + `that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
-      + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`);
+    const own = 'its conflict markers do not give two valid store files, and there is no git work tree to ask. Which side to keep is the user\'s call: '
+      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`;
+    expect(outside).toContain(`\`resolve\` cannot rebuild both sides of it: ${own}`);
     expect(outside).not.toContain(`${BIN} resolve`);
-    expect(json(['resolve', '-G', 'gk']).error!.message).toContain('its conflict markers do not give two valid store files');
+    expect(json(['resolve', '-G', 'gk']).error!.message).toBe(`Cannot rebuild both sides of ${path.join(g, 'gk.json')}: ${own}`);
     // In a work tree: markers broken by hand, git's stages two entries. resolve shows both sides, and the warning says so.
     merge(() => put('k', 'base', T0), () => put('k', 'feature', T0 + HOUR), () => put('k', 'main', T0 + 2 * HOUR));
     const raw = read('k.json');
@@ -1013,7 +1013,8 @@ describe('the global store', () => {
       + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${BIN} alias set <name> <key>\` (with -G in the global store)`;
     expect(fix(['context', '-G'])).toEqual([`   Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`]);
     // The project's store is in a git work tree, the global one in none: one line, true of both.
-    putRaw('pk.json', conflicted);
+    // (A conflict git has stages for: one it has none for gets resolve's own way out, #305 F110.)
+    merge(() => put('pk', 'base', T0), () => put('pk', 'feat', T0 + HOUR), () => put('pk', 'main', T0 + 2 * HOUR));
     expect(fix(['context'])).toEqual([`   Which side to keep is the user's call. In a git work tree, \`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
       + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`]);
   });
@@ -1186,6 +1187,57 @@ describe('a modify/delete conflict', () => {
 });
 
 describe('what resolve refuses', () => {
+  // #305 F110: where `resolve` cannot rebuild both sides (here git has no
+  // unmerged stages for the files: they were added with their markers),
+  // every warning gives the way out its refusal gives, never `resolve` to
+  // show or merge them.
+  it('a conflicted file resolve cannot rebuild: the warnings, the front page and MCP give resolve\'s own way out (#305 F110)', async () => {
+    put('deploy', 'echo deploy', T0);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    putRaw('k.json', '{\n<<<<<<< HEAD\n  "value": "ours v"\n=======\n  "value": "theirs v"\n>>>>>>> feat\n}\n');
+    putRaw('_aliases.json', '<<<<<<< HEAD\n{"d": "deploy"}\n=======\n{"e": "deploy"}\n>>>>>>> other\n');
+    git(['add', '-A']);
+    const own = (name: string): string => {
+      const m = json(['resolve', name]).error!.message;
+      const lead = `Cannot rebuild both sides of .reverie/${name}.json: `;
+      expect(m.startsWith(lead)).toBe(true);
+      return m.slice(lead.length);
+    };
+    const entry = own('k');
+    const aliases = own('_aliases');
+    expect(entry).toContain('git has no unmerged stages for it');
+
+    const got = json(['get', 'k']).error!.message;
+    expect(got).toContain(`\`resolve\` cannot rebuild both sides of it: ${entry}`);
+    expect(got).not.toContain('shows both sides');
+    const warned = json(['get', 'deploy']).warnings!.map(w => w.message).join('\n');
+    expect(warned).toContain(`\`resolve\` cannot rebuild both sides of it: ${aliases}`);
+    expect(warned).not.toContain('merges both sides');
+
+    const page = rvr(['context']).stdout;
+    expect(page).toContain(`\`resolve\` cannot rebuild both sides of .reverie/_aliases.json: ${aliases}`);
+    expect(page).toContain(`\`resolve\` cannot rebuild both sides of .reverie/k.json: ${entry}`);
+    expect(page).not.toContain('shows both sides');
+
+    const s = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      // MCP names paths whole.
+      const text = (await s.call('reverie_get', { key: 'k' })).content.map(c => c.text).join('\n');
+      expect(text).toContain(`\`resolve\` cannot rebuild both sides of it: ${entry.replaceAll('.reverie', store())}`);
+      expect(text).not.toContain('shows both sides');
+    } finally {
+      s.close();
+    }
+
+    // Beside a file it can rebuild, the front page names `resolve` for that one alone.
+    merge(() => put('m', 'base', T0), () => put('m', 'feature', T0 + HOUR), () => put('m', 'main', T0 + 2 * HOUR));
+    const both = rvr(['context']).stdout;
+    expect(both).toContain(`\`${BIN} resolve <key>\` (or \`_aliases\`, \`_confirm\`) shows both sides of a conflicted file`);
+    // (A merge is in progress now: the log names both sides' commits.)
+    expect(both).toContain('`resolve` cannot rebuild both sides of .reverie/k.json: it holds conflict markers, but git has no unmerged stages for it');
+  });
+
   it('a key with no conflict, a key that is not there, a file that is merely invalid, and a bad --keep', () => {
     put('fine', 'v', T0);
     putRaw('bad.json', '{"value": ');
