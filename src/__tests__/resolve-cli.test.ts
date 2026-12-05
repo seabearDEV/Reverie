@@ -282,6 +282,59 @@ describe('the handoff key', () => {
     expect(rvr(['context', '--plain'], dst).stdout.split('\n').slice(0, 4))
       .toEqual(['→ Handoff from previous session (just now):', ...banner(`${BIN} get`).slice(1)]);
   });
+
+  // #305 F111: the note holds the side the user chose against, which no
+  // later note of its writer settles: a later note retires the writer's
+  // older notes, never it. Nor does it retire any, as `resolve` wrote it.
+  it('a note `resolve` kept aside is never retired by its writer\'s later note: reply, reverie_reply and an import (#305 F111)', async () => {
+    const recent = Date.now() - HOUR;
+    merge(
+      () => put('context.next_session', 'base handoff', recent - 2 * HOUR),
+      () => put('context.next_session', 'feat handoff, written first', recent - HOUR),
+      () => put('context.next_session', 'main handoff, written last', recent),
+    );
+    expect(rvr(['resolve', 'context.next_session', '--keep', 'theirs']).status).toBe(0);
+    const repliesIn = (dir: string): string[] => fs.readdirSync(path.join(dir, '_replies')).sort();
+    const [aside] = repliesIn(store());
+    expect(aside).toContain(`-n-${WHO}-`);
+
+    expect(rvr(['reply', 'context.next_session', 'a later note']).status).toBe(0);
+    expect(repliesIn(store())).toHaveLength(2);
+    expect(repliesIn(store())).toContain(aside);
+    // The writer's next note retires the later one, as before, and not the kept-aside one.
+    const second = json(['reply', 'context.next_session', 'a second later note']);
+    expect(second.ok).toBe(true);
+    expect(repliesIn(store())).toHaveLength(2);
+    expect(repliesIn(store())).toContain(aside);
+    const s = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      expect((await s.call('reverie_reply', { key: 'context.next_session', text: 'from mcp' })).isError).toBeFalsy();
+    } finally {
+      s.close();
+    }
+    const now = repliesIn(store());
+    expect(now).toHaveLength(2);
+    expect(now).toContain(aside);
+
+    // An import: the kept-aside note arrives beside its writer's newer note, and is written.
+    const file = path.join(root, 'exp-f111.json');
+    expect(rvr(['data', 'export', 'entries', '-o', file]).status).toBe(0);
+    const dst = path.join(root, 'dst-f111');
+    fs.mkdirSync(dst);
+    expect(rvr(['init', '--no-scan', '--no-claude'], dst).status).toBe(0);
+    expect(rvr(['data', 'import', 'entries', file, '-f'], dst).status).toBe(0);
+    expect(repliesIn(path.join(dst, '.reverie'))).toEqual(now);
+    // A newer note of its writer, imported by merge, retires the older note and not the kept-aside one; the preview says so.
+    expect(rvr(['reply', 'context.next_session', 'newest note']).status).toBe(0);
+    expect(rvr(['data', 'export', 'entries', '-o', file]).status).toBe(0);
+    const newest = repliesIn(store()).filter(n => n !== aside);
+    expect(newest).toHaveLength(1);
+    const preview = json(['data', 'import', 'entries', file, '--merge', '--preview'], dst);
+    expect(preview.ok).toBe(true);
+    expect(JSON.stringify(preview.result)).not.toContain(aside);
+    expect(rvr(['data', 'import', 'entries', file, '--merge', '-f'], dst).status).toBe(0);
+    expect(repliesIn(path.join(dst, '.reverie'))).toEqual([aside, ...newest].sort());
+  });
 });
 
 describe('the sidecars', () => {

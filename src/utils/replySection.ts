@@ -248,7 +248,9 @@ export function repliesToAdd(dir: string | undefined, replies: readonly Imported
 export function repliesArriving(dir: string | undefined, replies: readonly ImportedReply[]): { write: ImportedReply[]; superseded: string[] } {
   if (replies.length === 0) return { write: [], superseded: [] };
   const fresh = new Set(repliesToAdd(dir, replies));
-  const superseded = supersededOnArrival(dir, replies.map(r => ({ name: r.name, parts: parseReplyFilename(r.name)! })))
+  const superseded = supersededOnArrival(dir, replies.map(r => ({
+    name: r.name, parts: parseReplyFilename(r.name)!, keptAside: r.file.meta.keptAside === true,
+  })))
     .filter(n => fresh.has(n));
   const skip = new Set(superseded);
   return { write: replies.filter(r => !skip.has(r.name)), superseded };
@@ -258,14 +260,16 @@ export function repliesArriving(dir: string | undefined, replies: readonly Impor
  * The stored replies that the replies an import writes (`written`, none the
  * store had) retire, as a write's retire them (reply.ts retireOlder, #305
  * F59): a `verified` reply every older `verified` one on its thread, a
- * handoff note its writer's older notes. Names only, in order. One dated
- * more than HANDOFF_FUTURE_SKEW_MS after `now` retires nothing (#305 F59, F48).
+ * handoff note its writer's older notes, in order. One dated more than
+ * HANDOFF_FUTURE_SKEW_MS after `now` retires nothing (#305 F59, F48), nor
+ * does a note `resolve` kept aside, as `resolve` wrote it; and none is
+ * retired (notesRetiredBy, #305 F111).
  */
 export function retiredByImport(dir: string, written: readonly ImportedReply[], now: number = Date.now()): string[] {
   const handoff = foldReplyKey(HANDOFF_KEY);
   const out = new Set<string>();
   for (const r of written) {
-    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS) continue;
+    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS || r.file.meta.keptAside === true) continue;
     const w = { key: r.key, name: r.name, created: r.file.meta.created, by: r.file.meta.by };
     if (r.file.type === 'verified') for (const n of verifiedRetiredBy(dir, w)) out.add(n);
     else if (r.file.type === 'note' && foldReplyKey(r.key) === handoff) for (const n of notesRetiredBy(dir, w)) out.add(n);

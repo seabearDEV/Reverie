@@ -493,6 +493,15 @@ describe('notesRetiredBy', () => {
     expect(notesRetiredBy(store, written(T0, { key: nfc, id: '000006' }))).toEqual([old]);
   });
 
+  it('never a note `resolve` kept aside; one that cannot be read, as before (#305 F111)', () => {
+    const name = replyFilename({ key: H, created: T0 - 2000, type: 'note', by: WHO, id: '00000c' });
+    plant(name, serializeReplyFile({ reply: 'the side not kept', type: 'note', meta: { created: T0 - 2000, by: WHO, keptAside: true } }));
+    const plain = replyFilename({ key: H, created: T0 - 1500, type: 'note', by: WHO, id: '00000d' });
+    plant(plain, serializeReplyFile({ reply: 'an older note', type: 'note', meta: { created: T0 - 1500, by: WHO } }));
+    const unread = at(T0 - 1000, { id: '00000e' });
+    expect(notesRetiredBy(store, written(T0))).toEqual([plain, unread].sort());
+  });
+
   it('never for unknown, which is no one in particular', () => {
     at(T0 - 1000, { by: 'unknown' });
     expect(notesRetiredBy(store, written(T0, { by: 'unknown' }))).toEqual([]);

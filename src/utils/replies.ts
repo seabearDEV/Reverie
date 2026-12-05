@@ -609,17 +609,28 @@ export function verifiedRetiredBy(dir: string, written: Pick<Reply, 'key' | 'nam
  * to the same thread (folded key) by the same writer that are strictly older
  * than `written`, in the order replies sort (time, then name). Strictly
  * older, so two notes written at once never take each other: the newer of
- * them stays. None for `unknown`, which is no one in particular. Names only;
- * no file is read.
+ * them stays. None for `unknown`, which is no one in particular. Chosen by
+ * name; then each one chosen is read, and a note `resolve` kept aside is
+ * never retired (#305 F111): it holds the side the user chose against,
+ * which no later note of its writer settles. One that cannot be read is
+ * retired, as before.
  */
 export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' | 'created' | 'by'>): string[] {
   if (written.by === UNKNOWN_COMMITTER) return [];
   const k = foldReplyKey(written.key);
   return replyNamesIn(dir)
     .filter(({ name, parts }) => parts.type === 'note' && parts.by === written.by && foldReplyKey(parts.key) === k
-      && byTime({ created: parts.created, name }, written) < 0)
+      && byTime({ created: parts.created, name }, written) < 0
+      && !storedKeptAside(dir, name, parts))
     .map(({ name }) => name)
     .sort();
+}
+
+/** #305 F111: is the stored reply `name` a note `resolve` kept aside? False when it cannot be read or is gone. */
+function storedKeptAside(dir: string, name: string, parts: ReplyName): boolean {
+  if (parts.type !== 'note') return false;
+  const r = readReply(path.join(dir, REPLIES_DIR, name), name, parts);
+  return r !== undefined && 'text' in r && r.keptAside === true;
 }
 
 /**
@@ -631,11 +642,14 @@ export function notesRetiredBy(dir: string, written: Pick<Reply, 'key' | 'name' 
  * `dir` or among `incoming`, in the order replies sort. Names only; no file
  * is read. A reply dated more than HANDOFF_FUTURE_SKEW_MS after `now`
  * supersedes nothing, and nothing supersedes it (#305 F59, F48): a clone can
- * ship one, and a write, dated now, would never retire it.
+ * ship one, and a write, dated now, would never retire it. Nor does a note
+ * `resolve` kept aside (`keptAside` among `incoming`; a stored handoff note
+ * is read to tell, #305 F111): it is never retired, and retires none, as
+ * `resolve` wrote it.
  */
 export function supersededOnArrival(
   dir: string | undefined,
-  incoming: readonly { name: string; parts: ReplyName }[],
+  incoming: readonly { name: string; parts: ReplyName; keptAside?: boolean }[],
   now: number = Date.now(),
 ): string[] {
   const handoff = foldReplyKey(HANDOFF_KEY);
@@ -645,8 +659,10 @@ export function supersededOnArrival(
     if (p.type === 'verified') return `v\0${k}`;
     return p.type === 'note' && k === handoff && p.by !== UNKNOWN_COMMITTER ? `n\0${k}\0${p.by}` : undefined;
   };
+  const stored = (dir === undefined ? [] : replyNamesIn(dir))
+    .filter(({ name, parts }) => !(groupOf(parts)?.startsWith('n\0') === true && storedKeptAside(dir!, name, parts)));
   const newest = new Map<string, { name: string; created: number }>();
-  for (const { name, parts } of [...(dir === undefined ? [] : replyNamesIn(dir)), ...incoming]) {
+  for (const { name, parts } of [...stored, ...incoming.filter(r => r.keptAside !== true)]) {
     const g = groupOf(parts);
     if (g === undefined) continue;
     const at = { name, created: parts.created };
@@ -654,8 +670,8 @@ export function supersededOnArrival(
     if (held === undefined || byTime(held, at) < 0) newest.set(g, at);
   }
   return incoming
-    .filter(({ name, parts }) => {
-      const g = groupOf(parts);
+    .filter(({ name, parts, keptAside }) => {
+      const g = keptAside === true ? undefined : groupOf(parts);
       return g !== undefined && newest.get(g)?.name !== name;
     })
     .map(({ name }) => name)
