@@ -410,6 +410,23 @@ describe('#305 F115: a value line holding a terminal control is spelled on every
     expect((JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: { ctl: Record<string, string> } }).entries.ctl.clear).toBe(value);
   }, SLOW_TEST_MS);
 
+  // A control spelled prints four bytes (`\x01`) for the one stored: a budget
+  // that counted a gist as stored would keep lines that do not fit.
+  it('the budget sheds by the bytes the page shows: a page of spelled gists stays within it', () => {
+    const file = path.join(root, 'imp-f115-budget.json');
+    fs.writeFileSync(file, JSON.stringify({ ctlb: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, c(1).repeat(150)])) }));
+    ok(['data', 'import', 'entries', file, '--merge', '-f']);
+    ok(['config', 'set', 'bootstrap_gist_chars', '160']);
+    const whole = rvr(['context']).stdout;
+    expect(whole).toContain(`ctlb.k0: $'${'\\x01'.repeat(150)}'`);
+    // 1,000 bytes short: the gists counted as stored (3 bytes less a control) would fit.
+    const budget = Buffer.byteLength(whole, 'utf8') - 1000;
+    ok(['config', 'set', 'bootstrap_max_response_bytes', String(budget)]);
+    const page = rvr(['context']).stdout;
+    expect(Buffer.byteLength(page, 'utf8')).toBeLessThanOrEqual(budget);
+    for (let i = 0; i < 12; i++) expect(page).toContain(`ctlb.k${i}: $'`);
+  }, SLOW_TEST_MS);
+
   it('the front page is sized as it prints: --size-only counts the bytes the page shows', () => {
     for (const tier of [[], ['--tier', 'full']]) {
       const page = rvr(['context', ...tier]).stdout;
