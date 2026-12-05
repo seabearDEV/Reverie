@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { loadConfig } from './config';
 import { isEncrypted } from './utils/crypto';
 import { interpolateFrom, type EntryStore } from './utils/interpolate';
-import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from './utils/wordWrap';
+import { VALUE_LINE_BREAK, interpretEscapes, shownValueLine, visibleLength, wordWrap } from './utils/wordWrap';
 import { getBinaryName } from './utils/binaryName';
 
 let _colorEnabled: boolean | null = null;
@@ -65,7 +65,8 @@ export function formatKeyValue(key: string, value: unknown, searchTerm?: string)
   const highlighted = (text: string): string => (searchTerm ? highlightMatch(text, searchTerm) : text);
   // #305 F54: the value's further lines (a carriage return breaks one too)
   // print indented two spaces, as indentValue gives them, also when wrapped.
-  const [first, ...rest] = String(displayValue).split(VALUE_LINE_BREAK);
+  // #305 F115: a line holding a terminal control spelled `$'…'`, before it is highlighted or wrapped.
+  const [first, ...rest] = String(displayValue).split(VALUE_LINE_BREAK).map(shownValueLine);
   const valueStr = highlighted(first);
 
   if (valueWidth < 20) {
@@ -348,7 +349,8 @@ export function formatTree(
         try { resolved = interpolateFrom(rawValue, from); } catch { /* use raw */ }
       }
       const masked = isEncrypted(rawValue) ? '[encrypted]' : (plain ? resolved : interpretEscapes(resolved));
-      const valueLines = masked.split(breakAtCr ? VALUE_LINE_BREAK : '\n');
+      // #305 F115: on a text surface (breakAtCr) a line holding a terminal control is spelled `$'…'`.
+      const valueLines = breakAtCr ? masked.split(VALUE_LINE_BREAK).map(shownValueLine) : masked.split('\n');
       const continuationPrefix = prefix + (isLast ? '    ' : '│   ') + '  ';
 
       if (valueLines.length > 1) {

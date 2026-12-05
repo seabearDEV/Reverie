@@ -218,10 +218,16 @@ export function indexEntryOf(value: string, cap: number): IndexEntry {
 }
 
 /** Display text for an index line (everything after `key: `, before the age tag). */
-export function formatIndexText(ix: IndexEntry): string {
-  if (!ix.truncated) return ix.gist;
+/**
+ * An index line's text: the gist, and what it leaves out. `shown` is how the
+ * page prints the gist (#305 F115: a text page spells a line holding a
+ * terminal control), applied before the `… [+NB]` that follows it; the bytes
+ * left out are counted from the gist as stored.
+ */
+export function formatIndexText(ix: IndexEntry, shown: (gist: string) => string = gist => gist): string {
+  if (!ix.truncated) return shown(ix.gist);
   const remaining = Math.max(0, ix.bytes - Buffer.byteLength(ix.gist, 'utf8'));
-  return `${ix.gist}… [+${formatBytes(remaining)}]`;
+  return `${shown(ix.gist)}… [+${formatBytes(remaining)}]`;
 }
 
 export function namespaceOf(key: string): string {
@@ -341,8 +347,8 @@ export function shrinkIndexToFitBudget(
   fixedOverheadBytes: number,
   budgetBytes: number,
   startChars: number,
-  /** The index text as the page prints it (#305 F54: a text page indents a value's further lines). */
-  render: (text: string) => string = text => text,
+  /** An index line's text as the page prints it (#305 F54: a text page indents a value's further lines; F115: spells a control). */
+  render: (entry: IndexEntry) => string = entry => formatIndexText(entry),
 ): ShrinkDecision {
   const next: Record<string, string> = { ...display };
   let projected = fixedOverheadBytes;
@@ -358,7 +364,7 @@ export function shrinkIndexToFitBudget(
     let changed = false;
     for (const k of keys) {
       const entry = entryAt(k, rung);
-      const text = render(formatIndexText(entry));
+      const text = render(entry);
       // Never lengthen a line: a short value rendered whole is cheaper than
       // its own "… [+12B]" marker, and stays whole.
       const saved = Buffer.byteLength(next[k], 'utf8') - Buffer.byteLength(text, 'utf8');

@@ -306,3 +306,117 @@ describe('#305 F103: a run\'s preview spells a line holding a control character'
     expect(fs.existsSync(made)).toBe(true);
   }, SLOW_TEST_MS);
 });
+
+// #305 F115: a stored value printed as stored on a text surface sent its
+// terminal controls to the terminal: a cloned store's value could clear the
+// screen, retitle the window, or write the clipboard (OSC 52) through the
+// front page, `get` and `find`. Owner rule: on the surfaces F54 reshapes, a
+// value's line that holds a terminal control (C0 but the tab, DEL, C1) is
+// shown spelled `$'…'`; -p, --json, --source and export stay byte-exact; a
+// format character (Cf) is left alone in a value; the front page's size
+// counts are the page's.
+describe('#305 F115: a value line holding a terminal control is spelled on every text surface', () => {
+  const c = (n: number) => String.fromCharCode(n);
+  const ESC = c(27);
+  const BEL = c(7);
+  const BS = c(92);
+  const OSC52 = `${ESC}]52;c;Zm9yZ2Vk${BEL}`;
+  /** Any control a text surface may not print: C0 but the tab and the newline, DEL, C1. */
+  const controlIn = (out: string): string | undefined => {
+    for (const ch of out) {
+      const n = ch.charCodeAt(0);
+      if ((n < 0x20 && n !== 9 && n !== 10) || (n >= 0x7f && n <= 0x9f)) return `U+${n.toString(16).padStart(4, '0')}`;
+    }
+    return undefined;
+  };
+
+  beforeEach(() => {
+    // conventions.* is pinned: in full on the default page; ctl.* an index line.
+    ok(['set', 'conventions.clip', `plain first\nsecond ${OSC52}\nthird plain`]);
+    ok(['set', 'ctl.clear', `clear${ESC}[2J${ESC}]0;title${BEL}`]);
+    ok(['set', 'ctl.csi', `a${c(0x9b)}2Jb`]);
+    ok(['set', 'ctl.del', `a${c(127)}b`]);
+    ok(['set', 'ctl.long', `${ESC}[2J ${'word '.repeat(60)}end\nmore`]);
+    ok(['set', 'ctl.tab', `a${c(9)}b`]);
+    ok(['set', 'ctl.cf', `a${String.fromCodePoint(0x202e)}b`]);
+    ok(['set', 'context.next_session', `post ${ESC}[2J`]);
+    fs.writeFileSync(path.join(root, 'imp-f115.json'), JSON.stringify({ ctl: { imp: `x${ESC}[2Jy` } }));
+  });
+
+  const cli: [string, string[]][] = [
+    ['get <key>', ['get', 'ctl.clear']],
+    ['get <namespace> -v', ['get', 'ctl', '-v']],
+    ['get -v (listing)', ['get', '-v']],
+    ['get -t -v (tree)', ['get', '-t', '-v']],
+    ['find', ['find', 'a']],
+    ['find -t', ['find', 'a', '-t']],
+    ['context (default tier)', ['context']],
+    ['context --tier full', ['context', '--tier', 'full']],
+    ['data import --preview', ['data', 'import', 'entries', '../imp-f115.json', '--merge', '--preview']],
+  ];
+
+  it.each(cli)('CLI %s prints no terminal control', (_name, args) => {
+    const r = rvr(args);
+    expect(controlIn(r.stdout + r.stderr), `${args.join(' ')}:\n${r.stdout}${r.stderr}`).toBeUndefined();
+  }, SLOW_TEST_MS);
+
+  const mcp: [string, string, Record<string, unknown>][] = [
+    ['reverie_get <key>', 'reverie_get', { key: 'ctl.clear' }],
+    ['reverie_get, values', 'reverie_get', { values: true }],
+    ['reverie_get, all scopes', 'reverie_get', { values: true, all: true }],
+    ['reverie_get, tree', 'reverie_get', { values: true, format: 'tree' }],
+    ['reverie_find', 'reverie_find', { query: 'a' }],
+    ['reverie_context', 'reverie_context', {}],
+    ['reverie_context tier full', 'reverie_context', { tier: 'full' }],
+  ];
+
+  it.each(mcp)('MCP %s prints no terminal control', async (_name, tool, args) => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = (await session.call(tool, args)).content.map(t => t.text).join('\n');
+    expect(controlIn(text), text).toBeUndefined();
+  }, SLOW_TEST_MS);
+
+  it('MCP reverie_import preview prints no terminal control', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const reply = await session.call('reverie_import', { data: fs.readFileSync(path.join(root, 'imp-f115.json'), 'utf8'), type: 'entries', merge: true, preview: true });
+    const text = reply.content.map(t => t.text).join('\n');
+    expect(text).toContain(`$'x${BS}x1b[2Jy'`);
+    expect(controlIn(text), text).toBeUndefined();
+  }, SLOW_TEST_MS);
+
+  it('the line that holds one is spelled, the value\'s other lines, a tab and a format character are not', () => {
+    expect(rvr(['get', 'ctl.clear']).stdout).toBe(`ctl.clear: $'clear${BS}x1b[2J${BS}x1b]0;title${BS}x07'\n`);
+    expect(rvr(['get', 'ctl.csi']).stdout).toBe(`ctl.csi: $'a${BS}xc2${BS}x9b2Jb'\n`);
+    expect(rvr(['get', 'ctl.del']).stdout).toBe(`ctl.del: $'a${BS}x7fb'\n`);
+    expect(rvr(['get', 'ctl.tab']).stdout).toBe(`ctl.tab: a${c(9)}b\n`);
+    expect(rvr(['get', 'ctl.cf']).stdout).toBe(`ctl.cf: a${String.fromCodePoint(0x202e)}b\n`);
+    const page = rvr(['context']).stdout;
+    expect(page).toContain(`conventions.clip: plain first\n  $'second ${BS}x1b]52;c;Zm9yZ2Vk${BS}x07'\n  third plain\n`);
+    // An index line's gist is spelled, its `… [+NB]` after the quotes.
+    expect(page).toMatch(/^ctl\.long: \$'\\x1b\[2J word word[^'\n]*'… \[\+\d+(\.\d+)?[KM]?B\]$/m);
+    // The handoff post.
+    expect(page).toContain(`\n  $'post ${BS}x1b[2J'\n`);
+  }, SLOW_TEST_MS);
+
+  it('exact output is unchanged: -p, --source, --json, context -p and --json, and export', () => {
+    const value = `clear${ESC}[2J${ESC}]0;title${BEL}`;
+    expect(rvr(['get', 'ctl.clear', '-p']).stdout).toBe(`${value}\n`);
+    expect(rvr(['get', 'ctl.clear', '-s']).stdout).toContain(value);
+    expect(JSON.parse(rvr(['get', 'ctl.clear', '--json']).stdout).result).toEqual({ 'ctl.clear': value });
+    expect(rvr(['context', '-p', '--tier', 'full']).stdout).toContain(`ctl.clear: ${value}\n`);
+    expect(JSON.stringify(JSON.parse(rvr(['context', '--tier', 'full', '--json']).stdout))).toContain(JSON.stringify(value));
+    const file = path.join(root, 'exp-f115.json');
+    ok(['data', 'export', 'entries', '-o', file]);
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: { ctl: Record<string, string> } }).entries.ctl.clear).toBe(value);
+  }, SLOW_TEST_MS);
+
+  it('the front page is sized as it prints: --size-only counts the bytes the page shows', () => {
+    for (const tier of [[], ['--tier', 'full']]) {
+      const page = rvr(['context', ...tier]).stdout;
+      const ctlBytes = page.split(/\n(?=\S)/).filter(block => block.startsWith('ctl.'))
+        .reduce((sum, block) => sum + Buffer.byteLength(`${block}\n`, 'utf8'), 0);
+      const report = JSON.parse(rvr(['context', ...tier, '--size-only', '--json']).stdout) as { result: { namespaces: { ns: string; bytes: number }[] } };
+      expect(report.result.namespaces.find(n => n.ns === 'ctl')?.bytes, tier.join(' ')).toBe(ctlBytes);
+    }
+  }, SLOW_TEST_MS);
+});

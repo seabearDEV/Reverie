@@ -7,7 +7,7 @@ import { UnreadableFile, bootstrapListed, bootstrapUnreadableLines, displayPath,
 import { isEncrypted } from '../utils/crypto';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
-import { indentValue } from '../utils/wordWrap';
+import { indentValue, shownValueLine, shownValueLines } from '../utils/wordWrap';
 import { HANDOFF_KEY, buildHandoffBanner, HandoffBanner, type HandoffNote } from '../utils/handoff';
 import { handoffStoreOf, isHandoffKey } from '../reply';
 import { shownReplyText, threadFor } from '../utils/threadView';
@@ -471,12 +471,16 @@ function handoffBannerOf(flat: Record<string, string>, meta: Record<string, numb
   gistChars: number, getHint: string, postKey: string, textPage: boolean): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
-    gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars))),
+    // #305 F115: on a text page the post's gist spells a line holding a terminal control, as an index line's does.
+    gist: (t, from) => (isEncrypted(t) ? ENCRYPTED_DISPLAY
+      : formatIndexText(indexEntryOf(t, gistChars), textPage && from === 'post' ? shownValueLines : undefined)),
     // #305 F58, F82: a leading note or post that holds ciphertext, masked as `get` masks it.
     show: shownReplyText,
     getHint,
     postKey,
     breakAtCr: textPage,
+    // #305 F115: a value: on a text page a line holding a terminal control is spelled `$'…'`.
+    ...(textPage && { postLine: shownValueLine }),
   });
 }
 
@@ -546,12 +550,15 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   // priority order.
   if (opts.tier !== 'full') {
     const ageTag = (k: string): string => getStalenessTag(k, opts.meta) + (Object.hasOwn(threads, k) ? formatReplyTag(threads[k]) : '');
-    // Sized as printed (#305 F54): a text page indents a value's further lines.
+    // Sized as printed (#305 F54): a text page indents a value's further
+    // lines, and spells one holding a terminal control (F115), an index
+    // line's gist before its `… [+NB]`.
     const shown = (text: string): string => (opts.textPage === true ? indentValue(text) : text);
+    const indexText = (ix: IndexEntry): string => (opts.textPage === true ? indentValue(formatIndexText(ix, shownValueLines)) : formatIndexText(ix));
     const display: Record<string, string> = {};
     for (const k of Object.keys(entries)) {
       if (Object.hasOwn(full, k)) display[k] = shown(full[k]);
-      else if (Object.hasOwn(index, k)) display[k] = shown(formatIndexText(index[k]));
+      else if (Object.hasOwn(index, k)) display[k] = indexText(index[k]);
     }
     const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
@@ -572,7 +579,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
 
     const demotion = demoteToFitBudget(
-      display, Object.keys(full), (k) => shown(formatIndexText(indexOf(fullRaw[k]))), ageTag, overhead, opts.budgetBytes, postKey);
+      display, Object.keys(full), (k) => indexText(indexOf(fullRaw[k])), ageTag, overhead, opts.budgetBytes, postKey);
     for (const k of demotion.demotedKeys) {
       index[k] = indexOf(fullRaw[k]);
       delete full[k];
@@ -582,7 +589,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     // Narrowed entries are written back into `index`: the lines and the JSON
     // index render from it, not from the sizing map.
     const shrink = shrinkIndexToFitBudget(
-      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars, shown);
+      demotion.display, Object.keys(index), (k, chars) => indexAt(entries[k], chars), ageTag, overhead, opts.budgetBytes, opts.gistChars, indexText);
     Object.assign(index, shrink.narrowed);
     gistChars = shrink.gistChars;
     if (gistChars !== opts.gistChars) {
@@ -647,13 +654,14 @@ export interface ContextLine {
   kind: 'full' | 'index';
 }
 
-export function contextLines(payload: ContextPayload, meta: Record<string, number>): ContextLine[] {
+/** `textPage`: an index line's gist spells a line holding a terminal control, before its `… [+NB]` (#305 F115); a full value is spelled by indentValue. */
+export function contextLines(payload: ContextPayload, meta: Record<string, number>, textPage = false): ContextLine[] {
   return payload.order.map(k => {
     const ageTag = getStalenessTag(k, meta);
     const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
     return Object.hasOwn(payload.full, k)
       ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
-      : { key: k, text: formatIndexText(payload.index[k]), ageTag, replyTag, kind: 'index' as const };
+      : { key: k, text: formatIndexText(payload.index[k], textPage ? shownValueLines : undefined), ageTag, replyTag, kind: 'index' as const };
   });
 }
 
@@ -821,7 +829,7 @@ export function computeContextSizes(
   };
   for (const [k, v] of Object.entries(full)) add(k, isEncrypted(v) ? ENCRYPTED_DISPLAY : v, 'full');
   for (const [k, v] of Object.entries(rest)) {
-    add(k, isEncrypted(v) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(v, gistChars)), 'index');
+    add(k, isEncrypted(v) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(v, gistChars), shownValueLines), 'index');
   }
   const budgetBytes = resolveBootstrapBudget();
   const totalEntries = Object.keys(full).length + Object.keys(rest).length;
@@ -1112,7 +1120,7 @@ export function showContext(options: ContextOptions = {}): void {
     console.log('');
   }
 
-  for (const line of contextLines(payload, meta)) {
+  for (const line of contextLines(payload, meta, !options.plain)) {
     if (options.plain) {
       console.log(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
     } else {

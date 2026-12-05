@@ -2233,7 +2233,7 @@ server.tool(
         lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }
 
-      for (const line of contextLines(payload, meta)) {
+      for (const line of contextLines(payload, meta, true)) {
         lines.push(`${line.key}: ${indentValue(line.text)}${line.ageTag}${line.replyTag}`);
       }
 

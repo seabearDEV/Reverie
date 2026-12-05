@@ -5,7 +5,7 @@ import { color } from '../formatting';
 import { buildKeyToAliasMap } from '../alias';
 import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
-import { VALUE_LINE_BREAK, interpretEscapes, visibleLength, wordWrap } from '../utils/wordWrap';
+import { VALUE_LINE_BREAK, interpretEscapes, shownValueLine, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
 import { printableName, quotedName } from '../utils/keyCollision';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
@@ -69,8 +69,9 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
     const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;   // #305 F21, as in displayKeys
     const confirmTag = confirmKeys.has(key.toLowerCase()) ? ` ${color.red('[confirm]')}` : '';
     const displayed = isEncrypted(value) ? '[encrypted]' : interpretEscapes(value);
-    // #305 F54: a carriage return breaks a line too, as in a thread.
-    const lines = displayed.split(exact ? '\n' : VALUE_LINE_BREAK);
+    // #305 F54: a carriage return breaks a line too, as in a thread; F115:
+    // a line holding a terminal control is spelled `$'…'`. Not under --source.
+    const lines = exact ? displayed.split('\n') : displayed.split(VALUE_LINE_BREAK).map(shownValueLine);
 
     const prefix = alias
       ? `${colorizedPath} ${color.blue('(' + alias + ')')}${confirmTag}:`
