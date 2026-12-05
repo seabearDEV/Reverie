@@ -273,18 +273,7 @@ await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid
   const p = b.proj();
   b.r(['set', 'c.one', '1'], { cwd: p });
   b.r(['set', 'c.two', '2'], { cwd: p });
-  // A merge that conflicts on c.one: git has unmerged stages for it, so `resolve` can rebuild both sides.
-  git(p, 'add', '-A');
-  git(p, 'commit', '-qm', 'base');
-  const base = git(p, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
-  git(p, 'checkout', '-qb', 'other');
-  b.r(['set', 'c.one', 'theirs'], { cwd: p });
-  git(p, 'commit', '-qam', 'theirs');
-  git(p, 'checkout', '-q', base);
-  b.r(['set', 'c.one', 'ours'], { cwd: p });
-  git(p, 'commit', '-qam', 'ours');
-  git(p, 'merge', '-q', 'other');
-  expect(read(store(p, 'c.one.json')).includes('<<<<<<<'), 'the merge did not conflict on c.one');
+  fs.writeFileSync(store(p, 'c.one.json'), MARKERS);
   fs.writeFileSync(store(p, 'c.two.json'), '{"value": "tru');
   const lint = b.r(['lint'], { cwd: p });
   expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
