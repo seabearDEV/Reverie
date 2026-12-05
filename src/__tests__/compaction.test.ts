@@ -255,6 +255,16 @@ describe('a store on disk', () => {
       expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true.');
     });
 
+    // #305 F23: a key starting with `-` would be read as an option, so it is
+    // named after `--`, the options before it; one starting with `=` is zsh's
+    // `=command` expansion, so it is quoted. As the other hints name a key.
+    it('a key starting with - is named after --, one starting with = is quoted', () => {
+      expect(foldDueNote('-x.y', 'project', 'cli')).toMatch(/ set --fold -- -x\.y <value>`\.$/);
+      expect(foldDueNote('-x.y', 'global', 'cli')).toMatch(/ set -G --fold -- -x\.y <value>`\.$/);
+      expect(foldDueNote('=k.y', 'project', 'cli')).toMatch(/ set '=k\.y' <value> --fold`\.$/);
+      expect(foldDueNote('a=b', 'project', 'cli')).toMatch(/ set a=b <value> --fold`\.$/);
+    });
+
     it('a post in the global store always names the global scope (review of #331, R2)', () => {
       // Outside a project a default-scope write is refused (#99); inside one it goes to the project's store.
       expect(foldDueNote('arch.api', 'global', 'cli')).toMatch(/ set -G arch\.api <value> --fold`\.$/);

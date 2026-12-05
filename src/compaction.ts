@@ -23,7 +23,7 @@ import { HANDOFF_KEY } from './utils/handoff';
 import { storedSpellingOf } from './utils/keyCollision';
 import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
 import { getBinaryName } from './utils/binaryName';
-import { displayPath } from './utils/unreadable';
+import { displayPath, keyCommand } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
@@ -112,11 +112,6 @@ export function threadFoldDue(key: string, replies: readonly Pick<Reply, 'type'>
   return isFoldDue(key, t, pinnedDecides ? pinnedPrefixesOf(scope) : []);
 }
 
-/** A key as a shell word: bare when it is plain, else single-quoted. */
-function shellWord(s: string): string {
-  return /^[A-Za-z0-9._:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
  * The line `get` prints under a thread due for a fold: what to do, with the
  * command. A post in the global store always names the global scope: inside
@@ -127,7 +122,8 @@ export function foldDueNote(key: string, store: 'project' | 'global', surface: '
   const global = store === 'global';
   const what = 'Due for a fold: rewrite the entry to take in what these replies settled, then ';
   return surface === 'cli'
-    ? `${what}\`${getBinaryName()} set${global ? ' -G' : ''} ${shellWord(key)} <value> --fold\`.`
+    // #305 F23: the key as the other hints name one (keyCommand): after `--` when it starts with `-`, quoted when with `=`.
+    ? `${what}\`${keyCommand(`${getBinaryName()} set${global ? ' -G' : ''}`, key, ' --fold', ' <value>')}\`.`
     : `${what}reverie_set it with fold: true${global ? ' and scope "global"' : ''}.`;
 }
 
