@@ -3,7 +3,7 @@ import { expandFlatKeys, flattenObject } from './objectPath';
 import { assertKeysWritable, keyTooLong } from './keyCollision';
 import { aliasHiding, assertAliasNamesFree, assertNoAliasHides, entryKeysIn, type StoreAliases } from './aliasNames';
 import { entryNamedBy } from './entryIdentity';
-import { StoreUnreadableError, unreadableCollisionRefusal, type UnreadableFile } from './unreadable';
+import { StoreUnreadableError, backupCopies, unreadableCollisionRefusal, type UnreadableFile } from './unreadable';
 import type { CodexData } from '../types';
 
 export interface ImportSections {
@@ -245,7 +245,8 @@ export function assertReplaceStorable(
     aliases: sections.aliases !== undefined && Object.keys(sections.aliases).length > 0,
     confirm: sections.confirm !== undefined && Object.keys(sections.confirm).length > 0,
   });
-  if (refused.length > 0 && !refused.some(f => f.reason === 'read')) throw new StoreUnreadableError(refused, 'write');
+  // #305 F113: unless the backup fails on one first (backupCopies), as before.
+  if (refused.length > 0 && refused.every(backupCopies)) throw new StoreUnreadableError(refused, 'write');
   // Step 3c: nor a key under or over an entry the store cannot read.
   const collision = unreadableCollisionRefusal(current.written, written);
   if (collision) throw collision;

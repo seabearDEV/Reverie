@@ -651,9 +651,9 @@ export function nameCollisionError(key: string, file: UnreadableFile): StoreUnre
  * ancestor or a descendant of an entry the store `sourceId` names cannot
  * read, as the write throws it. Scans that store first. Undefined when there
  * is none, when no such store is registered (a mocked store) or it cannot
- * be scanned (the write reports that), or when the entry's file cannot be
- * read at all: the backup fails on it first, as before. The write decides
- * again under the lock.
+ * be scanned (the write reports that), or when the backup cannot copy the
+ * entry's file (backupCopies): it fails on it first, as before. The write
+ * decides again under the lock.
  */
 export function unreadableCollisionRefusal(sourceId: string, keys: readonly string[]): StoreUnreadableError | undefined {
   const source = sources.get(sourceId);
@@ -667,10 +667,27 @@ export function unreadableCollisionRefusal(sourceId: string, keys: readonly stri
   }
   for (const key of keys) {
     for (const f of entries) {
-      if (keysCollide(key, f.key!)) return f.reason === 'read' ? undefined : nameCollisionError(key, f);
+      if (keysCollide(key, f.key!)) return backupCopies(f) ? nameCollisionError(key, f) : undefined;
     }
   }
   return undefined;
+}
+
+/**
+ * #305 F113: whether an automatic backup copies `f`, a file a write would
+ * refuse: one that does not parse, and a directory or a symbolic link in its
+ * place, so the refusal must come before the backup. Not a file the store
+ * cannot read at all (no read permission), on which the backup fails first
+ * (IO), as before.
+ */
+export function backupCopies(f: UnreadableFile): boolean {
+  if (f.reason !== 'read') return true;
+  try {
+    const st = fs.lstatSync(f.path);
+    return st.isDirectory() || st.isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -359,6 +359,44 @@ describe('data import', () => {
     }
   });
 
+  // A directory or a link in a file's place is refused by the write as a file
+  // that does not parse is, and the backup copies it: refused first too.
+  it('a replace refused for a store file that is not a regular one makes no backup and rotates none out, and reads as the write\'s refusal, CLI and reverie_import (#305 F113)', async () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    const inStore = (name: string) => path.join(dst, '.reverie', name);
+    fs.writeFileSync(inStore('_aliases.json'), '{broken');
+    fs.rmSync(inStore('_confirm.json'), { force: true });
+    fs.mkdirSync(inStore('_confirm.json'));
+    fs.mkdirSync(inStore('kk.json'));
+    fs.symlinkSync(out('imp-e.json'), inStore('zz2.json'));
+    fs.writeFileSync(inStore('zz3.json'), '{broken');
+    const refused = [
+      ['all', { aliases: { al: 'arch.api' }, confirm: { 'arch.api': true } }],   // beside a file that does not parse
+      ['confirm', { 'arch.api': true }],   // a directory
+      ['entries', { kk: 'v' }],   // a directory at an entry's file
+      ['entries', { zz2: { a: 'v' } }],   // under an entry that is a link (step 3c)
+      ['entries', { kk: 'v', zz3: { a: 'v' } }],   // both steps: the directory first, as the write asks them
+    ] as const;
+    const d = await server(dst);
+    for (const [type, body] of refused) {
+      const what = `${type} ${JSON.stringify(body)}`;
+      fs.writeFileSync(out('bad-f113r.json'), JSON.stringify(body));
+      // A merge makes no backup and reaches the write: its refusal is the write's own.
+      const write = json(['data', 'import', type, out('bad-f113r.json'), '-f', '--merge'], dst).error;
+      expect(write?.code, what).toBe('STORE_UNREADABLE');
+      expect(json(['data', 'import', type, out('bad-f113r.json'), '-f'], dst).error, what).toEqual(write);
+      expect(listed(backups), `cli ${what}`).toEqual(before);
+      const m = await d.call('reverie_import', { data: body, type, merge: false });
+      expect(m.isError, what).toBe(true);
+      expect(text(m), what).toContain(write!.message.split(': ')[0]);
+      expect(listed(backups), `mcp ${what}`).toEqual(before);
+    }
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;
