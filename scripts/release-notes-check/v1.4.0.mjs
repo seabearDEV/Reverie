@@ -143,6 +143,7 @@ function mcp(cwd, env, { roots, bin = NEW_BIN } = {}) {
   const waiting = new Map();
   let buf = '';
   let id = 0;
+  const stray = [];
   child.stdout.on('data', (d) => {
     buf += d;
     let i;
@@ -150,7 +151,7 @@ function mcp(cwd, env, { roots, bin = NEW_BIN } = {}) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
       let m;
-      try { m = JSON.parse(line); } catch { continue; }
+      try { m = JSON.parse(line); } catch { if (line.trim()) stray.push(line); continue; }
       if (m.method === 'roots/list' && m.id !== undefined) {
         const list = (roots ?? []).map((d) => ({ uri: `file://${d}`, name: path.basename(d) }));
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { roots: list } })}\n`);
@@ -177,6 +178,8 @@ function mcp(cwd, env, { roots, bin = NEW_BIN } = {}) {
     },
     async tools() { await ready; return (await send('tools/list', {})).result.tools.map((t) => t.name); },
     close() { child.stdin.end(); child.kill(); },
+    /** The stdout lines that were no JSON-RPC message. */
+    stray,
   };
 }
 
@@ -270,7 +273,18 @@ await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid
   const p = b.proj();
   b.r(['set', 'c.one', '1'], { cwd: p });
   b.r(['set', 'c.two', '2'], { cwd: p });
-  fs.writeFileSync(store(p, 'c.one.json'), MARKERS);
+  // A merge that conflicts on c.one: git has unmerged stages for it, so `resolve` can rebuild both sides.
+  git(p, 'add', '-A');
+  git(p, 'commit', '-qm', 'base');
+  const base = git(p, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  git(p, 'checkout', '-qb', 'other');
+  b.r(['set', 'c.one', 'theirs'], { cwd: p });
+  git(p, 'commit', '-qam', 'theirs');
+  git(p, 'checkout', '-q', base);
+  b.r(['set', 'c.one', 'ours'], { cwd: p });
+  git(p, 'commit', '-qam', 'ours');
+  git(p, 'merge', '-q', 'other');
+  expect(read(store(p, 'c.one.json')).includes('<<<<<<<'), 'the merge did not conflict on c.one');
   fs.writeFileSync(store(p, 'c.two.json'), '{"value": "tru');
   const lint = b.r(['lint'], { cwd: p });
   expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
@@ -672,15 +686,16 @@ await check('Refused: a name no key may have (INVALID_INPUT, one line): alias se
   if (OLD) expect(b.o(['--json', 'alias', 'set', '__proto__', 'k.a'], { cwd: p }).ecode === 'RUNTIME', '1.3.0 did not answer RUNTIME');
 });
 
-await check('Refused (#305): a key, alias name or flag holding a control character (INVALID_INPUT); 1.3.0 stored one', () => {
+await check('Refused (#305): a key, alias name or flag holding a control character, C1 included (INVALID_INPUT); 1.3.0 stored one', () => {
   const b = box('control-name');
   const p = b.proj();
   b.r(['set', 'k.ok', 'v'], { cwd: p });
   const NL = String.fromCharCode(10);
   const TAB = String.fromCharCode(9);
   const ESC = String.fromCharCode(27);
+  const CSI = String.fromCharCode(0x9b); // C1: a terminal escape on its own
   const before = fs.readdirSync(store(p, '')).sort().join();
-  for (const args of [['set', `x.a${NL}fake.line`, 'v'], ['set', `x.b${ESC}[2J`, 'v'], ['alias', 'set', `a${TAB}b`, 'k.ok'], ['set', 'k.ok', '-a', `a${NL}b`], ['copy', 'k.ok', `k.c${NL}d`]]) {
+  for (const args of [['set', `x.a${NL}fake.line`, 'v'], ['set', `x.b${ESC}[2J`, 'v'], ['set', `x.c${CSI}2J`, 'v'], ['alias', 'set', `a${CSI}b`, 'k.ok'], ['alias', 'set', `a${TAB}b`, 'k.ok'], ['set', 'k.ok', '-a', `a${NL}b`], ['copy', 'k.ok', `k.c${NL}d`]]) {
     const r = b.r(['--json', ...args], { cwd: p });
     expect(r.ecode === 'INVALID_INPUT', `${JSON.stringify(args)}: ${show(r)}`);
   }
@@ -690,6 +705,8 @@ await check('Refused (#305): a key, alias name or flag holding a control charact
     const o = b.o(['set', `x.a${NL}fake.line`, 'v'], { cwd: q });
     expect(o.code === 0 && fs.existsSync(store(q, `x.a${NL}fake.line.json`)), `1.3.0 did not store it: ${show(o)}`);
     expect(b.o(['get', `x.a${NL}fake.line`], { cwd: q }).out.split(NL).some((l) => l.startsWith('fake.line')), '1.3.0 did not print the key raw');
+    const c1 = b.o(['set', `x.c${CSI}2J`, 'v'], { cwd: q });
+    expect(c1.code === 0 && fs.existsSync(store(q, `x.c${CSI}2J.json`)), `1.3.0 did not store a C1 key: ${show(c1)}`);
   }
 });
 
@@ -717,6 +734,31 @@ await check('Security (#305): an alias\'s target or a typed name holding a contr
     expect(forged(ol), `1.3.0 did not print the target raw: ${show(ol)}`);
     const ot = b.o(['get', typedName], { cwd: q });
     expect(forged(ot), `1.3.0 did not print the typed name raw: ${show(ot)}`);
+  }
+});
+
+await check('Security (#305): a ${x:?message} guard\'s message and a reference name from a stored value are printed spelled $\'…\'; 1.3.0 printed them raw', () => {
+  const b = box('spelled-ref');
+  const ESC = String.fromCharCode(27);
+  const SOH = String.fromCharCode(1);
+  const BS = String.fromCharCode(92);
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'g.k', `\${nope:?bad${ESC}[2Jmsg}`], { cwd: p });
+    b[by](['set', 'cmd.y', `echo $(cmd.z${SOH})`], { cwd: p });
+    return p;
+  };
+  const p = world('p', 'r');
+  const guard = b.r(['get', 'g.k'], { cwd: p });
+  expect(guard.code === 1 && guard.err.includes(`$'bad${BS}x1b[2Jmsg'`) && !guard.err.includes(ESC), `get of a :? guard: ${show(guard)}`);
+  const ref = b.r(['run', 'cmd.y', '--yes'], { cwd: p });
+  expect(ref.code === 1 && ref.err.includes(`$'cmd.z${BS}x01' not found`) && !ref.err.includes(SOH), `run of a missing $(…): ${show(ref)}`);
+  if (OLD) {
+    const q = world('q', 'o');
+    const og = b.o(['get', 'g.k'], { cwd: q });
+    expect(og.err.includes(`bad${ESC}[2Jmsg`), `1.3.0 did not print the message raw: ${show(og)}`);
+    const or = b.o(['run', 'cmd.y', '--yes'], { cwd: q });
+    expect(or.err.includes(`"cmd.z${SOH}" not found`), `1.3.0 did not print the name raw: ${show(or)}`);
   }
 });
 
@@ -1058,6 +1100,44 @@ await check('Reads (#305): reverie_get fills in references in a listing and with
   }
 });
 
+await check('Reads (#305): a value line holding a terminal control is spelled $\'…\' by get, find, context and reverie_get; -p, --json, context -p and export keep it; 1.3.0 printed it raw', async () => {
+  const b = box('spelled-value');
+  const ESC = String.fromCharCode(27);
+  const BEL = String.fromCharCode(7);
+  const BS = String.fromCharCode(92);
+  const value = `top${'\n'}title${ESC}]0;T${BEL}x${'\n'}end`;
+  const spelled = `$'title${BS}x1b]0;T${BS}x07x'`;
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'project.k', value], { cwd: p });
+    return p;
+  };
+  const p = world('p', 'r');
+  for (const args of [['get', 'project.k'], ['find', 'title'], ['context']]) {
+    const res = b.r(args, { cwd: p });
+    expect(res.out.includes(spelled) && !res.out.includes(ESC) && res.out.includes('end'), `${args.join(' ')}: ${show(res)}`);
+  }
+  const raw = b.r(['get', 'project.k', '-p'], { cwd: p });
+  expect(raw.out === `${value}\n`, `get -p: ${show(raw)}`);
+  const j = b.r(['--json', 'get', 'project.k'], { cwd: p });
+  expect(j.json?.result?.['project.k'] === value, `get --json: ${show(j)}`);
+  const plain = b.r(['context', '-p'], { cwd: p });
+  expect(plain.out.includes(`title${ESC}]0;T${BEL}x`), `context -p: ${show(plain)}`);
+  const file = path.join(b.dir, 'e.json');
+  b.r(['data', 'export', 'entries', '-o', file], { cwd: p });
+  expect(read(file).includes(JSON.stringify(value).slice(1, -1)), 'export did not keep the value');
+  const s = mcp(p, b.env);
+  try {
+    const got = await s.call('reverie_get', { key: 'project.k' });
+    expect(got.text.includes(spelled) && !got.text.includes(ESC), `reverie_get: ${got.text.slice(0, 300)}`);
+  } finally { s.close(); }
+  if (OLD) {
+    const q = world('q', 'o');
+    const og = b.o(['get', 'project.k'], { cwd: q });
+    expect(og.out.includes(`title${ESC}]0;T${BEL}x`), `1.3.0 did not print the value raw: ${show(og)}`);
+  }
+});
+
 await check('Reads (#280): a global entry\'s references resolve in the global store only', () => {
   const b = box('global-refs');
   const p = b.proj();
@@ -1136,6 +1216,37 @@ await check('Reads (#305): a legacy .codexcli.json nearer than a .reverie/ is th
     expect(og.out.trim() === 'farther' && !fs.existsSync(store(o.sub, '')), `1.3.0 did not read the farther store: ${show(og)}`);
     b.o(['set', 'w.k', 'v'], { cwd: o.sub });
     expect(fs.existsSync(store(o.repo, 'w.k.json')) && fs.existsSync(path.join(o.sub, '.codexcli.json')), '1.3.0 did not write the farther store, or migrated the file');
+  }
+});
+
+await check('Reads (#305): a legacy .codexcli/ beside a .reverie symbolic link leaves no project; 1.3.0 failed with "Both … exist"', () => {
+  const b = box('legacy-dir-link');
+  /** <name>/.reverie holding top.x, and <name>/sub/.codexcli/ holding l.k beside a .reverie link to another directory. */
+  const world = (name, by) => {
+    const repo = b.proj(name, by);
+    b[by](['set', 'top.x', 'farther'], { cwd: repo });
+    const sub = path.join(repo, 'sub');
+    fs.mkdirSync(path.join(sub, '.codexcli'), { recursive: true });
+    fs.writeFileSync(path.join(sub, '.codexcli', 'l.k.json'), JSON.stringify({ value: 'legacy' }));
+    const elsewhere = path.join(b.dir, `${name}-elsewhere`);
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(sub, '.reverie'));
+    return { repo, sub };
+  };
+  const w = world('p', 'r');
+  b.r(['set', '-G', 'top.x', 'global'], { cwd: w.sub });
+  b.r(['set', '-G', 'g.cmd', 'echo hi'], { cwd: w.sub });
+  const got = b.r(['get', 'top.x', '-p'], { cwd: w.sub });
+  expect(got.out.trim() === 'global', `read: ${show(got)}`);
+  const write = b.r(['--json', 'set', 'w.k', 'v'], { cwd: w.sub });
+  expect(write.ecode === 'PROJECT_UNRESOLVED' && !fs.existsSync(store(w.repo, 'w.k.json')), `write: ${show(write)}`);
+  const run = b.r(['--json', 'run', 'g.cmd'], { cwd: w.sub });
+  expect(run.ecode === 'REQUIRES_CONFIRMATION', `run did not ask: ${show(run)}`);
+  expect(fs.existsSync(path.join(w.sub, '.codexcli', 'l.k.json')), 'the .codexcli/ was moved');
+  if (OLD) {
+    const o = world('old', 'o');
+    const og = b.o(['get', 'top.x'], { cwd: o.sub });
+    expect(og.code !== 0 && /Both .* exist/.test(og.out + og.err), `1.3.0 did not fail with "Both … exist": ${show(og)}`);
   }
 });
 
@@ -1364,6 +1475,38 @@ await check('Runs (#305): the $ line shows the command the run executes, though 
   }
 }, { only: () => (process.platform === 'win32' ? 'needs a FIFO' : null) });
 
+await check('Runs (#305): a run\'s preview shows a line holding a control, bidi or invisible character spelled $\'…\'; the JSON preview and what runs are unchanged; 1.3.0 printed it raw', () => {
+  const b = box('spelled-run');
+  const ESC = String.fromCharCode(27);
+  const RLO = String.fromCodePoint(0x202e);
+  const ZWSP = String.fromCodePoint(0x200b);
+  const BS = String.fromCharCode(92);
+  const hidden = `echo shown #${ESC}[2K`;
+  const world = (sub, by) => {
+    const p = b.proj(sub, by);
+    b[by](['set', 'cmd.esc', hidden], { cwd: p });
+    b[by](['set', 'cmd.bidi', `echo a${RLO}b`], { cwd: p });
+    b[by](['set', 'cmd.zw', `echo a${ZWSP}b`], { cwd: p });
+    return p;
+  };
+  const p = world('p', 'r');
+  const dry = b.r(['run', 'cmd.esc', '--dry'], { cwd: p });
+  expect(dry.out.includes(`$'echo shown #${BS}x1b[2K'`) && !dry.out.includes(ESC), `--dry: ${show(dry)}`);
+  for (const [key, bytes] of [['cmd.bidi', `${BS}xe2${BS}x80${BS}xae`], ['cmd.zw', `${BS}xe2${BS}x80${BS}x8b`]]) {
+    const d = b.r(['run', key, '--dry'], { cwd: p });
+    expect(d.out.includes(`$'echo a${bytes}b'`), `${key} --dry: ${show(d)}`);
+  }
+  const j = b.r(['--json', 'run', 'cmd.esc', '--dry'], { cwd: p });
+  expect(JSON.stringify(j.json?.result ?? {}).includes(JSON.stringify(hidden).slice(1, -1)), `--dry --json: ${show(j)}`);
+  const ran = b.r(['run', 'cmd.esc', '--yes'], { cwd: p });
+  expect(ran.code === 0 && ran.out.split('\n').includes('shown'), `run: ${show(ran)}`);
+  if (OLD) {
+    const q = world('q', 'o');
+    const od = b.o(['run', 'cmd.esc', '--dry'], { cwd: q });
+    expect(od.out.includes(hidden), `1.3.0 did not print it raw: ${show(od)}`);
+  }
+});
+
 await check('Runs (#243): an MCP confirm_token runs only what its preview showed', async () => {
   const b = box('token');
   const p = b.proj();
@@ -1377,6 +1520,27 @@ await check('Runs (#243): an MCP confirm_token runs only what its preview showed
     b.r(['set', '-f', 'tk.cmd', `touch ${mark}`], { cwd: p });
     const second = await s.call('reverie_run', { key: 'tk.cmd', confirm_token: token });
     expect(!fs.existsSync(mark) && /confirm_token/.test(second.text), `the changed command ran: ${second.text.slice(0, 300)}`);
+  } finally { s.close(); }
+});
+
+await check('Runs (#305): a confirm_token is refused when an alias the run looks up names another entry it reads', async () => {
+  const b = box('token-alias');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-97');
+  b.r(['set', 'tk.a', 'echo a'], { cwd: p });
+  b.r(['set', 'tk.b', 'echo b'], { cwd: p });
+  b.r(['alias', 'set', 'al', 'tk.a'], { cwd: p });
+  // The run reads tk.a and tk.b either way, so retargeting `al` changes no value it reads and no entry it reads.
+  b.r(['set', 'tk.main', `echo $(al) $(tk.a) $(tk.b) && touch ${mark}`, '--confirm'], { cwd: p });
+  const s = mcp(p, b.env);
+  try {
+    const first = await s.call('reverie_run', { key: 'tk.main' });
+    const token = /confirm_token: "([0-9a-f]+)"/.exec(first.text)?.[1];
+    expect(token, `no token: ${first.text.slice(0, 300)}`);
+    const re = b.r(['alias', 'set', 'al', 'tk.b'], { cwd: p });
+    expect(re.code === 0, `alias retarget: ${show(re)}`);
+    const second = await s.call('reverie_run', { key: 'tk.main', confirm_token: token });
+    expect(!fs.existsSync(mark) && /changed after that confirm_token was issued/.test(second.text) && /confirm_token/.test(second.text.replace(/changed after that confirm_token/, '')), `the token ran: ${second.text.slice(0, 400)}`);
   } finally { s.close(); }
 });
 
@@ -1656,6 +1820,25 @@ await check('Scripts: output past 64 KB reaches a reader that falls behind', () 
   if (OLD) {
     const was = late('./rvr-old get big.v -p -G | (sleep 1; cat)');
     expect(was.length < big.length + 1, `1.3.0 to a late reader: ${was.length} bytes, the whole value (the notes say it was cut)`);
+  }
+});
+
+await check('Scripts (#305): the MCP server writes only JSON-RPC messages to stdout; 1.3.0\'s reverie_set with alias wrote a line that is none', async () => {
+  const b = box('mcp-stdout');
+  const p = b.proj();
+  const s = mcp(p, b.env);
+  try {
+    const set = await s.call('reverie_set', { key: 'a.b', value: 'v', alias: 'ab' });
+    expect(!set.isError, `reverie_set: ${set.text.slice(0, 300)}`);
+    expect(s.stray.length === 0, `stdout lines that are no message: ${JSON.stringify(s.stray)}`);
+  } finally { s.close(); }
+  if (OLD) {
+    const q = b.proj('q', 'o');
+    const o = mcp(q, b.env, { bin: OLD });
+    try {
+      await o.call('reverie_set', { key: 'a.b', value: 'v', alias: 'ab' });
+      expect(o.stray.some((l) => /Alias 'ab' added/.test(l)), `1.3.0 wrote no such line: ${JSON.stringify(o.stray)}`);
+    } finally { o.close(); }
   }
 });
 
