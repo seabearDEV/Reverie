@@ -638,6 +638,28 @@ export function nameCollisionError(key: string, file: UnreadableFile): StoreUnre
 }
 
 /**
+ * #305 F113: the write's step 3c, asked before work of the caller's own (an
+ * import's backup): nameCollisionError for the first of `keys` that is an
+ * ancestor or a descendant of an entry the store `sourceId` names cannot
+ * read, as the write throws it. Scans that store first. Undefined when there
+ * is none, when no such store is registered (a mocked store), or when the
+ * entry's file cannot be read at all: the backup fails on it first, as
+ * before. The write decides again under the lock.
+ */
+export function unreadableCollisionRefusal(sourceId: string, keys: readonly string[]): StoreUnreadableError | undefined {
+  const source = sources.get(sourceId);
+  if (!source) return undefined;
+  source.refresh?.();
+  const entries = source.list().filter(f => f.kind === 'entry' && f.key !== undefined);
+  for (const key of keys) {
+    for (const f of entries) {
+      if (keysCollide(key, f.key!)) return f.reason === 'read' ? undefined : nameCollisionError(key, f);
+    }
+  }
+  return undefined;
+}
+
+/**
  * Can `key` and `other` not both be stored? True when one is an ancestor of
  * the other in the dotted-key tree, or when they differ only by case —
  * compared case-insensitively, as every key collision is (#216). The same

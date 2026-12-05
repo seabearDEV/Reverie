@@ -332,6 +332,33 @@ describe('data import', () => {
     ok(['data', 'import', 'aliases', out('empty-f113.json'), '-f'], dst);
   });
 
+  it('a replace refused for a key under or over an entry that does not parse makes no backup and rotates none out, CLI and reverie_import (#305 F113)', async () => {
+    ok(['config', 'set', 'max_backups', '1']);
+    ok(['data', 'import', 'entries', out('imp-e.json'), '-f'], dst);
+    const backups = path.join(dst, '.reverie.backups');
+    const before = listed(backups);
+    expect(before).toHaveLength(1);
+    // The write's step 3c: `zz.a` would land beside an unreadable `zz`, and `yy` over an unreadable `yy.b`.
+    fs.writeFileSync(path.join(dst, '.reverie', 'zz.json'), '{broken');
+    fs.writeFileSync(path.join(dst, '.reverie', 'yy.b.json'), '{broken');
+    const refused = [
+      [{ zz: { a: 'v' } }, /^Refusing to write 'zz\.a' under entry 'zz', which cannot be read \(the two cannot both exist\): .*zz\.json is not a valid store file/],
+      [{ yy: 'v' }, /^Refusing to write 'yy' over entry 'yy\.b', which cannot be read \(the two cannot both exist\): .*yy\.b\.json is not a valid store file/],
+    ] as const;
+    const d = await server(dst);
+    for (const [body, message] of refused) {
+      fs.writeFileSync(out('bad-f113c.json'), JSON.stringify(body));
+      const r = json(['data', 'import', 'entries', out('bad-f113c.json'), '-f'], dst);
+      expect(r.error?.code).toBe('STORE_UNREADABLE');
+      expect(r.error?.message).toMatch(message);
+      expect(listed(backups), 'cli').toEqual(before);
+      const m = await d.call('reverie_import', { data: body, type: 'entries', merge: false });
+      expect(m.isError).toBe(true);
+      expect(text(m)).toMatch(new RegExp(message.source.slice(1)));
+      expect(listed(backups), 'mcp').toEqual(before);
+    }
+  });
+
   it('a merge takes a reply whose post the store already holds', () => {
     const file = exported(out('imp-e.json'));
     delete (file.entries.arch as Record<string, unknown>).api;
