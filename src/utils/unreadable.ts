@@ -642,15 +642,21 @@ export function nameCollisionError(key: string, file: UnreadableFile): StoreUnre
  * import's backup): nameCollisionError for the first of `keys` that is an
  * ancestor or a descendant of an entry the store `sourceId` names cannot
  * read, as the write throws it. Scans that store first. Undefined when there
- * is none, when no such store is registered (a mocked store), or when the
- * entry's file cannot be read at all: the backup fails on it first, as
- * before. The write decides again under the lock.
+ * is none, when no such store is registered (a mocked store) or it cannot
+ * be scanned (the write reports that), or when the entry's file cannot be
+ * read at all: the backup fails on it first, as before. The write decides
+ * again under the lock.
  */
 export function unreadableCollisionRefusal(sourceId: string, keys: readonly string[]): StoreUnreadableError | undefined {
   const source = sources.get(sourceId);
   if (!source) return undefined;
-  source.refresh?.();
-  const entries = source.list().filter(f => f.kind === 'entry' && f.key !== undefined);
+  let entries: UnreadableFile[];
+  try {
+    source.refresh?.();
+    entries = source.list().filter(f => f.kind === 'entry' && f.key !== undefined);
+  } catch {
+    return undefined;   // a store that cannot be scanned: the write reports it
+  }
   for (const key of keys) {
     for (const f of entries) {
       if (keysCollide(key, f.key!)) return f.reason === 'read' ? undefined : nameCollisionError(key, f);
