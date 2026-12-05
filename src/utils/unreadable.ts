@@ -187,8 +187,8 @@ function conflictHint(f: UnreadableFile): string {
   const outside = !inWorkTree(path.dirname(f.path));
   const add = `\`${gitCommand('add', [f.path])}\``;
   // #305 F110: a file `resolve` cannot rebuild both sides of (outside a git
-  // work tree, markers that give no two valid files; in one, no unmerged
-  // stages or none valid): the way out its refusal gives, never `resolve`.
+  // work tree, markers that give no two valid files): the way out its
+  // refusal gives, never `resolve`.
   const cannot = rebuildRefusal(f, global);
   if (cannot !== undefined) return `\`resolve\` cannot rebuild both sides of it: ${cannot}`;
   if (f.kind === 'entry') {
@@ -252,11 +252,12 @@ function gitConflictHint(file: string): string {
  * merges no alias map, so there the fix is the way out conflictHint names;
  * a list with files on both sides of that line says which holds where.
  */
-function sharedConflictHint(files: UnreadableFile[]): string {
+function sharedConflictHint(files: UnreadableFile[], listed: readonly UnreadableFile[] = files): string {
   const bin = getBinaryName();
   const conflicted = files.filter(f => f.reason === 'conflict' && f.kind !== 'reply');
-  // #305 F110: a file `resolve` cannot rebuild gets the way out its refusal gives, after the rest.
-  const cannot = conflicted.flatMap(f => {
+  // #305 F110: a file `resolve` cannot rebuild gets the way out its refusal gives, after the rest;
+  // one the list leaves out (the bootstrap's `… and N more`) is not named.
+  const cannot = conflicted.filter(f => listed.includes(f)).flatMap(f => {
     const text = rebuildRefusal(f, inGlobalStore(f));
     return text !== undefined ? [{ f, said: `\`resolve\` cannot rebuild both sides of ${displayPath(f.path)}: ${text}` }] : [];
   });
@@ -327,11 +328,11 @@ function readHint(lead: string, it: string): string {
  * same kind of broken, one labelled line per kind when the list mixes them —
  * the git commands do nothing for a file that is merely invalid.
  */
-function sharedHints(files: UnreadableFile[]): string[] {
+function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] = files): string[] {
   // #305 F93: one file of a kind is "it", not "each".
   const each = (reason: UnreadableReason): string => (files.filter(f => f.reason === reason).length === 1 ? 'it' : 'each');
   const hints: [UnreadableReason, string, string][] = [
-    ['conflict', 'With conflict markers', sharedConflictHint(files)],
+    ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
     ['parse', 'Not a valid store file', restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
     ['read', 'Not a regular file', readHint(`Replace ${each('read')}`, 'it')],
   ];
@@ -476,7 +477,7 @@ export function bootstrapUnreadableLines(files: UnreadableFile[]): string[] {
     lines.push(`   ${what} — ${describeUnreadable(f)}`);
   }
   if (n > BOOTSTRAP_LIST_CAP) lines.push(`   … and ${n - BOOTSTRAP_LIST_CAP} more`);
-  for (const hint of sharedHints(files)) lines.push(`   ${hint}`);
+  for (const hint of sharedHints(files, bootstrapListed(files))) lines.push(`   ${hint}`);
   return lines;
 }
 
@@ -539,6 +540,10 @@ export function withoutShown(files: UnreadableFile[]): UnreadableFile[] {
  * cannot rebuild both sides of (undefined when it can). Every CLI and MCP
  * process loads it (index.ts through the commands, mcp-server.ts itself);
  * where nothing is registered (a module tested alone) the hints are as before.
+ * Asked outside a git work tree only, where the markers alone decide and no
+ * git runs: in one, a hint would ask git of each conflicted file, and a slow
+ * git, once, would turn it off for the rest of a long-lived server; there
+ * `resolve`'s own refusal names the way out.
  */
 let rebuildRefusalSource: ((f: UnreadableFile, global: boolean) => string | undefined) | undefined;
 
@@ -547,6 +552,7 @@ export function registerRebuildRefusal(source: (f: UnreadableFile, global: boole
 }
 
 function rebuildRefusal(f: UnreadableFile, global: boolean): string | undefined {
+  if (inWorkTree(path.dirname(f.path))) return undefined;
   try {
     return rebuildRefusalSource?.(f, global);
   } catch {

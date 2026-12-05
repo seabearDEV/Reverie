@@ -282,8 +282,9 @@ function noSidesText(file: UnreadableFile, why: NoSides, store: 'project' | 'glo
 /**
  * #305 F110: what `resolve` says of the conflicted entry or sidecar `f` when
  * it cannot rebuild both sides (noSidesText), from the decision readConflict
- * makes; undefined when it can, or when `f` is no such conflict. The
- * warnings name this instead of `resolve` for such a file.
+ * makes; undefined when it can, or when `f` is no such conflict. Outside a
+ * git work tree (the only place unreadable.ts asks), the warnings name this
+ * instead of `resolve` for such a file.
  */
 function rebuildRefusalOf(f: UnreadableFile, global: boolean): string | undefined {
   if (f.reason !== 'conflict') return undefined;
