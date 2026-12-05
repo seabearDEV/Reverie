@@ -1100,7 +1100,7 @@ await check('Reads (#305): reverie_get fills in references in a listing and with
   }
 });
 
-await check('Reads (#305): a value line holding a terminal control is spelled $\'…\' by get, find, context and reverie_get; -p, --json, context -p and export keep it; 1.3.0 printed it raw', async () => {
+await check('Reads (#305): a value line holding a terminal control is spelled $\'…\' by get, find, context and their MCP tools; -p, --json, --source, context -p and export leave it; 1.3.0 printed it raw', async () => {
   const b = box('spelled-value');
   const ESC = String.fromCharCode(27);
   const BEL = String.fromCharCode(7);
@@ -1121,15 +1121,19 @@ await check('Reads (#305): a value line holding a terminal control is spelled $\
   expect(raw.out === `${value}\n`, `get -p: ${show(raw)}`);
   const j = b.r(['--json', 'get', 'project.k'], { cwd: p });
   expect(j.json?.result?.['project.k'] === value, `get --json: ${show(j)}`);
-  const plain = b.r(['context', '-p'], { cwd: p });
-  expect(plain.out.includes(`title${ESC}]0;T${BEL}x`), `context -p: ${show(plain)}`);
+  for (const args of [['context', '-p'], ['get', 'project.k', '--source']]) {
+    const res = b.r(args, { cwd: p });
+    expect(res.out.includes(`title${ESC}]0;T${BEL}x`), `${args.join(' ')}: ${show(res)}`);
+  }
   const file = path.join(b.dir, 'e.json');
   b.r(['data', 'export', 'entries', '-o', file], { cwd: p });
   expect(read(file).includes(JSON.stringify(value).slice(1, -1)), 'export did not keep the value');
   const s = mcp(p, b.env);
   try {
-    const got = await s.call('reverie_get', { key: 'project.k' });
-    expect(got.text.includes(spelled) && !got.text.includes(ESC), `reverie_get: ${got.text.slice(0, 300)}`);
+    for (const [tool, args] of [['reverie_get', { key: 'project.k' }], ['reverie_find', { query: 'title' }], ['reverie_context', {}]]) {
+      const got = await s.call(tool, args);
+      expect(got.text.includes(spelled) && !got.text.includes(ESC), `${tool}: ${got.text.slice(0, 300)}`);
+    }
   } finally { s.close(); }
   if (OLD) {
     const q = world('q', 'o');
@@ -1475,7 +1479,7 @@ await check('Runs (#305): the $ line shows the command the run executes, though 
   }
 }, { only: () => (process.platform === 'win32' ? 'needs a FIFO' : null) });
 
-await check('Runs (#305): a run\'s preview shows a line holding a control, bidi or invisible character spelled $\'…\'; the JSON preview and what runs are unchanged; 1.3.0 printed it raw', () => {
+await check('Runs (#305): a run\'s preview shows a line holding a control, bidi or invisible character spelled $\'…\', over MCP too; the JSON preview and what runs are unchanged; 1.3.0 printed it raw', async () => {
   const b = box('spelled-run');
   const ESC = String.fromCharCode(27);
   const RLO = String.fromCodePoint(0x202e);
@@ -1498,6 +1502,11 @@ await check('Runs (#305): a run\'s preview shows a line holding a control, bidi 
   }
   const j = b.r(['--json', 'run', 'cmd.esc', '--dry'], { cwd: p });
   expect(JSON.stringify(j.json?.result ?? {}).includes(JSON.stringify(hidden).slice(1, -1)), `--dry --json: ${show(j)}`);
+  const s = mcp(p, b.env);
+  try {
+    const md = await s.call('reverie_run', { key: 'cmd.esc', dry: true });
+    expect(md.text.includes(`$'echo shown #${BS}x1b[2K'`) && !md.text.includes(ESC), `reverie_run dry: ${md.text.slice(0, 300)}`);
+  } finally { s.close(); }
   const ran = b.r(['run', 'cmd.esc', '--yes'], { cwd: p });
   expect(ran.code === 0 && ran.out.split('\n').includes('shown'), `run: ${show(ran)}`);
   if (OLD) {
