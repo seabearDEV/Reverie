@@ -363,6 +363,19 @@ describe('superseded replies on import (#305 F59)', () => {
     expect(retiredByImport(store, [skew], T0 + 4 * HOUR - 5 * 60_000 - 1)).toEqual([]);
   });
 
+  // #305 F111: what `resolve` kept aside is a note; the mark on another reply is not honored.
+  it('a verified reply marked keptAside supersedes and retires as any verified reply does (#305 F111)', () => {
+    const marked = (key: string, hours: number) => {
+      const r = brought(key, hours, 'verified');
+      return { ...r, file: { ...r.file, meta: { ...r.file.meta, keptAside: true as const } } };
+    };
+    const v = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
+    expect(retiredByImport(store, [marked('arch.api', 2)])).toEqual([v]);
+    at(store, 'arch.db', 2, 'verified', 'kory-3fa2');
+    const older = marked('arch.db', 1);
+    expect(repliesArriving(store, [older]).superseded).toEqual([older.name]);
+  });
+
   it('only a reply written retires: one the store has, or one it could not write, does not', () => {
     const older = at(store, 'arch.api', 1, 'verified', 'kory-3fa2');
     const had = at(store, 'arch.api', 2, 'verified');   // a leftover pair: the import does not tidy it

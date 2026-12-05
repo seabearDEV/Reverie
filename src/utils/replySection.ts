@@ -249,7 +249,7 @@ export function repliesArriving(dir: string | undefined, replies: readonly Impor
   if (replies.length === 0) return { write: [], superseded: [] };
   const fresh = new Set(repliesToAdd(dir, replies));
   const superseded = supersededOnArrival(dir, replies.map(r => ({
-    name: r.name, parts: parseReplyFilename(r.name)!, keptAside: r.file.meta.keptAside === true,
+    name: r.name, parts: parseReplyFilename(r.name)!, keptAside: keptAsideNote(r),
   })))
     .filter(n => fresh.has(n));
   const skip = new Set(superseded);
@@ -269,12 +269,17 @@ export function retiredByImport(dir: string, written: readonly ImportedReply[], 
   const handoff = foldReplyKey(HANDOFF_KEY);
   const out = new Set<string>();
   for (const r of written) {
-    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS || r.file.meta.keptAside === true) continue;
+    if (r.file.meta.created - now > HANDOFF_FUTURE_SKEW_MS || keptAsideNote(r)) continue;
     const w = { key: r.key, name: r.name, created: r.file.meta.created, by: r.file.meta.by };
     if (r.file.type === 'verified') for (const n of verifiedRetiredBy(dir, w)) out.add(n);
     else if (r.file.type === 'note' && foldReplyKey(r.key) === handoff) for (const n of notesRetiredBy(dir, w)) out.add(n);
   }
   return [...out].sort();
+}
+
+/** #305 F111: a note `resolve` kept aside. The mark on another type of reply is not honored. */
+function keptAsideNote(r: ImportedReply): boolean {
+  return r.file.type === 'note' && r.file.meta.keptAside === true;
 }
 
 /** What an import did to the replies once its store write committed. */
