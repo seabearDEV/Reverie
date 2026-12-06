@@ -106,7 +106,7 @@ export function keyCommand(cmd: string, key: string, opts = '', rest = ''): stri
 export function gitCommand(verb: string, files: string[]): string {
   const dir = path.dirname(files[0]);
   if (cwdOutsideWorkTree(dir)) {
-    return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => shellWord(`./${path.relative(dir, f)}`)).join(' ')}`;
+    return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => gitPath(`./${path.relative(dir, f)}`)).join(' ')}`;
   }
   return `git ${verb} ${files.map(f => gitPath(displayPath(f))).join(' ')}`;
 }
@@ -115,9 +115,12 @@ export function gitCommand(verb: string, files: string[]): string {
  * `p` as one word that git reads as that path, from inside the store
  * directory too: `./-…` for one it would read as an option (#305 R2), and
  * `./:…` for one it would read as pathspec magic, `:x.json` being `x.json`,
- * another entry's file (F118).
+ * another entry's file (F118). Git matches a wildcard itself, quoted or not,
+ * so a path holding one is named `:(literal)…`: `a*.json` is `ab.json` too
+ * (F123).
  */
 function gitPath(p: string): string {
+  if (/[*?[\\]/.test(p)) return shellWord(`:(literal)${p}`);
   return shellWord(/^[-:]/.test(p) ? `./${p}` : p);
 }
 

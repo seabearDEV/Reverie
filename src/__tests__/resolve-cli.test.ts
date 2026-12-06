@@ -836,7 +836,7 @@ describe('the commands the hints print run as printed', () => {
    * rm it prints). Each printed command is run there; `others`, entries git
    * could take the paths for, have uncommitted changes and must keep them.
    */
-  const touchesOnly = (key: string, gone: string, others: string[], cwd: () => string) => {
+  const touchesOnly = (key: string, gone: string, others: string[], cwd: () => string, extra: Record<string, string> = {}) => {
     merge(() => { putRaw(`${key}.json`, '{"value": "base"'); for (const k of [gone, ...others]) put(k, 'base', T0); },
       () => { putRaw(`${key}.json`, '{"value": "feat"'); put(gone, 'feat', T0 + HOUR); },
       () => { putRaw(`${key}.json`, '{"value": "main"'); fs.rmSync(path.join(store(), `${gone}.json`)); });
@@ -844,7 +844,7 @@ describe('the commands the hints print run as printed', () => {
       const r = spawnSync('sh', ['-c', cmd], { cwd: cwd(), env: env() });
       expect(r.status, `${cmd}: ${r.stderr.toString()}`).toBe(0);
     };
-    const printed = (k: string) => commands(json(['resolve', '--keep', 'ours', '--', k], cwd()).error!.message).filter(c => c.startsWith('git '));
+    const printed = (k: string) => commands(json(['resolve', '--keep', 'ours', '--', k], cwd(), extra).error!.message).filter(c => c.startsWith('git '));
     const [checkout, add] = printed(key);
     const rm = printed(gone).find(c => / rm /.test(c))!;
     // `git rm` refuses a changed file, so the others are clean for it.
@@ -865,6 +865,26 @@ describe('the commands the hints print run as printed', () => {
   it('a key starting with :, from inside the store: git touches its file alone (#305 F118)', () => {
     expect(touchesOnly(':x', ':d', ['x', 'd'], store)).toEqual({
       checkout: 'git checkout --ours -- ./:x.json', add: 'git add ./:x.json', rm: 'git rm ./:d.json',
+    });
+  });
+
+  // #305 F123: git matches `*`, `?` and `[…]` in a path itself, quoted or not: `a*.json` is `ab.json` too.
+  it('a key holding *, ? or [: git touches its file alone, from the project (#305 F123)', () => {
+    expect(touchesOnly('a*', 'd*', ['ab', 'db'], () => proj)).toEqual({
+      checkout: "git checkout --ours -- ':(literal).reverie/a*.json'", add: "git add ':(literal).reverie/a*.json'", rm: "git rm ':(literal).reverie/d*.json'",
+    });
+  });
+
+  it('a key holding *, ? or [: git touches its file alone, from inside the store (#305 F123)', () => {
+    expect(touchesOnly('a?', '-d[b]', ['ab', '-db'], store)).toEqual({
+      checkout: "git checkout --ours -- ':(literal)a?.json'", add: "git add ':(literal)a?.json'", rm: "git rm ':(literal)-d[b].json'",
+    });
+  });
+
+  it('a key holding *, ? or [: git touches its file alone, from outside the work tree (#305 F123)', () => {
+    expect(touchesOnly('a*', 'd*', ['ab', 'db'], () => root, { RVR_PROJECT: proj })).toEqual({
+      checkout: "git -C proj/.reverie checkout --ours -- ':(literal)./a*.json'", add: "git -C proj/.reverie add ':(literal)./a*.json'",
+      rm: "git -C proj/.reverie rm ':(literal)./d*.json'",
     });
   });
 

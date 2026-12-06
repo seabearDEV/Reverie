@@ -668,6 +668,11 @@ describe('messages', () => {
     expect(hint).toContain('its `checkout --ours -- ./:x.json` (or `--theirs`)');
   });
 
+  // #305 F123: git matches a wildcard in a path itself: named literally, outside a work tree too.
+  it('outside a work tree, a path holding a wildcard is named :(literal)… in the checkout', () => {
+    expect(resolutionHint({ ...entry, key: 'a*', path: '/repo/.reverie/a*.json' })).toContain("its `checkout --ours -- ':(literal)/repo/.reverie/a*.json'` (or `--theirs`)");
+  });
+
   it('a warning says what the store is doing without the file', () => {
     expect(unreadableWarning(entry)).toContain("entry 'context.next_session' is not being read");
     expect(unreadableWarning(aliases)).toContain('no aliases are being read');
