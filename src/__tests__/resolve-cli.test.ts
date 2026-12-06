@@ -888,6 +888,23 @@ describe('the commands the hints print run as printed', () => {
     });
   });
 
+  it('a key holding a wildcard: the history command lists the commits of its file alone (#305 F123)', () => {
+    const commit = (m: string) => { git(['add', '-A']); git(['commit', '-qm', m]); };
+    put('a*', 'one', T0);
+    put('ab', 'one', T0);
+    commit('both');
+    put('ab', 'two', T0 + HOUR);
+    commit('ab only');
+    putRaw('a*.json', '<<<<<<< HEAD\n{"value": "x"}\n=======\n{"value": "y"}\n>>>>>>> feat\n');
+    const [log, show] = commands(json(['resolve', 'a*']).error!.message);
+    expect(log).toBe("git -C .reverie log --oneline HEAD -- ':(literal)./a*.json'");
+    const listed = sh(log, proj).stdout.toString();
+    expect(listed).toContain(' both');
+    expect(listed).not.toContain('ab only');
+    // `<commit>:<path>` is a path, not a pattern: named as it is.
+    expect(show).toBe("git -C .reverie show <commit>:'./a*.json'");
+  });
+
   // #305 R1: from a repository nested in the store's work tree (a submodule,
   // a clone under vendor/), git finds that repository and refuses the
   // store's paths: `git -C` the store there too.

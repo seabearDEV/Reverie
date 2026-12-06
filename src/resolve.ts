@@ -34,7 +34,7 @@ import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import {
-  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, listUnreadableFiles, registerRebuildRefusal,
+  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, gitPath, listUnreadableFiles, registerRebuildRefusal,
   resolutionHint, shellWord, type UnreadableFile,
 } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
@@ -251,11 +251,13 @@ function noSidesText(file: UnreadableFile, why: NoSides, store: 'project' | 'glo
     // reached through a link is in git only from inside it (#338 E1, E3).
     const git = `git -C ${shellWord(displayRel(path.dirname(p)))}`;
     const name = shellWord(`./${path.basename(p)}`);
+    // #305 F123: `log` takes a pattern, `show <commit>:` a path.
+    const only = gitPath(`./${path.basename(p)}`);
     // #305 F94: the other side's ref only when git has it; naming one it does not have exits 128.
     const head = inProgressHead(path.dirname(p));
     const log = head !== undefined
-      ? `\`${git} log --oneline HEAD ${head} -- ${name}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
-      : `\`${git} log --oneline HEAD -- ${name}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
+      ? `\`${git} log --oneline HEAD ${head} -- ${only}\` lists both sides' commits (${IN_PROGRESS[head]} is in progress)`
+      : `\`${git} log --oneline HEAD -- ${only}\` lists the commits that changed it (no merge, rebase or cherry-pick is in progress)`;
     // #305 R5: a confirmation list keeps both sides: one side alone drops the other's flags, and those entries run unasked.
     const take = kind === 'confirm'
       ? 'take both sides from git\'s history, never from the markers, and keep every `"<key>": true` line either holds'

@@ -119,7 +119,7 @@ export function gitCommand(verb: string, files: string[]): string {
  * so a path holding one is named `:(literal)…`: `a*.json` is `ab.json` too
  * (F123).
  */
-function gitPath(p: string): string {
+export function gitPath(p: string): string {
   if (/[*?[\\]/.test(p)) return shellWord(`:(literal)${p}`);
   return shellWord(/^[-:]/.test(p) ? `./${p}` : p);
 }
