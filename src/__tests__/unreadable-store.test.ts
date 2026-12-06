@@ -659,6 +659,15 @@ describe('messages', () => {
     expect(inside).toContain(`\`${bin} resolve --keep ours -- -x.y\` (or \`theirs\`)`);
   });
 
+  // #305 F118: the version control that tracks the store is git too, and `--` does not stop `:` magic.
+  it('outside a work tree, a path starting with : is named ./:… in the checkout', () => {
+    const inStore = fs.realpathSync(dir);
+    vi.spyOn(process, 'cwd').mockReturnValue(inStore);
+    const hint = resolutionHint({ ...entry, key: ':x', path: path.join(inStore, ':x.json') });
+    vi.restoreAllMocks();
+    expect(hint).toContain('its `checkout --ours -- ./:x.json` (or `--theirs`)');
+  });
+
   it('a warning says what the store is doing without the file', () => {
     expect(unreadableWarning(entry)).toContain("entry 'context.next_session' is not being read");
     expect(unreadableWarning(aliases)).toContain('no aliases are being read');

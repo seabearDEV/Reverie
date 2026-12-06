@@ -830,6 +830,44 @@ describe('the commands the hints print run as printed', () => {
     expect(fs.existsSync(path.join(store(), '-x.y.json'))).toBe(false);
   });
 
+  /**
+   * `resolve` run in `cwd` on `key`, whose conflict git's stages cannot settle
+   * (the checkout and add it prints), and on `gone`, deleted on one side (the
+   * rm it prints). Each printed command is run there; `others`, entries git
+   * could take the paths for, have uncommitted changes and must keep them.
+   */
+  const touchesOnly = (key: string, gone: string, others: string[], cwd: () => string) => {
+    merge(() => { putRaw(`${key}.json`, '{"value": "base"'); for (const k of [gone, ...others]) put(k, 'base', T0); },
+      () => { putRaw(`${key}.json`, '{"value": "feat"'); put(gone, 'feat', T0 + HOUR); },
+      () => { putRaw(`${key}.json`, '{"value": "main"'); fs.rmSync(path.join(store(), `${gone}.json`)); });
+    const run = (cmd: string) => {
+      const r = spawnSync('sh', ['-c', cmd], { cwd: cwd(), env: env() });
+      expect(r.status, `${cmd}: ${r.stderr.toString()}`).toBe(0);
+    };
+    const printed = (k: string) => commands(json(['resolve', '--keep', 'ours', '--', k], cwd()).error!.message).filter(c => c.startsWith('git '));
+    const [checkout, add] = printed(key);
+    const rm = printed(gone).find(c => / rm /.test(c))!;
+    // `git rm` refuses a changed file, so the others are clean for it.
+    run(rm);
+    for (const k of others) expect(fs.existsSync(path.join(store(), `${k}.json`)), `${rm} deleted ${k}`).toBe(true);
+    for (const k of others) put(k, 'uncommitted', T0 + 3 * HOUR);
+    const before = others.map(k => read(`${k}.json`));
+    run(checkout);
+    expect(others.map(k => read(`${k}.json`)), checkout).toEqual(before);
+    expect(read(`${key}.json`)).toBe('{"value": "main"');
+    run(add);
+    expect(git(['ls-files', '-u'])).toBe('');
+    expect(git(['diff', '--cached', '--name-only']), add).toBe('');
+    return { checkout, add, rm };
+  };
+
+  // #305 F118: git reads a path starting with `:` as pathspec magic: `:x.json` is `x.json`, another entry's file.
+  it('a key starting with :, from inside the store: git touches its file alone (#305 F118)', () => {
+    expect(touchesOnly(':x', ':d', ['x', 'd'], store)).toEqual({
+      checkout: 'git checkout --ours -- ./:x.json', add: 'git add ./:x.json', rm: 'git rm ./:d.json',
+    });
+  });
+
   // #305 R1: from a repository nested in the store's work tree (a submodule,
   // a clone under vendor/), git finds that repository and refuses the
   // store's paths: `git -C` the store there too.

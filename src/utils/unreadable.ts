@@ -108,8 +108,17 @@ export function gitCommand(verb: string, files: string[]): string {
   if (cwdOutsideWorkTree(dir)) {
     return `git -C ${shellWord(displayPath(dir))} ${verb} ${files.map(f => shellWord(`./${path.relative(dir, f)}`)).join(' ')}`;
   }
-  // #305 R2: a path git would read as an option, from inside the store directory, as `./-…`.
-  return `git ${verb} ${files.map(f => shellWord(displayPath(f).startsWith('-') ? `./${displayPath(f)}` : displayPath(f))).join(' ')}`;
+  return `git ${verb} ${files.map(f => gitPath(displayPath(f))).join(' ')}`;
+}
+
+/**
+ * `p` as one word that git reads as that path, from inside the store
+ * directory too: `./-…` for one it would read as an option (#305 R2), and
+ * `./:…` for one it would read as pathspec magic, `:x.json` being `x.json`,
+ * another entry's file (F118).
+ */
+function gitPath(p: string): string {
+  return shellWord(/^[-:]/.test(p) ? `./${p}` : p);
 }
 
 /**
@@ -238,7 +247,7 @@ export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', ke
  * else by hand.
  */
 export function outsideWorkTreeWayOut(kind: 'entry' | 'aliases' | 'reply', key: string | undefined, global: boolean, p: string): string {
-  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${shellWord(p)}\` (or \`--theirs\`), `
+  return `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${gitPath(p)}\` (or \`--theirs\`), `
     + `then its \`add\`; with none, ${byHandWayOut(kind, key, global)}`;
 }
 
