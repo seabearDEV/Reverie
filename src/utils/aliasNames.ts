@@ -18,7 +18,7 @@
 import { hasProjectStore, loadEntries } from '../store';
 import type { CodexData } from '../types';
 import { flattenObject } from './objectPath';
-import { KeyCollisionError } from './keyCollision';
+import { KeyCollisionError, printableName, quotedName } from './keyCollision';
 import { entryNamedBy, entryOpenedBy } from './entryIdentity';
 import { listUnreadableFiles } from './unreadable';
 import { aliasTarget } from './nameResolver';
@@ -153,8 +153,9 @@ export function aliasesOverEntries(
 /** What `get`, `run`, the bootstrap and an import say about such a pair. */
 export function aliasOverEntryMessage(p: AliasOverEntry): string {
   const entry = p.entry === p.alias ? 'an entry' : `the entry '${p.entry}'`;
-  return `'${p.alias}' is a ${p.aliasStore} alias (-> ${p.target}) and also names ${entry} in the ${p.entryStore} store. `
-    + `An alias is looked up before an entry, so '${p.alias}' means '${p.target}', and that entry cannot be reached by this name. `
+  // #305 F83: a target holding a control character, spelled `$'…'`.
+  return `'${p.alias}' is a ${p.aliasStore} alias (-> ${printableName(p.target)}) and also names ${entry} in the ${p.entryStore} store. `
+    + `An alias is looked up before an entry, so '${p.alias}' means ${quotedName(p.target)}, and that entry cannot be reached by this name. `
     + `Remove the alias, or give it another name (\`alias rename\`).`;
 }
 

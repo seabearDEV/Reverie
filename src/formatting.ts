@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { loadConfig } from './config';
 import { isEncrypted } from './utils/crypto';
 import { interpolateFrom, type EntryStore } from './utils/interpolate';
-import { interpretEscapes, visibleLength, wordWrap } from './utils/wordWrap';
+import { VALUE_LINE_BREAK, interpretEscapes, shownValueLine, visibleLength, wordWrap } from './utils/wordWrap';
 import { getBinaryName } from './utils/binaryName';
 
 let _colorEnabled: boolean | null = null;
@@ -62,8 +62,12 @@ export function formatKeyValue(key: string, value: unknown, searchTerm?: string)
   const termWidth = process.stdout.columns || 80;
   const prefixWidth = visibleLength(prefix) + 1; // +1 for the space
   const valueWidth = termWidth - prefixWidth;
-  const rawValueStr = String(displayValue);
-  const valueStr = searchTerm ? highlightMatch(rawValueStr, searchTerm) : rawValueStr;
+  const highlighted = (text: string): string => (searchTerm ? highlightMatch(text, searchTerm) : text);
+  // #305 F54: the value's further lines (a carriage return breaks one too)
+  // print indented two spaces, as indentValue gives them, also when wrapped.
+  // #305 F115: a line holding a terminal control spelled `$'…'`, before it is highlighted or wrapped.
+  const [first, ...rest] = String(displayValue).split(VALUE_LINE_BREAK).map(shownValueLine);
+  const valueStr = highlighted(first);
 
   if (valueWidth < 20) {
     console.log(`${prefix} ${valueStr}`);
@@ -77,6 +81,11 @@ export function formatKeyValue(key: string, value: unknown, searchTerm?: string)
         console.log(`${indent}${wrapped[i]}`);
       }
     }
+  }
+  const restWidth = termWidth - 2;
+  for (const line of rest) {
+    const pieces = line === '' ? [''] : restWidth < 20 ? [highlighted(line)] : wordWrap(highlighted(line), restWidth);
+    for (const piece of pieces) console.log(piece === '' ? '' : `  ${piece}`);
   }
 }
 
@@ -288,7 +297,9 @@ export function showExamples(): void {
  * Build a tree-formatted string from nested data.
  * When colorize is omitted it defaults to the user's color setting.
  * `from`: the store the data was read from, where the values' references
- * resolve (#280).
+ * resolve (#280). `breakAtCr` (#305 F54): a carriage return in a value
+ * breaks a line as a newline does; not under -p or --source, which keep the
+ * value's own line breaks.
  */
 export function formatTree(
   data: Record<string, unknown>,
@@ -303,6 +314,7 @@ export function formatTree(
   maxDepth?: number,
   currentDepth = 1,
   from: EntryStore = 'project',
+  breakAtCr = !plain && !source,
 ): string {
   const colorEnabled = colorize ?? isColorEnabled();
   const lines: string[] = [];
@@ -317,14 +329,16 @@ export function formatTree(
 
     const fullPath = path ? `${path}.${key}` : key;
 
-    const alias = keyToAliasMap[fullPath];
+    // Own properties only: the map is a plain object, and a key named
+    // `toString` would read the function it inherits (#305 F21).
+    const alias = Object.hasOwn(keyToAliasMap, fullPath) ? keyToAliasMap[fullPath] : undefined;
     const aliasDisplay = alias ? ` (${alias})` : '';
 
     if (typeof value === 'object' && value !== null) {
       lines.push(`${fullPrefix}${displayKey}${aliasDisplay}`);
       if (maxDepth === undefined || currentDepth < maxDepth) {
         const childPrefix = prefix + (isLast ? ' '.repeat(4) : '│   ');
-        lines.push(formatTree(value as Record<string, unknown>, keyToAliasMap, childPrefix, fullPath, colorEnabled, plain, searchTerm, source, keysOnly, maxDepth, currentDepth + 1, from));
+        lines.push(formatTree(value as Record<string, unknown>, keyToAliasMap, childPrefix, fullPath, colorEnabled, plain, searchTerm, source, keysOnly, maxDepth, currentDepth + 1, from, breakAtCr));
       }
     } else if (keysOnly || (maxDepth !== undefined && currentDepth <= maxDepth)) {
       lines.push(`${fullPrefix}${displayKey}${aliasDisplay}`);
@@ -335,7 +349,8 @@ export function formatTree(
         try { resolved = interpolateFrom(rawValue, from); } catch { /* use raw */ }
       }
       const masked = isEncrypted(rawValue) ? '[encrypted]' : (plain ? resolved : interpretEscapes(resolved));
-      const valueLines = masked.split('\n');
+      // #305 F115: on a text surface (breakAtCr) a line holding a terminal control is spelled `$'…'`.
+      const valueLines = breakAtCr ? masked.split(VALUE_LINE_BREAK).map(shownValueLine) : masked.split('\n');
       const continuationPrefix = prefix + (isLast ? '    ' : '│   ') + '  ';
 
       if (valueLines.length > 1) {
@@ -359,7 +374,7 @@ export function formatTree(
 /**
  * Display data in a tree format (prints to stdout)
  */
-export function displayTree(data: Record<string, unknown>, keyToAliasMap: Record<string, string> = {}, prefix = '', path = '', plain = false, searchTerm?: string, source = false, keysOnly = false, maxDepth?: number, from: EntryStore = 'project'): void {
-  console.log(formatTree(data, keyToAliasMap, prefix, path, undefined, plain, searchTerm, source, keysOnly, maxDepth, 1, from));
+export function displayTree(data: Record<string, unknown>, keyToAliasMap: Record<string, string> = {}, prefix = '', path = '', plain = false, searchTerm?: string, source = false, keysOnly = false, maxDepth?: number, from: EntryStore = 'project', breakAtCr = !plain && !source): void {
+  console.log(formatTree(data, keyToAliasMap, prefix, path, undefined, plain, searchTerm, source, keysOnly, maxDepth, 1, from, breakAtCr));
 }
 

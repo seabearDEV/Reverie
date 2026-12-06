@@ -84,6 +84,37 @@ describe.skipIf(spawnSync('git', ['--version']).status !== 0)('gitTrackedEntryKe
     expect(JSON.parse(r.stdout.toString())).toEqual(['a', 'ns.b']);
   });
 
+  // #305 F50: RVR_PROJECT naming a symbolic link to a directory in the
+  // repository. git, pointed at the store, finds the repository its real
+  // path is in; the work-tree check walked the path as written only, found
+  // no `.git` and never asked.
+  it('asks git for a store reached through a symbolic link into the work tree', () => {
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-tracked-link-')));
+    const home = path.join(outside, 'home');
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(home, '.gitconfig'), '');
+    // git with no GIT_* from the caller, no system config and a private home.
+    const gitVars = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') };
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home };
+    for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(path.join(sub, '.reverie'), { recursive: true });
+    fs.writeFileSync(path.join(sub, '.reverie', 'c.json'), '{}');
+    expect(spawnSync('git', ['add', '-A'], { cwd: root, env: { ...env, ...gitVars } as NodeJS.ProcessEnv }).status).toBe(0);
+    const saved = { ...process.env };
+    for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+    Object.assign(process.env, gitVars);
+    try {
+      const link = path.join(outside, 'link');
+      fs.symlinkSync(sub, link);
+      expect(gitTrackedEntryKeys(path.join(link, '.reverie'))).toEqual(['c']);
+    } finally {
+      for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+      for (const k of Object.keys(saved)) if (k.startsWith('GIT_')) process.env[k] = saved[k];
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('outside a git work tree it does not ask', () => {
     const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-untracked-')));
     try {

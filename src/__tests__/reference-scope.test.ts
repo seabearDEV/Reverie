@@ -184,6 +184,50 @@ describe('#280: a reference resolves in the store of the entry that holds it', (
       expect(ran('value')).toBe(false);
     }, SLOW_TEST_MS);
 
+    it('reverie_get\'s flat and all-scopes listings read values as its subtree listing does, each from its store, never executing (#305 F91)', async () => {
+      // They printed every value as stored.
+      shipEntry('p.cmd', 'echo ${cfg.host}');
+      setGlobal('g.miss', 'see ${NOPE}');
+      const project = `p.cmd: echo x; ${touch('value')} #`;
+      const deploy = 'cmd.deploy: echo deploying to prod.example';
+      const miss = "warning: 'g.miss' refers to ${NOPE}, which is not a stored key";
+      const lines = async (args: Record<string, unknown>) => (await mcp.call('reverie_get', { values: true, ...args })).content[0].text.split('\n');
+      expect(await lines({})).toContain(project);
+      const global = await lines({ scope: 'global' });
+      expect(global).toContain(deploy);
+      expect(global).toContain('cmd.tag: echo tag=$(cfg.ver)');
+      expect(global.some(l => l.startsWith(miss))).toBe(true);
+      const all = await lines({ all: true });
+      const at = all.indexOf('Global:');
+      expect(at).toBeGreaterThan(0);
+      expect(all.slice(0, at)).toContain(`  ${project}`);
+      expect(all.slice(at)).toContain(`  ${deploy}`);
+      expect(all.slice(at).some(l => l.startsWith(miss))).toBe(true);
+      // The subtree listing reads them the same way.
+      expect((await mcp.call('reverie_get', { key: 'cmd', values: true, scope: 'global' })).content[0].text).toContain(deploy);
+      expect(ran('exec')).toBe(false);
+      expect(ran('value')).toBe(false);
+    }, SLOW_TEST_MS);
+
+    it('reverie_get with decrypt reads the decrypted text as get -d does: in the entry\'s store, never executing (#305 F98)', async () => {
+      // It returned the decrypted text as stored.
+      const pw = path.join(root, 'pw');
+      fs.writeFileSync(pw, 'hunter2\n', { mode: 0o600 });
+      expect(rvrIn(outside, 'set', '-G', 'sec.cmd', 'echo deploying to ${cfg.host} $(cfg.ver)', '-e', '--password-file', pw).status).toBe(0);
+      expect(rvrIn(outside, 'set', '-G', 'sec.miss', 'see ${NOPE}', '-e', '--password-file', pw).status).toBe(0);
+      const want = 'echo deploying to prod.example $(cfg.ver)';
+      expect(rvr('get', 'sec.cmd', '-d', '-p', '--password-file', pw).stdout).toBe(`${want}\n`);
+      const got = (await mcp.call('reverie_get', { key: 'sec.cmd', decrypt: true, password: 'hunter2' })).content[0].text;
+      expect(got.split('\n')[0]).toBe(`sec.cmd: ${want}`);
+      const miss = (await mcp.call('reverie_get', { key: 'sec.miss', decrypt: true, password: 'hunter2' })).content[0].text.split('\n');
+      expect(miss[0]).toBe('sec.miss: see ${NOPE}');
+      expect(miss).toContain("warning: 'sec.miss' refers to ${NOPE}, which is not a stored key. Its value is returned as written. If that is literal text, store it escaped: \\${NOPE}.");
+      // Without decrypt it stays masked.
+      expect((await mcp.call('reverie_get', { key: 'sec.cmd' })).content[0].text.split('\n')[0]).toBe('sec.cmd: [encrypted]');
+      expect(ran('exec')).toBe(false);
+      expect(ran('value')).toBe(false);
+    }, SLOW_TEST_MS);
+
     it('a confirm_token approves the global command as it runs: a project entry of the same name does not void it, a change to the global one does', async () => {
       expect(rvrIn(outside, 'confirm', 'set', '-G', 'cmd.tag').status).toBe(0);
       const ask = async () => {

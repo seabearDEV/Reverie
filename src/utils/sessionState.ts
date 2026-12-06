@@ -60,6 +60,39 @@ function sanitizeWrites(raw: unknown): Record<string, number[]> {
   return out;
 }
 
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const absentOr = (v: unknown, ok: (v: unknown) => boolean): boolean => v === undefined || ok(v);
+const isString = (v: unknown): v is string => typeof v === 'string';
+
+/**
+ * #305 F15: the saved miss windows get the same check as `writes`. A window
+ * with a missing or wrong-typed field is dropped whole: a `null` made the
+ * tracker's restore throw, which the locked update swallowed, so the file
+ * was never saved again and the session's miss tracking stopped until the
+ * 24h prune; a `project: null` or `ts: "x"` reached the miss-path rows.
+ */
+function sanitizeMissWindows(raw: unknown): OpenMissWindow[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OpenMissWindow[] = [];
+  for (const w of raw as unknown[]) {
+    if (!w || typeof w !== 'object' || Array.isArray(w)) continue;
+    const o = w as Record<string, unknown>;
+    if (!isFiniteNumber(o.ts) || !isString(o.session) || !isString(o.namespace) || !isString(o.key)) continue;
+    if (!isFiniteNumber(o.toolCalls) || !isFiniteNumber(o.explorationBytes)) continue;
+    if (!absentOr(o.agent, isString) || !absentOr(o.agentDetected, v => typeof v === 'boolean')) continue;
+    if (!absentOr(o.project, isString) || !absentOr(o.projectId, isString)) continue;
+    out.push({
+      ts: o.ts, session: o.session, namespace: o.namespace, key: o.key,
+      toolCalls: o.toolCalls, explorationBytes: o.explorationBytes,
+      ...(o.agent !== undefined && { agent: o.agent as string }),
+      ...(o.agentDetected !== undefined && { agentDetected: o.agentDetected as boolean }),
+      ...(o.project !== undefined && { project: o.project as string }),
+      ...(o.projectId !== undefined && { projectId: o.projectId as string }),
+    });
+  }
+  return out;
+}
+
 /** Load the session state, treating missing/corrupt files as empty (#119). */
 export function loadSessionState(id: string, now = Date.now()): SessionStateFile {
   try {
@@ -70,7 +103,7 @@ export function loadSessionState(id: string, now = Date.now()): SessionStateFile
       v: 1,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : now,
       writes: sanitizeWrites(parsed.writes),
-      missWindows: Array.isArray(parsed.missWindows) ? parsed.missWindows : [],
+      missWindows: sanitizeMissWindows(parsed.missWindows),
     };
   } catch (err) {
     debug(`session state load failed for ${id}, starting empty: ${String(err)}`);
@@ -197,7 +230,7 @@ export function trackCliMissPath(call: {
   const closed = updateSessionState(getSessionId(), now, (state) => {
     const tracker = new MissWindowTracker();
     tracker.restoreOpenWindows(state.missWindows);
-    const paths = tracker.onToolCall({ session: getSessionId(), ...call });
+    const paths = tracker.onToolCall({ session: getSessionId(), ...call }, now);
     state.missWindows = tracker.exportOpenWindows();
     return paths;
   });

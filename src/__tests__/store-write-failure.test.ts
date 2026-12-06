@@ -22,12 +22,28 @@ import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 
 let tmpRoot: string;
 beforeEach(() => { tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-writefail-')); });
-afterEach(() => { fs.rmSync(tmpRoot, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 function makeStore(dir: string) {
   return createDirectoryStore(() => dir, () => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); });
 }
 const epochOf = (dir: string): number => (JSON.parse(fs.readFileSync(path.join(dir, '_epoch.json'), 'utf8')) as { epoch: number }).epoch;
+
+/**
+ * A directory lands in `file`'s place as the store writes it, so that write
+ * fails (EISDIR). One there before the write is refused up front as
+ * unreadable (#305 F64).
+ */
+function directoryAppearsAt(file: string): void {
+  const realRename = fs.renameSync.bind(fs);
+  vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === file && !fs.existsSync(file)) fs.mkdirSync(file);
+    return realRename(from, to);
+  }) as typeof fs.renameSync);
+}
 
 function caught(fn: () => unknown): unknown {
   try {
@@ -132,7 +148,7 @@ describe('a commit that fails partway leaves the epoch even (#262)', () => {
     const dir = path.join(tmpRoot, 'store');
     const store = makeStore(dir);
     store.save({ entries: { a: '1' }, aliases: {}, confirm: {} });
-    fs.mkdirSync(path.join(dir, 'zz.json'));
+    directoryAppearsAt(path.join(dir, 'zz.json'));
 
     const err = caught(() => store.update(current => ({ ...current, entries: { ...current.entries, b: '2', zz: 'v' } })));
 
@@ -148,7 +164,7 @@ describe('a commit that fails partway leaves the epoch even (#262)', () => {
     const dir = path.join(tmpRoot, 'store');
     const store = makeStore(dir);
     store.save({ entries: { a: '1' }, aliases: {}, confirm: {} });
-    fs.mkdirSync(path.join(dir, 'zz.json'));
+    directoryAppearsAt(path.join(dir, 'zz.json'));
 
     const err = caught(() => store.setOne('zz', 'v', Date.now()));
 
@@ -187,12 +203,22 @@ describe('a store write the filesystem refuses, on every surface (#271)', () => 
   });
   afterEach(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
+  /**
+   * A directory where the commit writes its epoch, the first file a write
+   * changes. #305 F64: one in an entry file's place is refused before the
+   * write, as unreadable (STORE_UNREADABLE), so it no longer makes an IO.
+   */
+  const epochIsDirectory = () => {
+    fs.rmSync(path.join(store(), '_epoch.json'), { force: true });
+    fs.mkdirSync(path.join(store(), '_epoch.json'));
+  };
+
   it('set onto a directory: one line naming the file, exit 1; IO in --json, telemetry and audit', () => {
-    fs.mkdirSync(path.join(store(), 'zz.json'));
+    epochIsDirectory();
     const text = rvr('set', '-G', 'zz', 'v');
     expect(text.status).toBe(1);
     expect(text.stderr.trim().split('\n')).toHaveLength(1);
-    expect(text.stderr).toMatch(/Cannot write .*zz\.json: a directory is in its place \(EISDIR\)\. Nothing was written\./);
+    expect(text.stderr).toMatch(/Cannot write .*_epoch\.json: a directory is in its place \(EISDIR\)\. Nothing was written\./);
     expect(text.stderr).not.toContain('Failed to');
     expect(text.stderr).not.toContain('.tmp');
     expect(lastRow('telemetry.jsonl', 'reverie_set')?.errorCode).toBe('IO');
@@ -203,8 +229,7 @@ describe('a store write the filesystem refuses, on every surface (#271)', () => 
     const envelope = JSON.parse(json.stdout) as { ok: boolean; error: { code: string; message: string } };
     expect(envelope.ok).toBe(false);
     expect(envelope.error.code).toBe('IO');
-    expect(envelope.error.message).toContain('zz.json: a directory is in its place');
-    expect(epochOf(store()) % 2).toBe(0);
+    expect(envelope.error.message).toContain('_epoch.json: a directory is in its place');
   }, 30000);
 
   it.skipIf(process.platform !== 'darwin')('confirm remove with an immutable list (chflags uchg): one line, no source excerpt, epoch even', () => {
@@ -241,7 +266,7 @@ describe('a store write the filesystem refuses, on every surface (#271)', () => 
   }, 30000);
 
   it('reverie_set over MCP: an error result with the same message, IO in telemetry', () => {
-    fs.mkdirSync(path.join(store(), 'zz.json'));
+    epochIsDirectory();
     const lines = [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
@@ -251,7 +276,7 @@ describe('a store write the filesystem refuses, on every surface (#271)', () => 
     const reply = r.stdout.toString().trim().split('\n').map(l => { try { return JSON.parse(l) as { id?: number; result?: { isError?: boolean; content: { text: string }[] } }; } catch { return {}; } })
       .find(m => m.id === 2);
     expect(reply?.result?.isError).toBe(true);
-    expect(reply?.result?.content[0].text).toMatch(/^Cannot write .*zz\.json: a directory is in its place \(EISDIR\)\. Nothing was written\.$/);
+    expect(reply?.result?.content[0].text).toMatch(/^Cannot write .*_epoch\.json: a directory is in its place \(EISDIR\)\. Nothing was written\.$/);
     const rows = fs.readFileSync(path.join(dataDir, 'telemetry.jsonl'), 'utf8').trim().split('\n')
       .map(l => JSON.parse(l) as { tool?: string; src?: string; errorCode?: string });
     expect(rows.reverse().find(x => x.tool === 'reverie_set' && x.src === 'mcp')?.errorCode).toBe('IO');

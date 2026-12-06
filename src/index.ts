@@ -2,9 +2,11 @@
 
 import { Command, Option } from 'commander';
 import * as commands from './commands';
-import { removeAlias, resolveTypedName, loadAliases, setAlias, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage } from './alias';
+import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, renameAliasAnswer, globalAliasLeft, globalAliasRemovalMessage, assertAliasMapsReadable } from './alias';
 import { removeConfirm, loadConfirmKeys } from './confirm';
+import { handleError } from './storage';
 import { color } from './formatting';
+import { printableName, quotedName } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -14,10 +16,20 @@ import { getDataDirectory } from './utils/paths';
 import { getBinaryName } from './utils/binaryName';
 import fs from 'fs';
 import { DEFAULT_LLM_INSTRUCTIONS, CLI_LLM_INSTRUCTIONS, getEffectiveInstructions } from './llm-instructions';
-import { withCliInstrumentation } from './utils/instrumentation';
+import { withCliInstrumentation, thrownErrorCode } from './utils/instrumentation';
 import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin';
-import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning } from './utils/output';
+import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning, failJson } from './utils/output';
 import { enterSourceOutput } from './utils/sourceOutput';
+
+// #305 F45: a reader that closes early (`rvr --json get <big> | head -c 1`)
+// fails a stream write to stdout with EPIPE, which Bun 1.4 raised as an
+// unhandled error: a stack trace on stderr and exit 1. Nothing more can
+// reach a reader that has gone, so the run ends quietly, with the exit code
+// the command had. Any other error on stdout is still thrown.
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0);
+  throw err;
+});
 
 // Early-exit handler for shell tab-completion (must run before Commander parses args).
 // Only as the first argument, where the completion scripts put it, and never with
@@ -123,6 +135,25 @@ reverie
         process.exitCode = 1;
         return;
       }
+      // #305 F62: the pairs are written with --force and -G alone, so any
+      // other flag was dropped without a word: --encrypt stored plain text,
+      // --confirm left the entry ungated. Refused before any pair is written,
+      // as --fold is; one `key=value` pair takes this path too.
+      const dropped: [boolean, string, string][] = [
+        [Boolean(options.encrypt), '--encrypt', 'set <key> <value> --encrypt'],
+        [options.alias !== undefined, '--alias', 'set <key> <value> --alias <name>'],
+        [options.confirm === true, '--confirm', 'set <key> <value> --confirm'],
+        [options.confirm === false, '--no-confirm', 'set <key> --no-confirm'],
+        [Boolean(options.prompt), '--prompt', 'set <key> --prompt'],
+        [Boolean(options.show), '--show', 'set <key> --prompt --show'],
+        [options.passwordFile !== undefined, '--password-file', 'set <key> <value> --encrypt --password-file <path>'],
+      ];
+      const refused = dropped.find(([given]) => given);
+      if (refused) {
+        printError(`${refused[1]} takes one entry, not key=value pairs: set it on its own, \`${refused[2]}\`.`, 'INVALID_INPUT');
+        process.exitCode = 1;
+        return;
+      }
       const pairs = [key, ...valueArray];
       // #202: the unresolved-reference check runs once, over every pair
       // stored, after the last one — a pair may refer to a later pair. It
@@ -160,6 +191,9 @@ reverie
             return result;
           }
         );
+      }
+      if (options.clear) {
+        process.stdout.write('\x1b[2J\x1b[3J\x1b[H');
       }
       return;
     }
@@ -229,7 +263,7 @@ reverie
     }
     const resolvedKey = resolveTyped(key, scope);
     await withCliInstrumentation(
-      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }) } },
+      { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }), ...(options.encrypt && { encrypt: true }) } },
       async () => {
         // #225: stderr, like every other warning, so that `> /dev/null` does
         // not hide the one sign a value was dropped; coded in JSON mode.
@@ -399,7 +433,7 @@ reverie
           // #260: the default scope removes the project's alias only.
           const global = globalAliasLeft(key, scope);
           if (!removed) {
-            printError(global === undefined ? `Alias '${key}' not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND',
+            printError(global === undefined ? `Alias ${quotedName(key)} not found.` : globalAliasRemovalMessage(key, global, false, '-G'), 'NOT_FOUND',
               global === undefined ? undefined : { name: key, scope: 'global', target: global });
             return undefined;
           }
@@ -469,6 +503,13 @@ aliasCommand
     await withCliInstrumentation(
       { tool: 'reverie_alias_set', key: name, scope, params: { alias: name, path: targetPath } },
       () => {
+        // #305 F7: a name or target no key may have, in one line, as `alias
+        // rename` refuses one (#314). setAlias's throw was a stack trace.
+        const refusal = aliasSetRefusal(name, targetPath);
+        if (refusal !== undefined) {
+          printError(refusal.message, refusal.code);
+          return undefined;
+        }
         setAlias(name, targetPath, scope);
         return { alias: name, target: targetPath };
       }
@@ -488,7 +529,7 @@ aliasCommand
         // #260: the default scope removes the project's alias only.
         const global = globalAliasLeft(name, scope);
         if (!removed) {
-          printError(global === undefined ? `Alias '${name}' not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND',
+          printError(global === undefined ? `Alias ${quotedName(name)} not found.` : globalAliasRemovalMessage(name, global, false, '-G'), 'NOT_FOUND',
             global === undefined ? undefined : { name, scope: 'global', target: global });
           return undefined;
         }
@@ -518,7 +559,8 @@ aliasCommand
           console.log('No aliases defined.');
         } else {
           for (const [name, target] of Object.entries(aliases)) {
-            console.log(`${color.green(name)} ${color.gray('->')} ${color.yellow(target)}`);
+            // #305 F83: a target holding a control character, spelled `$'…'`.
+            console.log(`${color.green(name)} ${color.gray('->')} ${color.yellow(printableName(target))}`);
           }
         }
       }
@@ -595,9 +637,21 @@ confirmCommand
           printError(note.message, note.code);
           return undefined;
         }
+        if (!removed) {
+          // #305 F6: a name that reads as nothing may be an alias in a map
+          // that cannot be read, and its target's flag is then still listed:
+          // not "no flag". A name that reads as an entry is that entry (L13).
+          try {
+            if (commands.confirmTargetProblem(resolvedKey, scope, false, true)?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);
+          } catch (err) {
+            handleError('Failed to remove confirmation:', err);
+            return undefined;
+          }
+        }
+        // #305 F83: an alias's target holding a control character, spelled `$'…'`.
         console.log(removed
-          ? `Confirmation removed from '${resolvedKey}'.`
-          : `'${resolvedKey}' did not require confirmation: no flag is listed for it.`);
+          ? `Confirmation removed from ${quotedName(resolvedKey)}.`
+          : `${quotedName(resolvedKey)} did not require confirmation: no flag is listed for it.`);
         // The flag was removed: the command did what it was asked (#257), and
         // says what still gates the key.
         if (note) printWarning(note.message);
@@ -744,7 +798,7 @@ reverie
         } else {
           // Sort: untracked first (most suspect), then oldest-first
           stale.sort((a, b) => (a.lastUpdated ?? 0) - (b.lastUpdated ?? 0));
-          console.log(color.bold(`\n${stale.length} entries not updated in ${threshold}+ days:\n`));
+          console.log(color.bold(`\n${stale.length} ${stale.length === 1 ? 'entry' : 'entries'} not updated in ${threshold}+ days:\n`));
           for (const { key, age } of stale) {
             const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
             const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
@@ -1152,7 +1206,16 @@ void (async () => {
     // below — the instrumented wrapper emits the envelope for data commands;
     // this fallback covers the few non-instrumented commands (info, manifest,
     // etc.) so JSON mode always produces exactly one envelope.
-    await reverie.parseAsync(process.argv);
+    try {
+      await reverie.parseAsync(process.argv);
+    } catch (err) {
+      // #305 F5: a throw before the instrumented call was reached (a name
+      // looked up on a store that cannot be listed), or in a command that
+      // has none (info). JSON mode still answers one envelope, with the code
+      // the wrapper gives such a throw. Text mode keeps the stack trace.
+      if (!isJsonMode() || alreadyEmitted()) throw err;
+      failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
+    }
     if (isJsonMode() && !alreadyEmitted()) {
       emitEnvelope();
     }

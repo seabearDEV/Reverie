@@ -1,3 +1,5 @@
+import { shellSpelling } from './keyCollision';
+
 export function interpretEscapes(str: string): string {
   return str.replace(/\\([nt\\])/g, (_, ch: string) => {
     switch (ch) {
@@ -6,6 +8,55 @@ export function interpretEscapes(str: string): string {
       default: return ch;
     }
   });
+}
+
+/** Where a stored value's lines break on a text surface: a carriage return alone too, as in a thread (threadView.ts). */
+export const VALUE_LINE_BREAK = /\r\n|\r|\n/;
+
+/**
+ * #305 F54: a stored value as a text surface prints it after a label of its
+ * own (`key: `, `$ `, `[add] key: `) on a line starting at `indent`: each
+ * further line of the value indented two spaces past that (an empty one
+ * stays empty), so no text in a value starts a line the way the surface's
+ * own lines do — a reply, a `warning:`, a confirm_token, a diff row. A
+ * carriage return breaks a line as a newline does: at a terminal it would
+ * return to the start of the line and print over it. A line that holds a
+ * terminal control is spelled `$'…'` (shownValueLine, #305 F115). Output
+ * that gives the value exactly (--json, -p, --source) does not use this.
+ */
+export function indentValue(value: string, indent = ''): string {
+  const [first, ...rest] = value.split(VALUE_LINE_BREAK);
+  return [shownValueLine(first), ...rest.map(line => (line === '' ? '' : `${indent}  ${shownValueLine(line)}`))].join('\n');
+}
+
+/**
+ * #305 F115: does `line` hold a terminal control, a C0 control other than
+ * the tab (a newline or a carriage return breaks the line before this is
+ * asked), DEL, or a C1 control? A format character (Cf) is not one here.
+ */
+function holdsTerminalControl(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
+ * #305 F115: one line of a stored value as a text surface prints it. One
+ * that holds a terminal control is spelled as bash and zsh read it, `$'…'`
+ * (shellSpelling): printed raw, a cloned store's value cleared the screen,
+ * retitled the window or wrote the clipboard (OSC 52). Any other as it is,
+ * a tab and a format character (Cf) included. Output that gives the value
+ * exactly (--json, -p, --source, export) does not use this.
+ */
+export function shownValueLine(line: string): string {
+  return holdsTerminalControl(line) ? shellSpelling(line) ?? line : line;
+}
+
+/** #305 F115: shownValueLine on each line of `text`, its line breaks as they are. */
+export function shownValueLines(text: string): string {
+  return text.split(/(\r\n|\r|\n)/).map((part, i) => (i % 2 === 0 ? shownValueLine(part) : part)).join('');
 }
 
 // Matching the ESC control character is the whole point here (ANSI SGR codes).

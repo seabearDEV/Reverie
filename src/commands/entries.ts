@@ -4,16 +4,17 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand, jsonName } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
 import { CodexValue } from '../types';
 import { displayTree } from '../formatting';
 import { color } from '../formatting';
+import { indentValue } from '../utils/wordWrap';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
-import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
+import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, assertAliasMapsReadable, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
@@ -23,7 +24,7 @@ import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
 import { isEncrypted, encryptValue, decryptValue } from '../utils/crypto';
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, UNRESOLVED_WARNING_CODE, CYCLE_WARNING_CODE, cycleWarning, StrictInterpolationError, type UnresolvedOnRead, type EntryStore } from '../utils/interpolate';
+import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, UNRESOLVED_WARNING_CODE, CYCLE_WARNING_CODE, cycleWarning, StrictInterpolationError, type UnresolvedOnRead, type EntryStore } from '../utils/interpolate';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult, failJson, addWarning, recordErrorCode, type ErrorCode } from '../utils/output';
 import { markValueStored } from '../utils/writeAmp';
@@ -144,7 +145,8 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       const chainFound = getValueWithStore(chain.key, scope);
       const chainValue = chainFound?.value;
       if (chainValue === undefined) {
-        printError(`Entry '${chainKey}' not found.`, 'NOT_FOUND');
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+        printError(`Entry ${quotedName(chainKey)} not found.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
       }
@@ -172,10 +174,9 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         [...gateAlso, ...chain.gateNames], globalAliasesUnread);
     }
 
-    const commands: string[] = [];
     // SECURITY: raw (pre-interpolation) segments are retained so the actual
     // execution can resolve `$(key)` exec refs separately from the safe display
-    // value. `commands` (below) is built with the non-exec interpolation pass
+    // value. The preview (below) is built with the non-exec interpolation pass
     // and drives all preview/dry/confirm output; exec refs only run at the
     // execution moment via interpolateExec.
     //
@@ -191,7 +192,6 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     for (const keyGroup of keys) {
       // Split on : for composition (e.g. "cd:reverie" → "cd /path")
       const segments = keyGroup.replace(/:$/, '').split(':');
-      const resolvedSegments: string[] = [];
       const rawSegments: { value: string; from: EntryStore }[] = [];
 
       for (const segment of segments) {
@@ -209,7 +209,10 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         if (gateAlso.length === 0) warnAliasOverEntry(segment, scope);
 
         if (value === undefined) {
-          printError(`Entry '${segment}' not found.`, 'NOT_FOUND');
+          // #305 F6: the name may be an alias in a map that cannot be read.
+          // A chain's members are looked up here too, with their own scope.
+          assertAliasMapsReadable(scope);
+          printError(`Entry ${quotedName(segment)} not found.`, 'NOT_FOUND');
           process.exitCode = 1;
           return;
         }
@@ -243,28 +246,12 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         }
 
         // Retain the raw value for exec-time resolution; the displayed/preview
-        // value uses the SAFE (non-exec) interpolation pass.
+        // value uses the SAFE (non-exec) interpolation pass, below.
         rawSegments.push({ value, from });
-        try {
-          value = interpolateFrom(value, from);
-        } catch (err) {
-          // #215: a `${key}` that names an unreadable entry. The outer catch
-          // reports it as STORE_UNREADABLE and marks the file as shown;
-          // printError here would call it RUNTIME and name the file twice.
-          if (err instanceof StoreUnreadableError) throw err;
-          printError(err instanceof Error ? err.message : String(err));
-          process.exitCode = 1;
-          return;
-        }
-
-        resolvedSegments.push(value);
       }
 
-      commands.push(resolvedSegments.join(' '));
       rawCommands.push(rawSegments);
     }
-
-    const value = commands.join(' && ');
 
     // #158: the confirm gate must cover every key run touches, not just the
     // top-level segments. A hostile non-gated entry that references a
@@ -274,6 +261,25 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // own store (#280), in the order exec runs them, with one exec cache for
     // the run as exec has (#289).
     const trace = collectRunReferences(rawCommands.flat(), true);
+
+    // #305 F97: the preview reads the walk's record, which the run executes
+    // from: what is shown is what runs. It was read live, segment by
+    // segment, before the walk (and before a later segment's --decrypt
+    // prompt), so an interpolation error in a segment now comes after the
+    // other segments' lookups.
+    let value: string;
+    try {
+      const preview = runPreview(trace);
+      value = rawCommands.map(group => group.map(seg => preview(seg.value, seg.from)).join(' ')).join(' && ');
+    } catch (err) {
+      // #215: a `${key}` that names an unreadable entry. The outer catch
+      // reports it as STORE_UNREADABLE and marks the file as shown;
+      // printError here would call it RUNTIME and name the file twice.
+      if (err instanceof StoreUnreadableError) throw err;
+      printError(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+      return;
+    }
     const confirmKeys = new Set<string>([...gateNames, ...trace.keys]);
     // #289: fail closed when the walk stopped past a command exec would run:
     // what follows was not checked. The reason goes in the refusal.
@@ -282,14 +288,20 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // process has no store for (next to a legacy .codexcli.json that cannot
     // be migrated): its confirmation list was never read.
     const unusedProject = nameView().unusedProject;
-    const reasons = [
-      ...(unchecked === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${unchecked})`]),
-      ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
-      ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
-    ];
-    const refusal = reasons.length === 0
-      ? 'Entry requires confirmation.'
-      : `Entry requires confirmation: ${reasons.join('; ')}.`;
+    // #305 F103: why the walk stopped can quote a stored value (a `:?`
+    // guard's text): in text, spelled as the command is.
+    const uncheckedShown = unchecked === undefined ? undefined : indentValue(shownCommand(unchecked));
+    const refusalWith = (why: string | undefined): string => {
+      const reasons = [
+        ...(why === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${why})`]),
+        ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
+        ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
+      ];
+      return reasons.length === 0
+        ? 'Entry requires confirmation.'
+        : `Entry requires confirmation: ${reasons.join('; ')}.`;
+    };
+    const refusal = refusalWith(unchecked);
     // #215: fail closed. An unreadable confirmation list loads as empty, so
     // while one is unreadable every entry is gated. hasConfirm runs first —
     // it does the scan the second check reads.
@@ -304,9 +316,10 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       try {
         // One exec cache for the whole run: an entry's command runs once,
         // as it did when the joined text was interpolated in one pass.
+        // #305 F61: every reference as the gate's walk read it.
         const execCache = new Map<string, string>();
         return rawCommands
-          .map(group => group.map(seg => interpolateExec(seg.value, seg.from, execCache)).join(' '))
+          .map(group => group.map(seg => interpolateExec(seg.value, trace, seg.from, execCache)).join(' '))
           .join(' && ');
       } catch (err) {
         if (err instanceof StoreUnreadableError) throw err; // #215, as above
@@ -355,9 +368,12 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     }
 
     if (options.source) {
-      process.stderr.write(color.gray('$ ') + color.white(value) + '\n');
+      // #305 F103: a line holding a control character spelled, `$'…'`.
+      process.stderr.write(color.gray('$ ') + color.white(shownCommand(value)) + '\n');
     } else {
-      console.log(color.gray('$ ') + color.white(value));
+      // #305 F54: the command's further lines indented (indentValue).
+      // #305 F103: and a line holding a control character spelled, `$'…'`.
+      console.log(color.gray('$ ') + color.white(indentValue(shownCommand(value))));
     }
 
     if (options.dry) {
@@ -368,7 +384,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     const needsConfirm = anyKeyNeedsConfirm;
     if (needsConfirm && !options.yes) {
       if (process.stdin.isTTY) {
-        if (unchecked !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${unchecked}).`);
+        if (uncheckedShown !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${uncheckedShown}).`);
         if (unusedProject !== undefined) console.error(`warning: ${unusedProjectReason(unusedProject)}.`);
         if (globalAliasesUnread !== undefined) console.error(`warning: ${unreadableGlobalAliasesReason(globalAliasesUnread)}.`);
         const answer = await askConfirmation('Run this? [y/N] ', options.source ? process.stderr : undefined);
@@ -386,7 +402,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         // unconfirmed on the non-interactive (agent/CI/piped) surface the
         // tripwire is meant to protect. Refuse and tell the caller how to opt in.
         printError(
-          `${refusal} Re-run with --yes to execute non-interactively.`,
+          `${refusalWith(uncheckedShown)} Re-run with --yes to execute non-interactively.`,
           'REQUIRES_CONFIRMATION',
         );
         process.exitCode = 1;
@@ -475,18 +491,19 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
     const fix = held.map(h => `\`${bin} confirm remove ${h.scope === 'global' ? '-G ' : ''}${h.key}\``).join(', ');
     const lead = removed
-      ? `The flag listed as '${key}' was removed, but '${key}' still requires confirmation`
-      : `'${key}' still requires confirmation`;
+      ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
+      : `${quotedName(key)} still requires confirmation`;
     said.push(`${lead}: it is flagged as ${where}. A flag is removed only under the name and in the list it is in: ${fix}.`);
   }
   if (unreadable.length > 0) {
     const lists = unreadable.map(s => `the ${s} store's confirmation list`).join(' and ');
     if (held.length > 0) {
-      said.push(`And ${lists} cannot be read, so it may hold a flag for '${key}' as well.`);
+      said.push(`And ${lists} cannot be read, so it may hold a flag for ${quotedName(key)} as well.`);
     } else {
+      // #305 F83: `key` may be an alias's target holding a control character.
       const lead = removed
-        ? `The flag listed as '${key}' was removed, but '${key}' may still require confirmation`
-        : `'${key}' may still require confirmation`;
+        ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} may still require confirmation`
+        : `${quotedName(key)} may still require confirmation`;
       said.push(`${lead}: ${lists} cannot be read, and until it is repaired \`${bin} run\` treats every entry as requiring confirmation. `
         + `Repair it, then check \`${bin} confirm list\`.`);
     }
@@ -557,7 +574,7 @@ export function confirmTargetProblem(
   // stored key lands here, and it names an entry all the same.
   const lower = key.toLowerCase();
   if (storedKeys(scope).some(k => k.toLowerCase() === lower)) return null;
-  return { code: 'NOT_FOUND', message: `Entry '${key}' not found. Cannot update confirm on a non-existent entry.` };
+  return { code: 'NOT_FOUND', message: `Entry ${quotedName(key)} not found. Cannot update confirm on a non-existent entry.` };
 }
 
 /** What `confirm set` and the flag-only `set --confirm` report, in JSON. */
@@ -595,6 +612,9 @@ export interface ConfirmSetResult {
  */
 export function flagEntry(key: string, scope?: Scope): { message: string; warning?: string; result: ConfirmSetResult } | undefined {
   const problem = confirmTargetProblem(key, undefined, true, true);
+  // #305 F6: the entry is looked up in both stores, but the name was typed
+  // with `scope`: it may be an alias in a map of that lookup that cannot be read.
+  if (problem?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);
   if (problem) {
     printError(problem.message, problem.code);
     return undefined;
@@ -612,7 +632,7 @@ export function flagEntry(key: string, scope?: Scope): { message: string; warnin
     return undefined;
   }
   if (set === false) {
-    printError(`Entry '${key}' not found. Cannot update confirm on a non-existent entry.`, 'NOT_FOUND');
+    printError(`Entry ${quotedName(key)} not found. Cannot update confirm on a non-existent entry.`, 'NOT_FOUND');
     return undefined;
   }
   const named = set.key === key ? `Entry '${key}'` : `Entry '${set.key}' (as typed: '${key}')`;
@@ -715,6 +735,19 @@ export async function setEntry(key: string, value: string | undefined, force = f
   try {
     ensureDataDirectoryExists();
 
+    // #305 F7 / F68: a key, or an alias name, no key may have is refused as
+    // the input it is, before anything is read or written: one line,
+    // INVALID_INPUT. It reached the store's check, and handleError printed
+    // "Failed to set entry:: Invalid …" as RUNTIME.
+    const invalid = !isValidEntryKey(key) ? `Invalid store key: ${jsonName(key)}`
+      : alias && !isValidEntryKey(alias) ? `Invalid alias name: ${jsonName(alias)}`
+      : undefined;
+    if (invalid !== undefined) {
+      printError(invalid, 'INVALID_INPUT');
+      process.exitCode = 1;
+      return;
+    }
+
     // #227 (O7): a fold rewrites the post with what its replies said, so it
     // needs the value. Refused before anything is written.
     if (fold && value === undefined) {
@@ -731,6 +764,7 @@ export async function setEntry(key: string, value: string | undefined, force = f
         // whatever -G says (-G picks the list, not where the entry is), an
         // unreadable entry included: the list is written, not the entry.
         const problem = confirmTargetProblem(key, undefined, confirm, true);
+        if (problem?.code === 'NOT_FOUND') assertAliasMapsReadable(scope);   // #305 F6, as flagEntry
         if (problem) {
           printError(problem.message, problem.code);
           process.exitCode = 1;
@@ -742,12 +776,11 @@ export async function setEntry(key: string, value: string | undefined, force = f
         const sidecars: ('aliases' | 'confirm')[] = confirm ? [] : ['confirm'];
         if (alias) sidecars.push('aliases');
         if (sidecars.length > 0) assertSidecarsWritable(() => resolveScopeForWrite(scope), sidecars);
-        // An alias that cannot be stored is refused before the flag changes —
-        // so is one named after an entry (#279; checked again by the write).
-        // #305 L28 (owner decision 2026-11-28): with --confirm, an alias named
-        // after an entry is refused alone, and the flag the command asked for
-        // is still set.
-        if (alias && !isValidEntryKey(alias)) throw new Error(`Invalid alias name: ${JSON.stringify(alias)}`);
+        // An alias that cannot be stored was refused above, before the flag
+        // changes — so is one named after an entry (#279; checked again by
+        // the write). #305 L28 (owner decision 2026-11-28): with --confirm, an
+        // alias named after an entry is refused alone, and the flag the
+        // command asked for is still set.
         const aliasRefused = alias ? aliasNameRefusal(alias, key, confirm) : undefined;
         if (confirm) {
           const flagged = flagEntry(key, scope);
@@ -811,7 +844,8 @@ export async function setEntry(key: string, value: string | undefined, force = f
       }
       const existing = getValue(key, scope);
       if (existing === undefined) {
-        printError(`Entry '${key}' not found. Cannot set alias on a non-existent entry.`, 'NOT_FOUND');
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+        printError(`Entry ${quotedName(key)} not found. Cannot set alias on a non-existent entry.`, 'NOT_FOUND');
         process.exitCode = 1;
         return;
       }
@@ -966,7 +1000,7 @@ function displayFlatEntries(flat: Record<string, string>, aliasMap: Record<strin
     return;
   }
 
-  displayEntries(entries as Record<string, string>, aliasMap);
+  displayEntries(entries as Record<string, string>, aliasMap, !!options.source);
 }
 
 function jsonFlatEntries(data: Record<string, string> | Record<string, CodexValue>, source: boolean | undefined, from: EntryStore, strict = false): Record<string, string> {
@@ -1126,6 +1160,16 @@ function showPostlessHandoff(scope: Scope | undefined, mode: 'text' | 'plain' | 
   return true;
 }
 
+/**
+ * #305 F24: `key` as the store `store` lists it, after a read found the entry
+ * there: on a disk that folds names `ARCH.API` opens `arch.api.json`, and
+ * the answer is labelled, tagged and keyed `arch.api`, as a listing shows
+ * it. Asked of the store's last scan in this process.
+ */
+function storedName(key: string, store: 'project' | 'global'): string {
+  return storedSpellingOf(store, key) ?? key;
+}
+
 export async function getEntry(key?: string, options: GetOptions = {}): Promise<void> {
   debug('getEntry called', { key, options });
 
@@ -1199,7 +1243,10 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
           return;
         }
       }
-      setResult({ [key]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json', lookupScope) });
+      // #305 F24: under the key as the store lists it. Loaded here: the
+      // name's resolution may not have scanned the store that held it.
+      loadData(found.store);
+      setResult({ [storedName(key, found.store)]: displayVal, ...showThread(key, threadStoreOf(key, found.store, lookupScope), 'json', lookupScope) });
     }
     return;
   }
@@ -1212,7 +1259,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     // -a → aliases only
     if (options.aliases) {
       const aliases = loadAliases(listingScope);
-      displayAliases(aliases);
+      displayAliases(aliases, { plain: options.plain });
       return;
     }
 
@@ -1238,7 +1285,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     const maps = unreadableAliasMapsFor(lookupScope);
     if (maps.length > 0) throw new StoreUnreadableError(maps, 'read');
     if (isHandoffKey(key) && showPostlessHandoff(lookupScope, options.plain ? 'plain' : options.copy ? 'copy' : 'text')) return;
-    printError(`Entry '${key}' not found.`, 'NOT_FOUND');
+    // #305 F83: a name, typed or an alias's target, holding a control character is spelled `$'…'`.
+    printError(`Entry ${quotedName(key)} not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }
@@ -1269,16 +1317,20 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
       process.exitCode = 1;
       return;
     }
-    let decryptedDisplay: string;
-    try {
-      // #202: an unresolved reference is returned as written, with a warning.
-      const read = interpolateForRead(decrypted, found.store);
-      decryptedDisplay = read.value;
-      if (read.unresolved) warnUnresolved([[key, read.unresolved]]);
-    } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exitCode = 1;
-      return;
+    // #305 F90: --source shows the decrypted text as stored, uninterpolated,
+    // as it does for a value that is not encrypted.
+    let decryptedDisplay = decrypted;
+    if (!options.source) {
+      try {
+        // #202: an unresolved reference is returned as written, with a warning.
+        const read = interpolateForRead(decrypted, found.store);
+        decryptedDisplay = read.value;
+        if (read.unresolved) warnUnresolved([[key, read.unresolved]]);
+      } catch (err) {
+        printError(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+        return;
+      }
     }
     if (options.copy) {
       try {
@@ -1292,7 +1344,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     if (options.plain) {
       console.log(decryptedDisplay);
     } else {
-      displayEntries({ [key]: decryptedDisplay }, aliasMap);
+      displayEntries({ [storedName(key, found.store)]: decryptedDisplay }, aliasMap, !!options.source);
     }
     showThread(key, threadStoreOf(key, found.store, lookupScope), options.plain ? 'plain' : 'text', lookupScope);
     return;
@@ -1333,11 +1385,14 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     return;
   }
 
-  displayEntries({ [key]: displayValue }, aliasMap);
+  // #305 F24: the label, its alias and its staleness under the key as the
+  // store lists it: on a disk that folds names `ARCH.API` reads `arch.api`.
+  const shown = storedName(key, found.store);
+  displayEntries({ [shown]: displayValue }, aliasMap, !!options.source);
 
   // Staleness warning for CLI users
   const meta = options.global ? loadMeta('global') : loadMetaMerged();
-  const staleTag = getStalenessTag(key, meta);
+  const staleTag = getStalenessTag(shown, meta);
   if (staleTag) {
     printWarning(`Entry not updated recently${staleTag}`);
   }
@@ -1359,7 +1414,8 @@ export async function editEntry(key: string, options: { decrypt?: boolean, globa
     let value = getValue(key, scope);
 
     if (value === undefined) {
-      printError(`Entry '${key}' not found.`, 'NOT_FOUND');
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+      printError(`Entry ${quotedName(key)} not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
     }
@@ -1457,7 +1513,12 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     // by `rm` of their key, though the other store may hold an entry there.
     if (orphanedRepliesUnder(key, scope) > 0) return removeOrphaned(key, force, scope, existing !== undefined);
     if (existing === undefined) {
-      printWarning(`Entry '${key}' not found.`);
+      // #305 F17: outside a project there is no store to remove it from: the
+      // refusal every other default-scope write gives, not "not found".
+      resolveScopeForWrite(scope);
+      // #305 F6: then the name may be an alias in a map that cannot be read.
+      assertAliasMapsReadable(scope);
+      printWarning(`Entry ${quotedName(key)} not found.`);
       return;
     }
   }
@@ -1503,8 +1564,8 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     // With --global both looked in the global store, and only another
     // process's removal in between gets here (#267: it said "pass --global").
     printError(global
-      ? `Entry '${key}' not found in the global store.`
-      : `Entry '${key}' not found in the project store. It exists in the global store: pass --global to remove it there.`, 'NOT_FOUND');
+      ? `Entry ${quotedName(key)} not found in the global store.`
+      : `Entry ${quotedName(key)} not found in the project store. It exists in the global store: pass --global to remove it there.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }
@@ -1552,7 +1613,7 @@ async function removeOrphaned(key: string, force: boolean, scope: Scope | undefi
   if (outcome.done > 0) for (const left of outcome.left) printWarning(replyLeftNote(left));
   if (outcome.done === 0) {
     // An entry was written since, and owns the thread now; or nothing could go.
-    if (outcome.left.length === 0) printWarning(`Entry '${key}' not found.`);
+    if (outcome.left.length === 0) printWarning(`Entry ${quotedName(key)} not found.`);
     else printError(`No reply to '${key}' could be removed: ${outcome.left.map(l => `${displayPath(l.path)} (${l.reason})`).join(', ')}.`, 'IO');
     return;
   }
@@ -1581,10 +1642,19 @@ function hiddenUnder(scope: Scope | undefined, key: string): string[] {
 export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean): Promise<{ source: string; dest: string } | undefined> {
   debug('copyEntry called', { sourceKey, destKey, force, global });
   const scope = toScope(global);
+  // #305 F68's class: a destination no key may have is refused as the input
+  // it is, as rename refuses one, before anything is read. It reached the
+  // store's check: "Failed to copy entry:: Invalid …", RUNTIME.
+  if (!isValidEntryKey(destKey)) {
+    printError(`Cannot copy ${quotedName(sourceKey)} to ${quotedName(destKey)}: that is not a valid key.`, 'INVALID_INPUT');
+    process.exitCode = 1;
+    return undefined;
+  }
   try {
     const value = getValue(sourceKey, scope);
     if (value === undefined) {
-      printError(`Entry '${sourceKey}' not found.`, 'NOT_FOUND');
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+      printError(`Entry ${quotedName(sourceKey)} not found.`, 'NOT_FOUND');
       process.exitCode = 1;
       return;
     }
@@ -1612,9 +1682,17 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       // This path does not go through setValue, so it validates the
       // destination itself: setNestedValue drops an unsafe segment silently,
       // and the copy would report success having written nothing.
-      if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${JSON.stringify(destKey)}`);
+      if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${jsonName(destKey)}`);
       const leaves = Object.entries(flattenObject({ [sourceKey]: value }))
         .map(([flatKey, flatVal]): [string, string] => [destKey + flatKey.slice(sourceKey.length), String(flatVal)]);
+      // #305 F37: a source holding a pair (stored by an older build, on a
+      // disk that keeps both) would make a new one: refused, as import is.
+      const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${sourceKey}' to '${destKey}': the copy contains`);
+      if (pairs !== undefined) {
+        printError(pairs, 'INVALID_INPUT');
+        process.exitCode = 1;
+        return undefined;
+      }
       // #305 L43: no leaf lands under an alias's name, in either store.
       assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), effectiveScope);
       // #254: under the store lock, against the store as it stands there.
@@ -1657,7 +1735,8 @@ export function renameEntry(oldKey: string, newKey: string, aliasMode = false, n
   assertSubtreeReadable(() => resolveScopeForWrite(scope), oldKey, 'rename');
   const value = getValue(oldKey, scope);
   if (value === undefined) {
-    printError(`Entry '${oldKey}' not found.`, 'NOT_FOUND');
+    assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+    printError(`Entry ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
     process.exitCode = 1;
     return;
   }

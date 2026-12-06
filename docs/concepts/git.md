@@ -75,7 +75,7 @@ Which side to keep is a person's decision. An agent that meets `STORE_UNREADABLE
 Two branches can each make a legal change that git merges without a conflict, into a store that no single command would have written:
 
 - **An alias with the name of an entry**: one branch adds the alias `deploy`, the other the entry `deploy`. The alias wins and the entry can't be reached by its name.
-- **Two keys that differ only by case**, `Foo.x` and `foo.x`. On a disk that ignores case (macOS and Windows by default) the checkout holds only one of the two files.
+- **Two keys that differ only by case**, `Foo.x` and `foo.x`. On a disk that ignores case (macOS and Windows by default) the checkout holds only one of the two files. So does a Mac's disk for `k.sx` and `k.ſx` (long s), or one key in two Unicode forms, which a Linux checkout can hold as two.
 - **A thread whose entry is gone**: one branch removed the entry, the other replied to it.
 
 `rvr lint` fails on each, and says how to fix it. Run it in CI:

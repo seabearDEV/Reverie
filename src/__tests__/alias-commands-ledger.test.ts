@@ -29,6 +29,8 @@
 //   alias is global.
 // - L40: the audit row of `alias remove __proto__` has no before-value.
 // - L41: `get -G` labels a global entry with global alias names only.
+// - #305 F7 / F68: an alias name or target, or a `set` key, that no key may
+//   have is refused as invalid input, in one line.
 //
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME, RVR_DATA_DIR and project directory.
@@ -242,6 +244,84 @@ describe('L29 (#302): a name every object inherits is no alias', () => {
     }
     expect(projectAliases()).toEqual({ pa: 'k' });
   });
+});
+
+// #305 F7 / F68: a name no key may have (`__proto__`, a leading dot) as an
+// alias name or target, as `set -a`'s alias, or as `set`'s key went past the
+// command's own checks to the store's: `alias set` printed a stack trace and
+// answered RUNTIME in JSON; `set` answered RUNTIME and printed "Failed to set
+// entry:: Invalid …"; MCP answered with no error code. Each is now refused as
+// `alias rename` refuses such a name (#314): INVALID_INPUT, one line, and
+// nothing written.
+describe('F7 / F68: a name no key may have is refused as invalid input, in one line', () => {
+  beforeEach(() => {
+    ok(['set', 'k', 'v']);
+    ok(['alias', 'set', 'pa', 'k']);
+  });
+
+  /** Both stores' files, by name, but the epoch. */
+  function stores(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const dir of [path.join(proj, '.reverie'), path.join(dataDir, 'store')]) {
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        if (name === '_epoch.json') continue;
+        const full = path.join(dir, name);
+        if (fs.statSync(full).isFile()) out[full] = fs.readFileSync(full, 'utf8');
+      }
+    }
+    return out;
+  }
+
+  it.each([
+    [['alias', 'set', '__proto__', 'k'], 'Invalid alias name: "__proto__"'],
+    [['alias', 'set', '.bad', 'k'], 'Invalid alias name: ".bad"'],
+    [['alias', 'set', '-G', 'constructor', 'k'], 'Invalid alias name: "constructor"'],
+    [['alias', 'set', 'fine', '__proto__'], 'Invalid alias target: "__proto__"'],
+    [['set', 'k', 'v2', '-a', '__proto__'], 'Invalid alias name: "__proto__"'],
+    [['set', 'k', '-a', '__proto__'], 'Invalid alias name: "__proto__"'],
+    [['set', 'k', '--confirm', '-a', 'prototype'], 'Invalid alias name: "prototype"'],
+    [['set', '__proto__', 'v'], 'Invalid store key: "__proto__"'],
+    [['set', '__proto__=v'], 'Invalid store key: "__proto__"'],
+    // copy's destination, as rename's (found fixing F7: "Failed to copy entry:: Invalid …", RUNTIME).
+    [['copy', 'k', '__proto__'], "Cannot copy 'k' to '__proto__': that is not a valid key."],
+    [['copy', 'k', '.lead'], "Cannot copy 'k' to '.lead': that is not a valid key."],
+  ])('CLI %j: INVALID_INPUT, one line on stderr, nothing written', (args, message) => {
+    const before = stores();
+    const j = json(args);
+    expect(j.status).toBe(1);
+    expect(j.error?.code).toBe('INVALID_INPUT');
+    expect(j.error?.message).toBe(message);
+    const t = rvr(args);
+    expect(t.status).toBe(1);
+    expect(t.stderr.trimEnd().split('\n')).toEqual([`✗ ${message}`]);
+    expect(stores()).toEqual(before);
+  }, 30_000);
+
+  it('MCP: reverie_alias_set and reverie_set say only why, and the row carries INVALID_INPUT', async () => {
+    const before = stores();
+    const s = await server();
+    const cases: [string, Record<string, unknown>, string][] = [
+      ['reverie_alias_set', { alias: '__proto__', key: 'k' }, 'Invalid alias name: "__proto__"'],
+      ['reverie_alias_set', { alias: 'fine', key: '__proto__' }, 'Invalid alias target: "__proto__"'],
+      ['reverie_set', { key: '__proto__', value: 'v' }, 'Invalid store key: "__proto__"'],
+      ['reverie_set', { key: 'k', value: 'v2', alias: '__proto__' }, 'Invalid alias name: "__proto__"'],
+      ['reverie_copy', { source: 'k', dest: '__proto__' }, "Cannot copy 'k' to '__proto__': that is not a valid key."],
+    ];
+    for (const [tool, args, message] of cases) {
+      const r = await s.call(tool, args);
+      expect(r.isError, tool).toBe(true);
+      expect(text(r).split('\n')[0], tool).toBe(message);
+    }
+    // An MCP result carries no code: the audit row does. The server appends
+    // it without waiting, so wait for the rows while the session is open.
+    type Coded = AuditRow & { src?: string; errorCode?: string };
+    const refused = (): Coded[] => [...auditRows('reverie_alias_set'), ...auditRows('reverie_set'), ...auditRows('reverie_copy')]
+      .filter((r: Coded) => r.src === 'mcp' && !r.success);
+    for (let i = 0; i < 100 && refused().length < cases.length; i++) await new Promise(res => setTimeout(res, 50));
+    expect(refused().map(r => r.errorCode)).toEqual(cases.map(() => 'INVALID_INPUT'));
+    expect(stores()).toEqual(before);
+  }, 30_000);
 });
 
 describe('L30 (#302): the CLI audit row resolves the typed name once', () => {

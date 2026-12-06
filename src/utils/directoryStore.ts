@@ -31,7 +31,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
 import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
-import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk } from './keyCollision';
+import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong, spelledName } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
 // ── Test guard (#274) ──────────────────────────────────────────────────
@@ -175,11 +175,17 @@ If you need to bulk-import or restructure, do it through the CLI.
 
 **If git leaves conflict markers in a file here** (two branches wrote the
 same entry), Reverie will not read that file and refuses to write over it.
-\`rvr resolve <key>\` shows both sides; \`rvr resolve <key> --keep ours\`
-(or \`theirs\`) keeps one and saves the other as a note in the entry's
-thread. \`rvr resolve _aliases\` or \`_confirm\` merges both sides of a
-sidecar. Then \`git add <file>\`. Which side to keep is the user's call.
-\`rvr lint\` lists every file in this state.
+In a git work tree, \`rvr resolve <key>\` shows both sides; \`rvr resolve
+<key> --keep ours\` (or \`theirs\`) keeps one and saves the other as a note
+in the entry's thread. \`rvr resolve _aliases\` or \`_confirm\` merges both
+sides of a sidecar. Then \`git add <file>\`. Which side to keep is the
+user's call. Outside a git work tree (a store tracked by yadm, vcsh or git
+with \`--git-dir\`, or by nothing), \`rvr resolve <key>\` shows both sides
+but keeps neither, and \`rvr resolve _aliases\` refuses: keep a side with
+that version control's \`checkout --ours\` (or \`--theirs\`) and \`add\`, or
+by hand (copy the side to keep, delete the file, then set it again with
+\`rvr set\` or \`rvr alias set\`). \`rvr resolve _confirm\` still merges,
+keeping every flag. \`rvr lint\` lists every file in this state.
 
 A file that is not a conflict but simply invalid (truncated, emptied) is
 refused the same way. Restore it from version control or a backup, or
@@ -212,6 +218,9 @@ export function keyFromFilename(name: string): string {
   return name.slice(0, -ENTRY_FILE_SUFFIX.length);
 }
 
+// #305 F70: defined beside shellSpelling (#305 F83), which prints such a name.
+export { hasControlCharacter };
+
 /**
  * Returns true if the key is safe to use as a flat entry filename.
  * A valid key:
@@ -219,7 +228,11 @@ export function keyFromFilename(name: string): string {
  *   - Does not start with `_` (reserved for sidecars like `_aliases`, `_confirm`)
  *   - Does not start or end with `.` (would create empty segments and a hidden file)
  *   - Contains no path separators (`/`, `\`) — keys are flat filenames, not paths
- *   - Contains no NUL, which no filename can hold
+ *   - Contains no control character (#305 F70, hasControlCharacter; C1 too,
+ *     #305 F106): NUL,
+ *     which no filename can hold, nor any other, which printed a key as
+ *     lines and terminal escapes of its own. The scan skips such a file, and
+ *     `rvr lint` names it.
  *   - Has no empty segment, `..` segment, or prototype-polluting name (`__proto__`,
  *     `constructor`, `prototype`) when split on `.`
  *
@@ -233,8 +246,7 @@ export function isValidEntryKey(key: string): boolean {
   if (!key || key.startsWith('_')) return false;
   if (key.startsWith('.') || key.endsWith('.')) return false;
   if (key.includes('/') || key.includes('\\')) return false;
-  // NUL ends a path at the system call: no file can be named with one.
-  if (key.includes('\0')) return false;
+  if (hasControlCharacter(key)) return false;
   const parts = key.split('.');
   for (const part of parts) {
     if (!part || part === '..' ||
@@ -326,7 +338,7 @@ function formTwin(dir: string, key: string, index: Map<string, string[]>): strin
 
 export function entryFilePath(dir: string, key: string): string {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   const filePath = path.join(dir, key + ENTRY_FILE_SUFFIX);
   // Defense in depth: ensure the resolved path stays inside the store directory.
@@ -334,7 +346,7 @@ export function entryFilePath(dir: string, key: string): string {
   const resolvedFile = path.resolve(filePath);
   const relative = path.relative(resolvedDir, resolvedFile);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`Key resolves outside store directory: ${JSON.stringify(key)}`);
+    throw new Error(`Key resolves outside store directory: ${jsonName(key)}`);
   }
   return filePath;
 }
@@ -422,6 +434,7 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
       && (kind !== 'aliases' || Object.values(parsed).every(target => typeof target === 'string'))) {
+      dropControlCharacterNames(parsed as Record<string, unknown>);
       return { data: parsed as T };
     }
   } catch { /* classified below */ }
@@ -430,21 +443,131 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
 }
 
 /**
+ * #305 F70: a sidecar's names that hold a control character are ignored, as
+ * an entry file named so is; `rvr lint` names them. An alias by its name
+ * only: one whose target holds one resolves to a key no read accepts, and
+ * dropping it would send its name on to the entry or global alias of that
+ * name. Ignoring such a name changes nothing for a valid key: a flag gates
+ * the key named like it, case aside (case mapping keeps the control
+ * character), and a key whose file the flag's name opens, which
+ * entryIdentity.ts asks only of valid names; an alias is looked up by its
+ * exact name. Typed, such a name now resolves to itself, which no read
+ * accepts, so nothing runs under it. A later write of the list leaves it out.
+ */
+function dropControlCharacterNames(map: Record<string, unknown>): void {
+  for (const name of Object.keys(map)) if (hasControlCharacter(name)) delete map[name];
+}
+
+/** #305 F70: what the store ignores in `dir` for a control character in its name, for lint. */
+export interface ControlCharacterName {
+  kind: 'entry' | 'aliases' | 'confirm' | 'reply';
+  path: string;
+  name: string;
+  /** An alias kept, whose target holds one: it reaches no entry, and prints raw. */
+  target?: string;
+}
+
+/**
+ * #305 F70: the entry files in the store directory `dir` whose key holds a
+ * control character (the scan skips them), and the alias names and flags
+ * such a name that readSidecar drops, and the aliases it keeps whose target
+ * holds one. Read from disk. A file that cannot be read is reported
+ * elsewhere, as unreadable.
+ */
+export function controlCharacterNames(dir: string): ControlCharacterName[] {
+  const found: ControlCharacterName[] = [];
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir).sort();
+  } catch {
+    return found;
+  }
+  for (const file of files) {
+    if (isEntryFilename(file) && hasControlCharacter(keyFromFilename(file))) {
+      found.push({ kind: 'entry', path: path.join(dir, file), name: keyFromFilename(file) });
+    }
+  }
+  for (const [kind, file] of [['aliases', ALIASES_FILE], ['confirm', CONFIRM_FILE]] as const) {
+    const filePath = path.join(dir, file);
+    try {
+      const parsed: unknown = JSON.parse(readStoreFile(filePath));
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      for (const [name, target] of Object.entries(parsed)) {
+        if (hasControlCharacter(name)) found.push({ kind, path: filePath, name });
+        else if (kind === 'aliases' && typeof target === 'string' && hasControlCharacter(target)) found.push({ kind, path: filePath, name, target });
+      }
+    } catch { /* missing, or unreadable: reported as such */ }
+  }
+  return found;
+}
+
+/**
+ * #305 F64, F3, F66: the entry file at `filePath` when it is there and
+ * reading it failed (`err`) — a symbolic link (never followed, #159), a
+ * directory, a file without read permission — or undefined when no file is
+ * there. Reported as a file that does not parse is: unreadable, never absent.
+ */
+function unreadableEntryAt(filePath: string, key: string, err: unknown): UnreadableFile | undefined {
+  if (isENOENT(err)) return undefined;
+  try {
+    fs.lstatSync(filePath);
+  } catch {
+    return undefined;
+  }
+  return { kind: 'entry', path: filePath, key, reason: 'read' };
+}
+
+/** Is the path a symbolic link? A write replaces the link, never its target (#159, #283). */
+function isSymlink(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fresh read of one entry file, for the write guards (#215): returns the
- * unreadable descriptor when the file exists and does not parse, undefined
- * when it parses or is absent. Other read failures (a symlink, EACCES) are
- * not this guard's business — the callers' existing handling applies.
+ * unreadable descriptor when the file exists and does not parse, or exists
+ * and cannot be read (#305 F64: a write replaced a file without read
+ * permission, and its value was lost); undefined when it parses or is
+ * absent. A symbolic link is not refused: the write replaces the link,
+ * never its target (#159, #283).
  */
 function probeEntryFile(filePath: string, key: string): UnreadableFile | undefined {
   let raw: string;
   try {
     raw = readStoreFile(filePath);
-  } catch {
-    return undefined;
+  } catch (err) {
+    return isSymlink(filePath) ? undefined : unreadableEntryAt(filePath, key, err);
   }
   return parseEntryWrapper(raw)
     ? undefined
     : { kind: 'entry', path: filePath, key, reason: classifyUnparseable(raw) };
+}
+
+/**
+ * #305 F113: the files a write of `keys` would refuse to replace, and the
+ * alias map and the confirmation list when it rewrites them (step 3b of the
+ * commit), from a fresh read of each, listed as the write lists them. Read
+ * without the lock, for a caller that must refuse before work of its own
+ * (an import's backup); the write decides again under the lock.
+ */
+export function unreadableWriteTargets(dir: string, keys: readonly string[], sidecars: { aliases: boolean; confirm: boolean }): UnreadableFile[] {
+  const refused: UnreadableFile[] = [];
+  for (const key of keys) {
+    const broken = probeEntryFile(entryFilePath(dir, key), key);
+    if (broken) refused.push(broken);
+  }
+  if (sidecars.aliases) {
+    const broken = readSidecar(path.join(dir, ALIASES_FILE), 'aliases').unreadable;
+    if (broken) refused.push(broken);
+  }
+  if (sidecars.confirm) {
+    const broken = readSidecar(path.join(dir, CONFIRM_FILE), 'confirm').unreadable;
+    if (broken) refused.push(broken);
+  }
+  return refused;
 }
 
 /**
@@ -763,7 +886,9 @@ export function createDirectoryStore(
       }
       throw err;
     }
-    if (cached?.mtimeMs === stat.mtimeMs) {
+    // #305 F86: one recorded as a file the store cannot read is read again:
+    // `chmod` repairs it without moving its mtime.
+    if (cached?.mtimeMs === stat.mtimeMs && cached.unreadable?.reason !== 'read') {
       return cached;
     }
     const { data, unreadable } = readSidecar<T>(filePath, kind);
@@ -805,9 +930,17 @@ export function createDirectoryStore(
    */
   function unreadableFileChanged(): boolean {
     const recorded: [string, number][] = [];
-    for (const u of unreadableEntries.values()) recorded.push([u.file.path, u.mtimeMs]);
-    if (aliasesCache?.unreadable) recorded.push([aliasesCache.unreadable.path, aliasesCache.mtimeMs]);
-    if (confirmCache?.unreadable) recorded.push([confirmCache.unreadable.path, confirmCache.mtimeMs]);
+    for (const u of unreadableEntries.values()) {
+      // #305 F64: `chmod` makes a file readable without moving its mtime.
+      if (u.file.reason === 'read') return true;
+      recorded.push([u.file.path, u.mtimeMs]);
+    }
+    for (const cache of [aliasesCache, confirmCache]) {
+      if (!cache?.unreadable) continue;
+      // #305 F86: so does a sidecar's.
+      if (cache.unreadable.reason === 'read') return true;
+      recorded.push([cache.unreadable.path, cache.mtimeMs]);
+    }
     for (const [filePath, mtimeMs] of recorded) {
       try {
         if (fs.lstatSync(filePath).mtimeMs !== mtimeMs) return true;
@@ -846,6 +979,10 @@ export function createDirectoryStore(
         return;
       }
       scannedMtimeMs = dirStat.mtimeMs;
+      // #305 F4: and the mark of the scan before this one goes now. The
+      // scan below prunes the caches as it goes, and if it throws part-way
+      // the next read must not take the fast skip over what it pruned.
+      dirMtimeMs = -1;
     } catch (err) {
       if (isENOENT(err)) {
         entryCache.clear();
@@ -877,12 +1014,14 @@ export function createDirectoryStore(
     for (const file of files) {
       if (!isEntryFilename(file)) continue;
       const filePath = path.join(dir, file);
-      let mtimeMs: number;
+      let st: fs.Stats;
       try {
-        mtimeMs = fs.statSync(filePath).mtimeMs;
+        // lstat (#305 F66): a symbolic link is reported as one, never followed.
+        st = fs.lstatSync(filePath);
       } catch {
         continue;
       }
+      const mtimeMs = st.mtimeMs;
       const key = keyFromFilename(file);
       if (!isValidEntryKey(key)) {
         debug(`Skipping entry file with unsafe key: ${file}`);
@@ -896,7 +1035,17 @@ export function createDirectoryStore(
         unreadableEntries.delete(key);
         continue;
       }
-      if (unreadableEntries.get(key)?.mtimeMs === mtimeMs) continue;
+      // #305 F64: a file recorded as one the store cannot read is tried
+      // again on every scan: `chmod` repairs it without moving its mtime.
+      const recorded = unreadableEntries.get(key);
+      if (recorded?.mtimeMs === mtimeMs && recorded.file.reason !== 'read') continue;
+      // #305 F3, F66: a symbolic link or a directory in an entry's place is
+      // there, and not read: reported, as a file that does not parse is.
+      if (!st.isFile()) {
+        entryCache.delete(key);
+        unreadableEntries.set(key, { file: { kind: 'entry', path: filePath, key, reason: 'read' }, mtimeMs });
+        continue;
+      }
       try {
         const raw = readStoreFile(filePath);
         const wrapper = parseEntryWrapper(raw);
@@ -916,6 +1065,12 @@ export function createDirectoryStore(
         }
       } catch (err) {
         debug(`Failed to read entry file ${filePath}: ${String(err)}`);
+        // #305 F64: a file without read permission is there, not absent.
+        const broken = unreadableEntryAt(filePath, key, err);
+        if (broken) {
+          entryCache.delete(key);
+          unreadableEntries.set(key, { file: broken, mtimeMs });
+        }
       }
     }
 
@@ -1206,6 +1361,12 @@ export function createDirectoryStore(
           valueEquals(current.wrapper.value, value) &&
           current.wrapper.meta?.updated === newUpdated;
         if (!unchanged) toWrite.push([key, value, newUpdated]);
+      }
+      // #305 F12: nor a key whose file name would not fit. A longer key
+      // already stored is not written unless it changes, so it stays.
+      for (const [key] of toWrite) {
+        const tooLong = keyTooLong(key);
+        if (tooLong) throw tooLong;
       }
       const aliasPath = path.join(dir, ALIASES_FILE);
       const confirmPath = path.join(dir, CONFIRM_FILE);
@@ -1624,6 +1785,10 @@ export function createDirectoryStore(
       if (!isENOENT(err)) {
         debug(`getOne(${key}) failed: ${String(err)}`);
       }
+      // #305 F64, F3, F66: a file that is there and cannot be read — a
+      // symbolic link, a directory, no read permission — is not a miss.
+      const broken = unreadableEntryAt(filePath, key, err);
+      if (broken) throw new StoreUnreadableError([broken], 'read');
       return undefined;
     }
     const wrapper = parseEntryWrapper(raw);
@@ -1668,8 +1833,11 @@ export function createDirectoryStore(
   /** setOne()'s body. `progress.changed`: the entry file was written. */
   function writeOne(key: string, value: CodexValue, updated: number, progress: CommitProgress): boolean {
     if (!isValidEntryKey(key)) {
-      throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+      throw new Error(`Invalid store key: ${jsonName(key)}`);
     }
+    // #305 F12: a key whose file name would not fit, refused before anything is written.
+    const tooLong = keyTooLong(key);
+    if (tooLong) throw tooLong;
     const dir = getDirPath();
     assertNotTestCheckout(dir);
     ensureDir();
@@ -1735,6 +1903,11 @@ export function createDirectoryStore(
         if (!isENOENT(err)) {
           debug(`setOne(${key}) read-existing failed: ${String(err)}`);
         }
+        // #305 F64: a file that is there and cannot be read (no permission,
+        // a directory) is refused, not replaced: its value was lost. A
+        // symbolic link is replaced, as above.
+        const broken = isSymlink(filePath) ? undefined : unreadableEntryAt(filePath, key, err);
+        if (broken) throw new StoreUnreadableError([broken], 'write');
       }
       if (existingRaw !== undefined) {
         const existing = parseEntryWrapper(existingRaw);
@@ -1897,9 +2070,12 @@ export function migrateFileToDirectory(
     } catch { /* no directory yet: take the lock and look again */ }
   }
   assertNotTestCheckout(newDirPath);   // #274: the lock, the directory, the backup
+  // #305 F11: with a legacy file there to migrate, wait as a store write
+  // does. The default 31 ms gave up on a lock another process's migration
+  // held (LockTimeoutError), and the caller ran with no project.
   return withFileLock(getStoreLockKey(newDirPath), () =>
     migrateFileToDirectoryLocked(oldFilePath, newDirPath)
-  );
+  , STORE_LOCK_WAIT_MS);
 }
 
 /**
@@ -1977,7 +2153,9 @@ function migrateFileToDirectoryLocked(
   try {
     for (const [key, value] of Object.entries(flat)) {
       if (!isValidEntryKey(key)) {
-        debug(`Skipping entry with invalid key during migration: ${JSON.stringify(key)}`);
+        // #305 F107: a legacy file's key, spelled as F83 spells a name, in any output mode.
+        const spelled = spelledName(key);
+        debug(`Skipping entry with invalid key during migration: ${spelled === key ? `'${key}'` : spelled}`);
         continue;
       }
       const updated = meta[key];

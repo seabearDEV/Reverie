@@ -24,6 +24,8 @@ vi.mock('../alias', () => ({
   aliasOverEntryFor: (): undefined => undefined,
   aliasesOverEntriesIn: (): never[] => [],
   restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
   loadAliases: vi.fn(() => ({
     srv: 'server.prod.ip',
     build: 'commands.build',
@@ -82,6 +84,16 @@ describe('searchEntries', () => {
   it('finds entries matching a value pattern', () => {
     const { dataCount } = searchEntries('192.168');
     expect(dataCount).toBe(1);
+  });
+
+  // #305 F35: "Found 1 matches".
+  it('one hit: "Found 1 match for", two: "Found 2 matches for"', () => {
+    const { dataCount, aliasCount } = searchEntries('192.168');
+    expect(dataCount + aliasCount).toBe(1);
+    expect(consoleSpy).toHaveBeenCalledWith("Found 1 match for '192.168':");
+    consoleSpy.mockClear();
+    searchEntries('3000|8080', { regex: true });
+    expect(consoleSpy).toHaveBeenCalledWith("Found 2 matches for '3000|8080':");
   });
 
   it('returns zero for no matches', () => {

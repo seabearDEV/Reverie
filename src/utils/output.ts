@@ -8,6 +8,28 @@
 // original writer in its finally block. Contract is pinned by the committed
 // design doc — see docs/design-117-cli-agent-parity.md.
 
+import { formatWithOptions } from 'node:util';
+
+/**
+ * What a console.log of `args` prints, newline included. Under Bun,
+ * console.log takes a native write path, not process.stdout.write, so the
+ * code that has to see it (the CLI instrumentation, the pager) wraps
+ * console.log and formats the line itself.
+ */
+export function formatConsoleLine(args: unknown[]): string {
+  try {
+    return formatWithOptions({ colors: false }, ...args) + '\n';
+  } catch {
+    return args.map((arg) => {
+      try {
+        return String(arg);
+      } catch {
+        return '[unformattable]';
+      }
+    }).join(' ') + '\n';
+  }
+}
+
 /** Envelope SCHEMA version. Bumps only on a breaking envelope-shape change. */
 export const ENVELOPE_VERSION = '1';
 

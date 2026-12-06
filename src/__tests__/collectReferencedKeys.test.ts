@@ -29,6 +29,8 @@ vi.mock('../alias', () => {
     aliasOverEntryFor: (): undefined => undefined,
     aliasesOverEntriesIn: (): never[] => [],
     restoredAliasesOverEntries: (): never[] => [],
+  // #305 F8: and no alias of the other store is named after an imported entry.
+  otherStoreAliases: (): undefined => undefined,
     resolveKey,
     loadAliases: vi.fn(() => ({})),
     // The resolver's wrappers, over the resolveKey mock (helpers/resolverMocks).

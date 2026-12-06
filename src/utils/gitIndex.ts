@@ -60,15 +60,33 @@ function inGitWorkTree(dir: string): boolean {
 }
 
 function hasGitAbove(start: string): boolean {
+  return gitTopAbove(start) !== undefined;
+}
+
+/** The nearest directory at or above `start` that holds a `.git`, or undefined. */
+function gitTopAbove(start: string): string | undefined {
   for (let d = start; ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) return true;
-    if (path.dirname(d) === d) return false;
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return undefined;
   }
 }
 
 /** Whether `dir` is in a git work tree as far as the filesystem says: where git is asked at all. */
 export function inWorkTree(dir: string): boolean {
   return inGitWorkTree(dir);
+}
+
+/**
+ * The top of the work tree `dir` is in, by inWorkTree's walk, as a real
+ * path: the one git started in `dir` finds (from its real path), else the
+ * one above it as written. Undefined when there is none.
+ */
+export function workTreeTop(dir: string): string | undefined {
+  let real: string | undefined;
+  try { real = fs.realpathSync(dir); } catch { /* not there: as written only */ }
+  const top = (real !== undefined ? gitTopAbove(real) : undefined) ?? gitTopAbove(path.resolve(dir));
+  if (top === undefined) return undefined;
+  try { return fs.realpathSync(top); } catch { return top; }
 }
 
 /** Where git is started from: home, or the root of the store's filesystem. Copied from trackedKeys.ts. */
@@ -134,6 +152,25 @@ export function gitUnmergedFiles(dir: string): Map<string, UnmergedStages> | und
     files.set(name, stages);
   }
   return files;
+}
+
+/**
+ * The ref git keeps for the other side of the merge, rebase or cherry-pick
+ * in progress in the repository `dir` is in, or undefined when none is (or
+ * git cannot say). #305 F94: a command naming a ref git does not have
+ * exits 128.
+ */
+export function inProgressHead(dir: string): 'MERGE_HEAD' | 'REBASE_HEAD' | 'CHERRY_PICK_HEAD' | undefined {
+  return (['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD'] as const).find(ref => git(dir, ['rev-parse', '-q', '--verify', ref]) !== undefined);
+}
+
+/**
+ * Whether the repository `dir` is in has a commit: false before the first
+ * one, when HEAD names none (#305 F94: `log HEAD` exits 128 there), and when
+ * git cannot say.
+ */
+export function hasCommit(dir: string): boolean {
+  return git(dir, ['rev-parse', '-q', '--verify', 'HEAD']) !== undefined;
 }
 
 /** A blob's bytes as text, or undefined when git cannot give them. */

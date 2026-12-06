@@ -1,5 +1,4 @@
 import path from 'path';
-import { formatWithOptions } from 'node:util';
 import { Scope } from '../store';
 import { getValue, getEntriesFlat } from '../storage';
 import { aliasTargetListed, resolveTypedName } from '../alias';
@@ -17,7 +16,7 @@ import { KeyCollisionError } from './keyCollision';
 import { loadConfig } from '../config';
 import { color } from '../formatting';
 import { StoreUnreadableError, listUnreadableFiles, markUnreadableShown, takeWriteRefused, unreadableWarning, unreadableWarningBlock, withoutShown } from './unreadable';
-import { isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted } from './output';
+import { formatConsoleLine, isJsonMode, failJson, emitEnvelope, addWarning, hasWarning, setResult, hasResult, hasError, takeSignals, takeErrorCode, serializeEnvelope, alreadyEmitted, type ErrorCode } from './output';
 
 // ── Shared constants (used by both MCP and CLI wrappers) ─────────────
 
@@ -83,10 +82,11 @@ export function captureCopySource(sourceKey: string | undefined, scope: Scope, k
   } catch { return undefined; }
 }
 
-/** Before/after capture for BULK_OPS — whole-store ops log an entry count. */
+/** Before/after capture for BULK_OPS — whole-store ops log an entry count, "1 entry" at one (#305 F78). */
 export function captureBulkCount(scope: Scope): string | undefined {
   try {
-    return `${Object.keys(getEntriesFlat(scope)).length} entries`;
+    const n = Object.keys(getEntriesFlat(scope)).length;
+    return `${n} ${n === 1 ? 'entry' : 'entries'}`;
   } catch { return undefined; }
 }
 
@@ -100,6 +100,8 @@ export interface AfterValueInputs {
   key?: string | undefined;
   /** `key` is already the resolved entry key (captureValue's `keyResolved`, #305 L30). */
   keyResolved?: boolean | undefined;
+  /** The set asked for encryption: its value is never the after-value (#305 F46). */
+  encrypted?: boolean | undefined;
   scope: Scope;
 }
 
@@ -110,6 +112,7 @@ export interface AfterValueInputs {
  * keep this the single home.
  */
 export function deriveAfterValue(tool: string, inputs: AfterValueInputs): string | undefined {
+  if (tool === 'reverie_set' && inputs.encrypted) return '[encrypted]';
   if (tool === 'reverie_set' || tool === 'reverie_config_set' || tool === 'reverie_reply') return sanitizeValue(inputs.writeValue);
   if (tool === 'reverie_copy') return inputs.copySourceValue;
   if (tool === 'reverie_rename') return inputs.before; // Rename preserves the value
@@ -138,7 +141,9 @@ export function isRedundantWrite(
 ): true | undefined {
   const isReadOnlyWrite = tool === 'reverie_rename' ||
     (tool === 'reverie_run' && params?.dry === true) ||
-    (tool === 'reverie_import' && params?.preview === true);
+    (tool === 'reverie_import' && params?.preview === true) ||
+    // #305 F46: both sides read `[encrypted]`, whatever the value did.
+    (tool === 'reverie_set' && params?.encrypt === true);
   return op === 'write' && !isReadOnlyWrite && before !== undefined && after !== undefined && before === after
     ? true
     : undefined;
@@ -161,6 +166,19 @@ export interface CliToolContext {
    *  last, so its `ok` and `error` cover every pair. A deferring call's row
    *  records no response bytes: it wrote none. */
   deferEnvelope?: boolean | undefined;
+}
+
+/**
+ * The code a command's uncaught throw is reported with: the class of what
+ * it threw, else RUNTIME. The wrapper's, and (#305 F5) index.ts's for a throw
+ * before the wrapper was reached.
+ */
+export function thrownErrorCode(err: unknown): ErrorCode {
+  return err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
+    : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
+    : isStoreIoError(err) ? 'IO'
+    : err instanceof KeyCollisionError ? err.code
+    : 'RUNTIME';
 }
 
 /**
@@ -248,27 +266,14 @@ export async function withCliInstrumentation<T>(
   const originalConsoleLog = console.log;
   const originalConsoleError = console.error;
   if (isBun) {
-    const formatArgs = (args: unknown[]): string => {
-      try {
-        return formatWithOptions({ colors: false }, ...args) + '\n';
-      } catch {
-        return args.map((arg) => {
-          try {
-            return String(arg);
-          } catch {
-            return '[unformattable]';
-          }
-        }).join(' ') + '\n';
-      }
-    };
     console.log = function (...args: unknown[]): void {
-      addResponseBytes(Buffer.byteLength(formatArgs(args), 'utf8'));
+      addResponseBytes(Buffer.byteLength(formatConsoleLine(args), 'utf8'));
       // Under Bun, console.log bypasses process.stdout.write, so swallow it
       // here in JSON mode (mirrors the stdout sink above).
       if (!jsonMode) originalConsoleLog.apply(console, args);
     };
     console.error = function (...args: unknown[]): void {
-      addResponseBytes(Buffer.byteLength(formatArgs(args), 'utf8'));
+      addResponseBytes(Buffer.byteLength(formatConsoleLine(args), 'utf8'));
       // console.error goes to stderr — always forward, even in JSON mode.
       originalConsoleError.apply(console, args);
     };
@@ -294,11 +299,7 @@ export async function withCliInstrumentation<T>(
   } catch (err) {
     success = false;
     errorMsg = String(err);
-    thrownCode = err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
-      : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
-      : isStoreIoError(err) ? 'IO'
-      : err instanceof KeyCollisionError ? err.code
-      : 'RUNTIME';
+    thrownCode = thrownErrorCode(err);
     if (err instanceof ProjectResolutionError) {
       refusedReason = 'project_unresolved';
     } else if (err instanceof StoreUnreadableError) {
@@ -313,12 +314,7 @@ export async function withCliInstrumentation<T>(
     // catch internally via handleError; this covers direct-call handlers
     // like the inline alias/confirm actions.)
     if (jsonMode) {
-      const code = err instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED'
-        : err instanceof StoreUnreadableError ? 'STORE_UNREADABLE'
-        : isStoreIoError(err) ? 'IO'
-        : err instanceof KeyCollisionError ? err.code
-        : 'RUNTIME';
-      failJson(code, err instanceof Error ? err.message : String(err));
+      failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
     } else if (err instanceof StoreUnreadableError || err instanceof ProjectResolutionError || isStoreIoError(err) || err instanceof KeyCollisionError) {
       // An expected, self-explaining failure: its message, not a stack trace
       // (#249: confirm and alias set/remove reach here outside a project;
@@ -373,6 +369,7 @@ export async function withCliInstrumentation<T>(
         aliasPath: (ctx.params?.path as string | undefined) ?? (ctx.params?.target as string | undefined),
         key: ctx.key,
         keyResolved: ctx.keyResolved,
+        encrypted: ctx.params?.encrypt === true,
         scope,
       });
     } else if (isWrite && BULK_OPS.has(ctx.tool) && success) {

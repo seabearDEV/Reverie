@@ -1,11 +1,28 @@
 import { execSync } from 'child_process';
 import { resolveReferenceName } from '../alias';
 import { getValueWithStore } from '../storage';
-import type { NameScope } from './nameResolver';
+import type { NameScope, Resolution } from './nameResolver';
 import { flattenObject } from './objectPath';
 import { isEncrypted } from './crypto';
 import { StoreUnreadableError } from './unreadable';
 import { CodexValue } from '../types';
+import { printableName, shownText } from './keyCollision';
+
+/**
+ * #305 F107: a reference name, taken from a stored value, as a message
+ * quotes it: "name", or `$'…'` (F83) for one holding a control character,
+ * which printed raw made lines and terminal escapes of its own. JSON output
+ * keeps it as it is.
+ */
+function quotedRef(name: string): string {
+  const printed = printableName(name);
+  return printed === name ? `"${name}"` : printed;
+}
+
+/** #305 F107: `${name}` as a warning writes the reference, spelled as quotedRef spells a name. */
+function refText(name: string, escaped = false): string {
+  return printableName(`${escaped ? '\\' : ''}$` + `{${name}}`);
+}
 
 const MAX_DEPTH = 10;
 
@@ -63,6 +80,46 @@ export interface ReferenceTrace {
    * message. What comes after that point was not checked.
    */
   incomplete?: string;
+  /**
+   * #305 F61: every lookup the walk made, by the store of the entry holding
+   * the reference and the name as written (lookUp). The exec pass reads only
+   * these; the run's preview reads them first (runPreview, #305 F97).
+   */
+  lookups: Map<string, Lookup>;
+}
+
+/** One reference's lookup in a run: what its alias resolved to, the value and the store it is in; or what the lookup threw. */
+type Lookup = { named: Resolution; value: CodexValue | undefined; store: EntryStore } | { error: unknown };
+
+/**
+ * What `name`, written in an entry of `from`, names and holds (#280).
+ *
+ * #305 F61: a run executes from one snapshot. The gate's walk (a trace, not
+ * `replay`) looks each reference up once, keeps the answer — a failure
+ * too — and gates on it; the exec pass (`replay`) reads only those answers.
+ * Before, exec looked every reference up again, after the commands before
+ * it had run, so a `$(…)` could change what a later reference ran past the
+ * gate: rewrite an entry (by `set` or in its file), remove a flag, create an
+ * alias or a project entry over a global one. A lookup the walk did not make
+ * throws: nothing the gate did not see runs. Reads (no trace) look up live.
+ */
+function lookUp(name: string, from: EntryStore, trace: ReferenceTrace | undefined, replay: boolean): { named: Resolution; value: CodexValue | undefined; store: EntryStore } {
+  const at = `${from}:${name}`;
+  let found = trace?.lookups.get(at);
+  if (replay && found === undefined) {
+    throw new Error(`Interpolation refused: ${quotedRef(name)} was not looked up when the run was checked`);
+  }
+  if (found === undefined) {
+    try {
+      const named = resolveReferenceName(name, from);
+      found = { named, ...readIn(named.key, named.scope, from) };
+    } catch (error) {
+      found = { error };
+    }
+    trace?.lookups.set(at, found);
+  }
+  if ('error' in found) throw found.error;
+  return found;
 }
 
 /**
@@ -227,13 +284,13 @@ export function unresolvedWarning(key: string, u: UnresolvedOnRead): string {
   if (u.ref === undefined) {
     return u.via === undefined
       ? `'${key}' ${u.why}. ${tail}`
-      : `'${key}' refers to \${${u.via}}, which ${u.why}. ${tail}`;
+      : `'${key}' refers to ${refText(u.via)}, which ${u.why}. ${tail}`;
   }
   if (u.via !== undefined) {
-    return `'${key}' refers to \${${u.via}}, which leads to \${${u.ref}}, and that ${u.why}. ${tail}`;
+    return `'${key}' refers to ${refText(u.via)}, which leads to ${refText(u.ref)}, and that ${u.why}. ${tail}`;
   }
-  return `'${key}' refers to \${${u.ref}}, which ${u.why}. ${tail} `
-    + `If that is literal text, store it escaped: \\\${${u.ref}}.`;
+  return `'${key}' refers to ${refText(u.ref)}, which ${u.why}. ${tail} `
+    + `If that is literal text, store it escaped: ${refText(u.ref, true)}.`;
 }
 
 /** What follows the warnings a listing prints, when more entries than it names hold an unresolved reference. */
@@ -306,8 +363,9 @@ function parseRef(ref: string): { key: string; modifier?: ':-' | ':?'; modValue?
 function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache: Map<string, string>, allowExec: boolean, trace?: ReferenceTrace, noExec = false, tolerated?: Tolerated[], from: EntryStore = 'project'): string {
   const { key: rawKey, modifier, modValue } = parseRef(ref);
   const name = rawKey.trim();
-  // #280: aliases and values as the store of the entry holding this ref sees them.
-  const named = resolveReferenceName(name, from);
+  // #280: aliases and values as the store of the entry holding this ref sees
+  // them. #305 F61: on the exec pass, as the gate's walk saw them.
+  const { named, value: resolved, store } = lookUp(name, from, trace, allowExec);
   const resolvedKey = named.key;
   // #158: record every key reached through interpolation so the run-path
   // confirm gate can consult keys pulled in transitively, not just the
@@ -316,7 +374,6 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
   // only the key its alias names.
   if (trace) for (const k of named.gateNames) trace.keys.add(k);
 
-  const { value: resolved, store } = readIn(resolvedKey, named.scope, from);
   const id = entryId(store, resolvedKey);
   trace?.reads.set(id, resolved ?? null);
 
@@ -336,18 +393,19 @@ function resolveRef(ref: string, maxDepth: number, seen: Set<string>, execCache:
     if (modifier === ':?') {
       // Strict: the user opted in to fail-loud by writing `:?`. If we
       // returned the raw template here, the loudness would be silent.
-      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- empty string should also use generic message
-      throw new StrictInterpolationError(modValue || `"${name}" is required but not set`);
+      // An empty message takes the generic one. #305 F107: a message is
+      // stored text, spelled when it would hide some.
+      throw new StrictInterpolationError(modValue ? shownText(modValue) : `${quotedRef(name)} is required but not set`);
     }
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" not found`, ref, 'missing');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} not found`, ref, 'missing');
   }
 
   if (typeof resolved !== 'string') {
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" is not a string value`, ref, 'not-a-value');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} is not a string value`, ref, 'not-a-value');
   }
 
   if (isEncrypted(resolved)) {
-    throw new UnresolvedReferenceError(`Interpolation failed: "${name}" is encrypted`, ref, 'encrypted');
+    throw new UnresolvedReferenceError(`Interpolation failed: ${quotedRef(name)} is encrypted`, ref, 'encrypted');
   }
 
   if (maxDepth <= 0) {
@@ -382,13 +440,13 @@ const SHELL_SYNTAX = /[`$;&|<>()'"\\#\n]/;
 function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCache: Map<string, string>, trace?: ReferenceTrace, noExec = false, from: EntryStore = 'project'): string {
   const name = ref.trim();
   // #280: the command a global entry's `$(key)` runs is the global store's.
-  const named = resolveReferenceName(name, from);
+  // #305 F61: on the exec pass, the command the gate's walk saw.
+  const { named, value: resolved, store } = lookUp(name, from, trace, !noExec);
   const resolvedKey = named.key;
   // #158: an exec ref pulls in a key transitively too — record it for the
   // confirm gate. #279: under the name as written as well.
   if (trace) for (const k of named.gateNames) trace.keys.add(k);
 
-  const { value: resolved, store } = readIn(resolvedKey, named.scope, from);
   const id = entryId(store, resolvedKey);
   trace?.reads.set(id, resolved ?? null);
 
@@ -407,17 +465,17 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
     // Collect mode (#158): a missing exec ref is not fatal — we are only
     // enumerating keys for the gate, not producing a command.
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" not found`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} not found`);
   }
 
   if (typeof resolved !== 'string') {
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" is not a string value`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} is not a string value`);
   }
 
   if (isEncrypted(resolved)) {
     if (noExec) return '';
-    throw new Error(`Exec interpolation failed: "${ref}" is encrypted`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} is encrypted`);
   }
 
   if (maxDepth <= 0) {
@@ -453,7 +511,7 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
     // the original error would let any handler that inspects the cause chain
     // surface command output the message intentionally withholds.
     // eslint-disable-next-line preserve-caught-error
-    throw new Error(`Exec interpolation failed: "${ref}" exited with code ${code}`);
+    throw new Error(`Exec interpolation failed: ${quotedRef(ref)} exited with code ${code}`);
   }
   // Trailing newlines go, as the shell's own $(...) drops them.
   const result = stdout.replace(/\n+$/, '');
@@ -466,7 +524,7 @@ function resolveExecRef(ref: string, maxDepth: number, seen: Set<string>, execCa
   const syntax = SHELL_SYNTAX.exec(result);
   if (syntax) {
     const shown = syntax[0] === '\n' ? 'a newline' : `'${syntax[0]}'`;
-    throw new Error(`Exec interpolation refused: "${ref}" printed shell syntax (${shown}); pasted into the command, its output would run as code`);
+    throw new Error(`Exec interpolation refused: ${quotedRef(ref)} printed shell syntax (${shown}); pasted into the command, its output would run as code`);
   }
   execCache.set(id, result);
   return result;
@@ -625,7 +683,7 @@ export function interpolate(
             // without running it. Refuse it on the paths that run commands.
             // An empty span counts: in collect mode a nested exec yields ''.
             if (substituted.some(([s, e]) => s <= close && e >= i + 2)) {
-              throw new Error(`Exec interpolation refused: "${result.slice(i, close + 1)}" takes its key from a \${…} reference; write the key itself`);
+              throw new Error(`Exec interpolation refused: ${quotedRef(result.slice(i, close + 1))} takes its key from a \${…} reference; write the key itself`);
             }
             // noExec (#158): enter the ref to enumerate keys for the confirm
             // gate, but resolveExecRef skips execSync in that mode.
@@ -654,12 +712,30 @@ export function interpolate(
 }
 
 /**
- * The safe (non-exec) pass over a value stored in `from`: what `run` shows
- * for it — the `--dry` text, the confirm prompt, the JSON preview. `$(key)`
- * stays literal.
+ * The safe (non-exec) pass over a value stored in `from`, read live: what a
+ * tree or a search listing shows for it. `$(key)` stays literal. A run shows
+ * runPreview's instead.
  */
 export function interpolateFrom(value: string, from: EntryStore): string {
   return interpolate(value, MAX_DEPTH, new Set<string>(), new Map<string, string>(), false, undefined, false, undefined, from);
+}
+
+/**
+ * #305 F97: what a run shows for each value it runs — the `$` line, `--dry`,
+ * the confirm prompt, the JSON preview, the command an MCP confirm_token
+ * approves: the safe pass (`$(key)` stays literal) over the gate's walk of
+ * the run (collectRunReferences), so what is shown is what runs. It was a
+ * live read made before the walk, and could show other text than ran.
+ *
+ * Every lookup the walk made is read from it. A reference the walk did not
+ * reach (it stopped inside a `$(…)`, which this pass does not enter) is
+ * looked up live, into a copy of the walk's lookups: the run never reads
+ * one, as the exec pass refuses a lookup the walk did not make, so the
+ * walk's own record is never written here. One preview per run.
+ */
+export function runPreview(trace: ReferenceTrace): (value: string, from: EntryStore) => string {
+  const scratch: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0, lookups: new Map(trace.lookups) };
+  return (value, from) => interpolate(value, MAX_DEPTH, new Set<string>(), new Map<string, string>(), false, scratch, false, undefined, from);
 }
 
 /**
@@ -668,12 +744,14 @@ export function interpolateFrom(value: string, from: EntryStore): string {
  * it for the explicit `run`-execution moment, past the confirm gate and with
  * `dry` false. Everything else must use `interpolate()` (safe default).
  *
- * `from` is the store the value was read from (#280). Pass one `execCache`
- * to several calls to run an entry's command once across them (the
- * segments of one `run`).
+ * `trace` is the gate's walk of the run (collectRunReferences): every
+ * reference is read from it, never from the stores (#305 F61). `from` is the
+ * store the value was read from (#280). Pass one `execCache` to several
+ * calls to run an entry's command once across them (the segments of one
+ * `run`).
  */
-export function interpolateExec(value: string, from: EntryStore = 'project', execCache = new Map<string, string>()): string {
-  return interpolate(value, MAX_DEPTH, new Set<string>(), execCache, true, undefined, false, undefined, from);
+export function interpolateExec(value: string, trace: ReferenceTrace, from: EntryStore = 'project', execCache = new Map<string, string>()): string {
+  return interpolate(value, MAX_DEPTH, new Set<string>(), execCache, true, trace, false, undefined, from);
 }
 
 /**
@@ -697,10 +775,12 @@ export function collectReferences(value: string, from: EntryStore = 'project'): 
  *
  * The walk stops at the first error, as exec does, and says so in
  * `incomplete`: the trace then holds only what came before. The gate unions
- * the keys, and fails closed on walkUnchecked.
+ * the keys, and fails closed on walkUnchecked. Its lookups are what the run
+ * then executes from (interpolateExec, #305 F61) and what it shows
+ * (runPreview, #305 F97).
  */
 export function collectRunReferences(values: readonly { value: string; from: EntryStore }[], shareCache: boolean): ReferenceTrace {
-  const trace: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0 };
+  const trace: ReferenceTrace = { keys: new Set<string>(), reads: new Map(), execs: 0, lookups: new Map() };
   let execCache = new Map<string, string>();
   for (const { value, from } of values) {
     if (!shareCache) execCache = new Map<string, string>();

@@ -1,7 +1,7 @@
 import { getEntriesFlat, entryStoreOf, Scope } from '../storage';
 import { color } from '../formatting';
 import { findProjectFile, hasProjectStore } from '../store';
-import { foldReplyKey, repliesPhrase, scanReplies } from '../utils/replies';
+import { controlCharacterReplyFiles, foldReplyKey, repliesPhrase, scanReplies } from '../utils/replies';
 import { replyStoreDir } from '../utils/replyStoreDirs';
 import { HANDOFF_KEY } from '../utils/handoff';
 import type { UnreadableFile } from '../utils/unreadable';
@@ -12,8 +12,9 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
-import { entriesUnderEntries, findCollidingPairs, storedKeysOf } from '../utils/keyCollision';
+import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
+import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
+import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
 import path from 'path';
 
@@ -141,6 +142,10 @@ export function checkSeedQuality(flat: Record<string, string>, storeOf: (key: st
 }
 
 const CASE_COLLISION_FIX = 'On a case-insensitive filesystem (default macOS, Windows) each pair is one file. Rename or remove one key of each pair.';
+/** #305 F73: for pairs a disk that folds names reads as one, case aside (findFormPairs). */
+const FORM_PAIR_FIX = 'On a disk that folds names (APFS) each pair is one file. Rename or remove one key of each pair.';
+const CASE_AND_FORM_PAIR_FIX = 'On a case-insensitive filesystem (default macOS, Windows) each pair that differs by case is one file, '
+  + 'and on a disk that folds names (APFS) each other pair is too. Rename or remove one key of each pair.';
 
 function caseCollisionHeadline(n: number): string {
   return `${n} pair${n === 1 ? '' : 's'} of keys cannot both be stored`;
@@ -180,7 +185,7 @@ function lintedEntries(scope: Scope | undefined): Record<string, string> {
 function aliasOverEntryFix(p: AliasOverEntry): string {
   const bin = getBinaryName();
   const g = p.aliasStore === 'global' ? ' -G' : '';
-  return `\`${bin} alias remove ${p.alias}${g}\`, or \`${bin} alias rename ${p.alias} <new name>${g}\`.`;
+  return `\`${keyCommand(`${bin} alias remove`, p.alias, g)}\`, or \`${keyCommand(`${bin} alias rename`, p.alias, g, ' <new name>')}\`.`;
 }
 
 function aliasOverEntryHeadline(n: number): string {
@@ -188,7 +193,7 @@ function aliasOverEntryHeadline(n: number): string {
 }
 
 function describeAliasOverEntry(p: AliasOverEntry): string {
-  return `the ${p.aliasStore} alias '${p.alias}' (-> ${p.target}) over the ${p.entryStore} entry '${p.entry}'`;
+  return `the ${p.aliasStore} alias '${p.alias}' (-> ${printableName(p.target)}) over the ${p.entryStore} entry '${p.entry}'`;
 }
 
 /** An entry with entries stored under it (#267), as lint reports it. */
@@ -197,10 +202,12 @@ interface EntryNamespacePair {
   under: string[];
 }
 
-/** What to do about such a pair; `entry` named when there is one. */
-function entryNamespaceFix(entry = '<entry>'): string {
-  return `Listings and reads of the namespace show only the entry, and \`rvr rename\` refuses it. `
-    + `\`rvr copy\` what you want to keep to a free key; \`rvr rm ${entry}\` then removes both.`;
+/** What to do about such a pair; `entry` named when there is one. In the global store, -G (#305 F93). */
+function entryNamespaceFix(global: boolean, entry?: string): string {
+  const bin = getBinaryName();
+  const g = global ? ' -G' : '';
+  return `Listings and reads of the namespace show only the entry, and \`${bin} rename\` refuses it. `
+    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${entry !== undefined ? keyCommand(`${bin} rm${g}`, entry) : `${bin} rm${g} <entry>`}\` then removes both.`;
 }
 
 function entryNamespaceHeadline(n: number): string {
@@ -238,11 +245,13 @@ interface OrphanedThread {
 }
 
 /** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
-function orphanFix(global: boolean, key = '<key>'): string {
+function orphanFix(global: boolean, key?: string): string {
   const bin = getBinaryName();
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
-  return `\`${bin} rm${g} ${key}\` removes them; \`${bin} set${g} ${key} <value>\` gives them an entry again.`;
+  const rm = key !== undefined ? keyCommand(`${bin} rm${g}`, key) : `${bin} rm${g} <key>`;
+  const set = key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`;
+  return `\`${rm}\` removes them; \`${set}\` gives them an entry again.`;
 }
 
 /**
@@ -261,6 +270,42 @@ function storeDeletions(global: boolean | undefined): UnmergedDeletion[] {
   return dir === undefined ? [] : unmergedDeletions(dir);
 }
 
+/**
+ * #305 F70: names the store ignores for a control character in them, in the
+ * stores lint reads entries from: the project's and the global one in the
+ * default view, the global one with -G or outside a project.
+ */
+function storeControlCharacterNames(global: boolean | undefined): ControlCharacterName[] {
+  const ids: ('project' | 'global')[] = global || !hasProjectStore() ? ['global'] : ['project', 'global'];
+  return ids.flatMap(id => {
+    let dir: string | undefined;
+    try {
+      dir = replyStoreDir(id);
+    } catch {
+      dir = undefined;
+    }
+    // #305 F84: and reply files of such a key.
+    return dir === undefined ? [] : [
+      ...controlCharacterNames(dir),
+      ...controlCharacterReplyFiles(dir).map((r): ControlCharacterName => ({ kind: 'reply', path: r.path, name: r.key })),
+    ];
+  });
+}
+
+function controlCharacterHeadline(n: number): string {
+  return `${n} name${n === 1 ? ' holds' : 's hold'} a control character`;
+}
+
+/** Spelled as bash and zsh read it, `$'…'`: printed raw, such a name prints lines and terminal escapes of its own. */
+function describeControlCharacterName(c: ControlCharacterName): string {
+  if (c.kind === 'entry' || c.kind === 'reply') return `${shellSpelling(displayPath(c.path)) ?? displayPath(c.path)} (${c.kind === 'entry' ? 'an entry' : 'a reply'} file, not read)`;
+  if (c.target !== undefined) return `${displayPath(c.path)}: the alias ${c.name} -> ${shellSpelling(c.target) ?? c.target}, which reaches no entry`;
+  return `${displayPath(c.path)}: the ${c.kind === 'aliases' ? 'alias' : 'flag'} ${shellSpelling(c.name) ?? c.name}, ignored`;
+}
+
+const CONTROL_CHARACTER_FIX = 'A key, an alias or a flag may not hold a control character (U+0000 to U+001F, U+007F, U+0080 to U+009F), and no command reads one. '
+  + 'Rename or delete such an entry or reply file by hand, and edit such a name out of _aliases.json or _confirm.json.';
+
 function deletionHeadline(n: number): string {
   return `${n} store file${n === 1 ? ' has' : 's have'} a modify/delete conflict`;
 }
@@ -270,13 +315,19 @@ function describeDeletion(d: UnmergedDeletion): string {
   return `${displayPath(d.path)}: ${d.deletedBy} deleted it, ${changed} changed it`;
 }
 
-function deletionFix(global: boolean, d?: UnmergedDeletion): string {
+function deletionFix(global: boolean, ds: UnmergedDeletion[]): string {
+  const d = ds.length === 1 ? ds[0] : undefined;
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  const file = d ? displayPath(d.path) : '<file>';
+  // #305 F23, F51: one word per path, and `git -C` from outside the work tree; placeholders as they are.
+  const git = (verb: string): string => (d ? gitCommand(verb, [d.path]) : `git ${verb} <file>`);
   const base = d ? path.basename(d.path, '.json') : '<key>';
-  const drop = base.startsWith('_') ? `\`git rm ${file}\`` : `\`${bin} rm${g} ${base}\`, then \`git rm ${file}\``;
-  return `Which to keep is the user's call: keep the file with \`git add ${file}\`, or drop it with ${drop}.`;
+  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${d ? keyCommand(`${bin} rm${g}`, base) : `${bin} rm${g} ${base}`}\`, then \`${git('rm')}\``;
+  // #305 F102: a confirmation list is never dropped: every flag the side that changed it holds would go, and those entries run unasked.
+  const isConfirm = (x: UnmergedDeletion): boolean => path.basename(x.path) === '_confirm.json';
+  if (d && isConfirm(d)) return `No flag either side has may be dropped: keep the file with \`${git('add')}\` (dropping it would drop every flag in it).`;
+  const fix = `Which to keep is the user's call: keep the file with \`${git('add')}\`, or drop it with ${drop}.`;
+  return ds.some(isConfirm) ? `${fix} Never drop the confirmation list (\`_confirm.json\`): keep it, or every entry it flags runs unasked.` : fix;
 }
 
 function orphanHeadline(n: number): string {
@@ -409,7 +460,13 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // broken store, not advice, and fails the command. Checked per store: the
   // default view merges the project store over the global one, and a key in
   // each is two files in two directories.
-  const caseCollisions = findCollidingPairs(caseCheckedKeys(flat, options.global));
+  const caseCheckKeys = caseCheckedKeys(flat, options.global);
+  const caseCollisions = findCollidingPairs(caseCheckKeys);
+  // #305 F73: and keys a disk that folds names (APFS) reads as one by
+  // Unicode form or by a letter (a long s, a ligature), case aside — import
+  // refuses such a pair. Only a disk that keeps both (Linux) can store one.
+  // Reported, and failing the command, as a case pair.
+  const formPairs = findFormPairs(caseCheckKeys);
 
   // #267: an entry with entries stored under it. The store shows the entry
   // and hides the rest, and writes used to delete the hidden files. A broken
@@ -420,8 +477,10 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // one — a merge of two spellings, where the case check above sees one key.
   // The project store's, when lint looks at it. Reported as a case pair.
   const trackedPairs = options.global || !findProjectFile() ? [] : projectTrackedPairs();
-  const allCasePairs = [...caseCollisions, ...trackedPairs];
-  const caseFix = trackedPairs.length > 0 ? `${CASE_COLLISION_FIX} ${TRACKED_PAIR_FIX}` : CASE_COLLISION_FIX;
+  const allCasePairs = [...caseCollisions, ...formPairs, ...trackedPairs];
+  const pairFix = formPairs.length === 0 ? CASE_COLLISION_FIX
+    : caseCollisions.length + trackedPairs.length === 0 ? FORM_PAIR_FIX : CASE_AND_FORM_PAIR_FIX;
+  const caseFix = trackedPairs.length > 0 ? `${pairFix} ${TRACKED_PAIR_FIX}` : pairFix;
 
   // #305 L42 (#300): an alias named after an entry, in either store — a
   // merge, a hand edit or 1.3.0 put it there; #279 refuses to write one. The
@@ -432,6 +491,11 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // #215 step 3: a modify/delete conflict leaves no markers, so nothing
   // above sees it. A broken merge, like the pairs: it fails the command.
   const deletions = storeDeletions(options.global);
+
+  // #305 F70: names the store skips for a control character. What they say
+  // is out of every listing, so lint is where they show. Fails the command,
+  // as the other names a write refuses do.
+  const controlNames = storeControlCharacterNames(options.global);
 
   if (isJsonMode()) {
     const payload: Record<string, unknown> = {
@@ -449,14 +513,15 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
         fix: resolutionHint(f),
       }));
     }
-    if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
+    if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...formPairs.map(keys => ({ keys, form: true })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
-    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, d) }));
+    if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, [d]) }));
+    if (controlNames.length > 0) payload.controlCharacters = controlNames.map(c => ({ kind: c.kind, name: c.name, ...(c.target !== undefined && { target: c.target }), file: displayPath(c.path) }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
-        addWarning(`'${pair.entry}' is stored both as an entry and as a namespace (${describeEntryNamespacePair(pair)}). ${entryNamespaceFix(pair.entry)}`, 'ENTRY_NAMESPACE_PAIR');
+        addWarning(`'${pair.entry}' is stored both as an entry and as a namespace (${describeEntryNamespacePair(pair)}). ${entryNamespaceFix(replies.inGlobal, pair.entry)}`, 'ENTRY_NAMESPACE_PAIR');
       }
     }
     setResult(payload);
@@ -465,13 +530,15 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (allCasePairs.length > 0) {
       failJson('INVALID_INPUT', `${caseCollisionHeadline(allCasePairs.length)}: ${allCasePairs.map(describePair).join('; ')}. ${caseFix}`);
     } else if (entryPairs.length > 0) {
-      failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
+      failJson('INVALID_INPUT', `${entryNamespaceHeadline(entryPairs.length)}: ${entryPairs.map(describeEntryNamespacePair).join('; ')}. ${entryNamespaceFix(replies.inGlobal, entryPairs.length === 1 ? entryPairs[0].entry : undefined)}`);
     } else if (overEntries.length > 0) {
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     } else if (orphans.length > 0) {
       failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
     } else if (deletions.length > 0) {
-      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`);
+      failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions)}`);
+    } else if (controlNames.length > 0) {
+      failJson('INVALID_INPUT', `${controlCharacterHeadline(controlNames.length)}: ${controlNames.map(describeControlCharacterName).join('; ')}. ${CONTROL_CHARACTER_FIX}`);
     }
     return;
   }
@@ -503,7 +570,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (entryPairs.length > 0) {
     console.log(color.red(color.bold(`\n${entryNamespaceHeadline(entryPairs.length)}:\n`)));
     for (const pair of entryPairs) console.log(`  ${color.red(describeEntryNamespacePair(pair))}`);
-    console.log(`    ${color.gray(entryNamespaceFix(entryPairs.length === 1 ? entryPairs[0].entry : undefined))}`);
+    console.log(`    ${color.gray(entryNamespaceFix(replies.inGlobal, entryPairs.length === 1 ? entryPairs[0].entry : undefined))}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
@@ -513,7 +580,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     console.log(color.red(color.bold(`\n${aliasOverEntryHeadline(overEntries.length)}:\n`)));
     for (const p of overEntries) {
       console.log(`  ${color.red(describeAliasOverEntry(p))}`);
-      console.log(`    ${color.gray(`An alias is looked up before an entry, so '${p.alias}' means '${p.target}'. Fix: ${aliasOverEntryFix(p)}`)}`);
+      console.log(`    ${color.gray(`An alias is looked up before an entry, so '${p.alias}' means ${quotedName(p.target)}. Fix: ${aliasOverEntryFix(p)}`)}`);
     }
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0) recordErrorCode('INVALID_INPUT');
@@ -532,9 +599,18 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (deletions.length > 0) {
     console.log(color.red(color.bold(`\n${deletionHeadline(deletions.length)}:\n`)));
     for (const d of deletions) console.log(`  ${color.red(describeDeletion(d))}`);
-    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions.length === 1 ? deletions[0] : undefined)}`)}`);
+    console.log(`    ${color.gray(`git lists ${deletions.length === 1 ? 'it' : 'them'} as unmerged, and no store check can see one. ${deletionFix(replies.inGlobal, deletions)}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (controlNames.length > 0) {
+    console.log(color.red(color.bold(`\n${controlCharacterHeadline(controlNames.length)}:\n`)));
+    for (const c of controlNames) console.log(`  ${color.red(describeControlCharacterName(c))}`);
+    console.log(`    ${color.gray(CONTROL_CHARACTER_FIX)}`);
+    console.log('');
+    if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0 && deletions.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 
@@ -552,15 +628,19 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       byNamespace.get(namespace)!.push(key);
     }
 
-    console.log(color.bold(`\n${namespaceIssues.length} entries outside recommended namespaces:\n`));
+    // #305 F71: one is "1 entry".
+    const entries = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+    console.log(color.bold(`\n${entries(namespaceIssues.length)} outside recommended namespaces:\n`));
     for (const [ns, keys] of byNamespace) {
-      console.log(`  ${color.yellow(ns)} (${keys.length} entries)`);
+      console.log(`  ${color.yellow(ns)} (${entries(keys.length)})`);
       for (const key of keys) {
         console.log(`    ${color.gray(key)}`);
       }
     }
     console.log(color.gray(`\nAllowed namespaces: ${allowedNamespaces.join(', ')}`));
-    console.log(color.gray('Add custom namespaces via _schema.namespaces in the legacy .codexcli.json (directory-format stores do not yet support custom namespaces)'));
+    // #305 F34: loadCustomSchema reads only a legacy .codexcli.json, which
+    // no store has after migration: say what is true of a .reverie/ store.
+    console.log(color.gray('.reverie/ stores have no custom namespaces; these are warnings only.'));
     console.log('');
   }
 
@@ -587,7 +667,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     byCode.get(issue.code)!.push(issue);
   }
 
-  console.log(color.bold(`\n${seedIssues.length} seed-quality warnings (consider rewriting):\n`));
+  // #305 F109: one warning is a warning.
+  console.log(color.bold(`\n${seedIssues.length} seed-quality warning${seedIssues.length === 1 ? '' : 's'} (consider rewriting):\n`));
   const codeLabels: Record<SeedIssueCode, string> = {
     'too-short': 'Short + no project-specific signal',
     'low-amp-phrase': 'Matches low-amplification phrase pattern',
@@ -600,7 +681,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       console.log(`      ${color.gray(issue.message)}`);
     }
   }
-  console.log(color.gray('\nSee conventions.seedDensity for the principle. Warnings are soft — some'));
-  console.log(color.gray('entries are necessarily low-amplification and that\'s fine.'));
+  // #305 F33: the principle itself; conventions.seedDensity is in Reverie's own store only.
+  console.log(color.gray('\nAn entry should carry what a model could not infer: paths, identifiers, decisions.'));
+  console.log(color.gray('Warnings are soft — some entries are necessarily low-amplification and that\'s fine.'));
   console.log('');
 }

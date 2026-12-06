@@ -24,7 +24,7 @@ Open questions:
 
 From the top:
 
-1. **The handoff**: the newest note on `context.next_session`, or its post if that is newer. See [the handoff](threads.md#the-handoff).
+1. **The handoff**: the newest note on `context.next_session`, or its post if that is newer; one dated in the future leads only when every one is. See [the handoff](threads.md#the-handoff).
 2. **Every entry, one per line.** The pinned namespaces (`project`, `commands` and `conventions` unless the store says otherwise) show their values in full. Every other entry is an index line: its key and the start of its value, cut at about 160 characters. A short entry fits whole, as all three do here; a longer one ends with `…` and what opening it costs, such as `[+1.0K]`.
 3. **Aliases**, then **open questions**: unanswered `question` replies, and keys that reads on this machine kept missing (marked `(local)`).
 4. **Notices** and the footer, which counts what was shown in full and what as index lines.

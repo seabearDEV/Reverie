@@ -1,6 +1,6 @@
 import { color } from './formatting';
 import { getNestedValue, setNestedValue, removeNestedValue, flattenObject, removeFlatKeysUnder } from './utils/objectPath';
-import { KeyCollisionError, assertKeyWritable, findCollidingPairs, findFormPairs, storedSpellingOf } from './utils/keyCollision';
+import { KeyCollisionError, assertKeyWritable, jsonName, pairsProblem, storedSpellingOf } from './utils/keyCollision';
 import { LockTimeoutError } from './utils/fileLock';
 import { StoreWriteError, isStoreIoError } from './utils/storeWriteError';
 import { CodexData, CodexValue } from './types';
@@ -109,13 +109,12 @@ export function handleError(message: string, error: unknown, context?: string): 
   // Text mode: keep the same code for the telemetry and audit rows (#203).
   recordErrorCode(error instanceof ProjectResolutionError ? 'PROJECT_UNRESOLVED' : 'RUNTIME');
 
-  if (process.env.DEBUG === 'true') {
-    console.error(`${color.red(contextPrefix + message)}: ${errorText}`);
-    if (error instanceof Error && error.stack) {
-      console.error(color.gray(error.stack));
-    }
-  } else {
-    console.error(`${color.red(contextPrefix + message)}: ${errorText}`);
+  // #305: callers end the message in a colon ("Failed to run command:");
+  // the line adds its own, so drop theirs ("…command:: oops" before).
+  const label = contextPrefix + message.replace(/:\s*$/, '');
+  console.error(`${color.red(label)}: ${errorText}`);
+  if (process.env.DEBUG === 'true' && error instanceof Error && error.stack) {
+    console.error(color.gray(error.stack));
   }
 
   // Surface failure via the process exit code so scripts wrapping rvr can
@@ -237,7 +236,7 @@ export function getValueForWrite(key: string, scope?: Scope): CodexValue | undef
  */
 export function setValue(key: string, value: string, scope?: Scope  ): void {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   // Refuse auto-scoped writes when project resolution failed (#99). When it
   // succeeds, auto collapses to 'project' here so downstream load/save get
@@ -308,11 +307,11 @@ export function setValueWithMeta(
   meta: { alias?: string | undefined; confirm?: boolean | undefined; fold?: boolean | undefined },
 ): { flagRemoved: boolean; folded?: CascadeOutcome } {
   if (!isValidEntryKey(key)) {
-    throw new Error(`Invalid store key: ${JSON.stringify(key)}`);
+    throw new Error(`Invalid store key: ${jsonName(key)}`);
   }
   // setAlias's checks, made before the value lands rather than after it.
   if (meta.alias !== undefined && !isValidEntryKey(meta.alias)) {
-    throw new Error(`Invalid alias name: ${JSON.stringify(meta.alias)}`);
+    throw new Error(`Invalid alias name: ${jsonName(meta.alias)}`);
   }
   const effectiveScope = resolveScopeForWrite(scope);
   // #305 L43: the value is not a new entry under an alias's name.
@@ -597,8 +596,12 @@ export function entryStoreOf(scope?: Scope): (key: string) => 'project' | 'globa
  * key — exactly the bug we're trying to catch. This walk uses
  * getOwnPropertyDescriptor to read the actual own-property value, bypassing
  * the inherited accessor.
+ *
+ * `includesEncrypted`: the file's envelope says it carries the ciphertext
+ * (#305 F60), so a value that is `[encrypted]` is that text, not the
+ * export's placeholder, and is not refused. A file with no envelope is.
  */
-export function validateImportEntries(obj: Record<string, unknown>): void {
+export function validateImportEntries(obj: Record<string, unknown>, includesEncrypted = false): void {
   const invalid: string[] = [];
   const masked: string[] = [];
   const nonString: string[] = [];
@@ -623,7 +626,7 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
         // with the literal string, silently destroying every encrypted
         // value. Reject up-front — the user needs to re-export with
         // --include-encrypted to get a restorable file.
-        if (value === '[encrypted]') masked.push(fullKey);
+        if (value === '[encrypted]' && !includesEncrypted) masked.push(fullKey);
         // CodexValue leaves are strings only (#79). Non-string leaves —
         // numbers, booleans, arrays, null — pass structural validation but
         // violate the type contract and would surface as confusing errors
@@ -653,20 +656,12 @@ export function validateImportEntries(obj: Record<string, unknown>): void {
   }
   // #216: two keys in one file that differ only by case (or one the parent
   // of the other once case is ignored) are one file on a case-insensitive
-  // filesystem — the second would replace the first.
-  const pairs = findCollidingPairs(leafKeys);
-  if (pairs.length > 0) {
-    const list = pairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
-    throw new Error(`Import contains keys that differ only by case and cannot both be stored: ${list}.`);
-  }
-  // #305 L61, L63: nor two that a disk that folds names (APFS) reads as one
-  // (another Unicode form, `ſ` for `s`, `ﬁ` for `fi`): a disk that keeps
-  // both would store two entries, and a checkout on APFS keeps one file.
-  const formPairs = findFormPairs(leafKeys);
-  if (formPairs.length > 0) {
-    const list = formPairs.map(([a, b]) => `'${a}' and '${b}'`).join('; ');
-    throw new Error(`Import contains keys that a disk that folds names (APFS) reads as one, by Unicode normalization or letters such as a long s, and cannot both be stored: ${list}.`);
-  }
+  // filesystem — the second would replace the first. #305 L61, L63: nor two
+  // that a disk that folds names (APFS) reads as one (another Unicode form,
+  // `ſ` for `s`, `ﬁ` for `fi`): a disk that keeps both would store two
+  // entries, and a checkout on APFS keeps one file.
+  const pairs = pairsProblem(leafKeys, 'Import contains');
+  if (pairs !== undefined) throw new Error(pairs);
 }
 
 /**

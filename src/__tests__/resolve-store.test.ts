@@ -8,6 +8,7 @@
 // - The side not kept is a note, dated at its own `updated` (owner decision
 //   2026-12-02), written first and taken back when the post cannot be.
 // - A sidecar is replaced with its merge, under the same byte check.
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { keepEntrySide, keptAsideText, mergeSidecar, readConflict, ResolveRefusal, type EntryConflict, type SidecarConflict } from '../resolve';
@@ -66,6 +67,32 @@ function conflicted(key: string, ours: string, theirs: string): EntryConflict {
   return c;
 }
 
+/**
+ * `key` conflicted by a real merge in a repository at the store, ours and
+ * theirs dated as conflictText dates them: the sides come from git's index.
+ * The CLI keeps no side read from the markers alone (#305 F53).
+ */
+function gitConflict(key: string, ours: string, theirs: string): void {
+  const env: Record<string, string | undefined> = { ...process.env, HOME: tmp.root, GIT_CONFIG_NOSYSTEM: '1' };
+  for (const name of Object.keys(env)) if (name.startsWith('GIT_') && name !== 'GIT_CONFIG_NOSYSTEM') delete env[name];
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', '-c', 'commit.gpgsign=false', ...args], { cwd: tmp.storeDir, env: env as NodeJS.ProcessEnv });
+    if (r.status !== 0 && args[0] !== 'merge') throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
+  };
+  const put = (value: string, updated: number) => fs.writeFileSync(file(`${key}.json`), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
+  git('init', '-q', '-b', 'main');
+  put('base side', T0);
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('checkout', '-qb', 'feat');
+  put(theirs, T0 + 1000);
+  git('commit', '-qam', 'feat');
+  git('checkout', '-q', 'main');
+  put(ours, T0 + 2000);
+  git('commit', '-qam', 'main');
+  git('merge', 'feat');
+}
+
 /** The error a full disk gives a rename. */
 function enospc(from: fs.PathLike, to: fs.PathLike): Error {
   return Object.assign(new Error(`ENOSPC: no space left on device, rename '${String(from)}' -> '${String(to)}'`),
@@ -103,6 +130,20 @@ describe('keeping one side of a conflicted entry', () => {
     expect(replies()).toEqual([]);
   });
 
+  it('a side not kept dated in the future gives a note dated now, never later (#305 F48)', () => {
+    const future = Date.UTC(2030, 0, 1);
+    fs.writeFileSync(file('k.json'), conflictText('main value', 'feature value', { created: T0, ours: T0 + 2000, theirs: future }));
+    const c = readConflict('k', 'global') as EntryConflict;
+    const before = Date.now();
+    const r = keepEntrySide(c, 'ours', 'rvr');
+    const after = Date.now();
+    expect(r.note!.created).toBeGreaterThanOrEqual(before);
+    expect(r.note!.created).toBeLessThanOrEqual(after);
+    expect(parseReplyFilename(r.note!.file)!.created).toBe(r.note!.created);
+    // The kept side keeps its own timestamps.
+    expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
+  });
+
   it('a side with no timestamp gives a note dated now, and the kept side stays untracked', () => {
     fs.writeFileSync(file('u.json'), '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
     const c = readConflict('u', 'global') as EntryConflict;
@@ -126,20 +167,55 @@ describe('the handoff key', () => {
 });
 
 describe('sides that cannot be rebuilt', () => {
-  it('markers that do not give two valid entries, outside git: refused, the file left, and git checkout named', () => {
+  /** The refusal readConflict gives for `name`. */
+  function refusal(name: string): ResolveRefusal {
+    try {
+      readConflict(name, 'global');
+    } catch (e) {
+      if (e instanceof ResolveRefusal) return e;
+      throw e;
+    }
+    throw new Error('not refused');
+  }
+
+  // #305 F72: outside git there is no `git checkout` to run (and `rm` of a
+  // conflicted entry refuses): the way out is by hand, by kind.
+  it('markers that do not give two valid entries, outside git: refused, the file left, and the way out by hand named', () => {
     const raw = conflictText('a', 'b').replace('"value": "a",', '"value": ');
     fs.writeFileSync(file('k.json'), raw);
-    let err: unknown;
-    try {
-      readConflict('k', 'global');
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeInstanceOf(ResolveRefusal);
-    expect((err as ResolveRefusal).code).toBe('STORE_UNREADABLE');
-    expect((err as Error).message).toMatch(new RegExp('^Cannot rebuild both sides of (\\S+k\\.json): its conflict markers do not give two valid store files, '
-      + 'and there is no git work tree to ask\\. Which side to keep is the user\'s call: `git checkout --ours -- \\1` \\(or `--theirs`\\), then `git add \\1`\\.$'));
+    const err = refusal('k');
+    expect(err.code).toBe('STORE_UNREADABLE');
+    expect(err.message).toBe(`Cannot rebuild both sides of ${file('k.json')}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
+      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G k <value>\`.`);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
+  });
+
+  it('an alias map and a confirmation list, the same: each its own way out, never a git command (#305 F72)', () => {
+    const aliases = '{\n<<<<<<< HEAD\n  "a": "x",\n=======\n  "b": "y"\n>>>>>>> feat\n}';
+    const confirm = '{\n<<<<<<< HEAD\n  "x": true,\n=======\n  "y": true\n>>>>>>> feat\n}';
+    fs.writeFileSync(file('_aliases.json'), aliases);
+    fs.writeFileSync(file('_confirm.json'), confirm);
+    const lead = (name: string) => `Cannot rebuild both sides of ${file(`${name}.json`)}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `;
+    expect(refusal('_aliases').message).toBe(`${lead('_aliases')}Which aliases to keep is the user's call: delete the file by hand, then re-add each alias to keep: `
+      + `\`${getBinaryName()} alias set -G <name> <key>\`.`);
+    expect(refusal('_confirm').message).toBe(`${lead('_confirm')}No flag either side has may be dropped: edit the file by hand, keeping every \`"<key>": true\` line in it `
+      + '(never delete it: every entry it flags would then run unasked).');
+    expect(fs.readFileSync(file('_aliases.json'), 'utf8')).toBe(aliases);
+    expect(fs.readFileSync(file('_confirm.json'), 'utf8')).toBe(confirm);
+  });
+
+  it('outside git, a confirmation list merged from its markers names no git add, and says to mark it resolved (#305 F72, R4)', () => {
+    seed({ entries: { a: 'x', c: 'z' } });
+    fs.writeFileSync(file('_confirm.json'), '{\n<<<<<<< HEAD\n  "a": true\n=======\n  "c": true\n>>>>>>> feat\n}');
+    const said: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
+    resolveConflict('_confirm', { global: true });
+    vi.restoreAllMocks();
+    // #305 R4: the version control that tracks the store, if any, still has to be told.
+    expect(said.join('\n')).toContain(`Merged both sides of ${file('_confirm.json')}: 2 flags, every one either side had. `
+      + 'Mark it resolved with the version control that tracks the store, if any (its `add`).');
+    expect(said.join('\n')).not.toContain('git');
+    expect(onDisk().confirm).toEqual({ a: true, c: true });
   });
 });
 
@@ -221,7 +297,7 @@ describe('only the conflict that was read is replaced', () => {
   });
 
   it('the CLI gives only the refusal: no "written before the error" warning (#329 C1)', () => {
-    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    gitConflict('k', 'main side', 'feat side');
     const at = resolvedAtTheLock('main side', T0 + 2000);
     const said: string[] = [];
     vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.map(String).join(' ')); });
@@ -255,7 +331,7 @@ describe('only the conflict that was read is replaced', () => {
   });
 
   it('the CLI says so, beside the error', () => {
-    fs.writeFileSync(file('k.json'), conflictText('main side', 'feat side'));
+    gitConflict('k', 'main side', 'feat side');
     const realRename = fs.renameSync.bind(fs);
     let epochs = 0;
     vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
@@ -267,9 +343,10 @@ describe('only the conflict that was read is replaced', () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     resolveConflict('k', { keep: 'ours', global: true });
     vi.restoreAllMocks();
+    // The store is a repository of its own, the cwd outside it: `git -C` (#305 F51).
     const p = file('k.json');
     expect(said[0]).toBe(`warning: ours (HEAD) of 'k' was written before the error below, and the other side, theirs (feat), stays a note in its thread: `
-      + `\`${getBinaryName()} get -G k\` shows it. Once the error is dealt with, mark the file resolved: \`git add ${p} ${path.join(tmp.storeDir, REPLIES_DIR)}\`.`);
+      + `\`${getBinaryName()} get -G k\` shows it. Once the error is dealt with, mark the file resolved: \`git -C ${path.dirname(p)} add ./k.json ./_replies\`.`);
     expect(said.slice(1).join('\n')).toMatch(/_epoch\.json.*ENOSPC/);
     expect(process.exitCode).toBe(1);
   });
@@ -427,19 +504,76 @@ describe('#305 L63 (#336 confirmation): a conflicted key stored beside its twin'
     return !fs.existsSync(path.join(dir, b));
   }
 
-  // The store's form check (step 3d) skips the key being resolved: its own
-  // file is there. Only a disk that keeps both spellings can hold the pair.
+  // Only a disk that keeps both spellings can hold the pair. Since #305 F42
+  // the two keys share one reply thread, as two Unicode forms do (below), so
+  // the side not kept could not be saved as a note on one key alone: refused
+  // as for two forms, before the store. (#336 resolved them.)
   it.each([
     ['a long s', 'k.sx', `k.${LONG_S}x`],
     ['the fi ligature', 'k.file', `k.${FI}le`],
-  ])('beside its twin by %s, written by an older build: resolves', (_name, key, twin) => {
+  ])('beside its twin by %s, written by an older build: refused (one thread for two keys, F42)', (_name, key, twin) => {
     if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
     seed({ entries: { k: { [key.slice(2)]: 'one', [twin.slice(2)]: 'twin' } } });
     const c = conflicted(key, 'main value', 'feature value');
-    keepEntrySide(c, 'ours', 'rvr');
-    expect(fs.readFileSync(file(`${key}.json`), 'utf8'))
-      .toBe(serializeEntryWrapper({ value: 'main value', meta: { created: T0, updated: T0 + 2000 } }));
+    const before = fs.readFileSync(file(`${key}.json`), 'utf8');
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow('would share one thread');
+    expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(before);
     expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+  });
+
+  // #305 F39, F40: refused whatever the two sides hold. With one value on
+  // both sides no note is written, so no thread was checked: the post went
+  // ahead beside a long-s or ligature twin, and a case twin met #216's
+  // refusal, whose advice wrote over the twin. Each row needs a disk that
+  // keeps both spellings: case and letters on a case-sensitive disk, the
+  // Unicode form on one that does not normalize names (ext4).
+  const TWINS: [string, string, string][] = [
+    ['case', 'k.sx', 'k.Sx'],
+    ['a long s', 'k.sx', `k.${LONG_S}x`],
+    ['the fi ligature', 'k.file', `k.${FI}le`],
+    ['Unicode form', `k.${NFC}`, `k.${NFD}`],
+  ];
+  const leaf = (key: string) => key.slice(2);
+
+  it.each(TWINS)('beside its twin by %s, both sides one value: refused all the same, nothing written (#305 F39)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    seed({ entries: { k: { [leaf(key)]: 'one', [leaf(twin)]: 'twin' } } });
+    const c = conflicted(key, 'same value', 'same value');
+    const before = fs.readFileSync(file(`${key}.json`), 'utf8');
+    expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(`'${key}' and '${twin}' are stored as separate entries whose keys differ only by case, Unicode form `
+      + `or letters such as a long s, which a Mac stores as one file. Both sides of '${key}' hold the same value, so no note would be written, `
+      + 'but `resolve` keeps no side of a key stored beside such a twin. Rename or remove one of them first. Nothing was written.');
+    expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(before);
+    expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+    expect(replies()).toEqual([]);
+  });
+
+  it.each(TWINS)('beside its twin by %s, the twin conflicted too: refused, either value (#305 F40)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    fs.writeFileSync(file(`${twin}.json`), conflictText('twin ours', 'twin theirs'));
+    for (const [ours, theirs, said] of [['a', 'b', 'would share one thread'], ['same', 'same', 'so no note would be written']]) {
+      const c = conflicted(key, ours, theirs);
+      expect(() => keepEntrySide(c, 'theirs', 'rvr')).toThrow(said);
+      expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(conflictText(ours, theirs));
+    }
+    expect(fs.readFileSync(file(`${twin}.json`), 'utf8')).toBe(conflictText('twin ours', 'twin theirs'));
+    expect(replies()).toEqual([]);
+  });
+
+  it.each([
+    ['a long s', `k.${LONG_S}x`, 'k.sx'],
+    ['the fi ligature', `k.${FI}le`, 'k.file'],
+  ])('the member spelled with %s, beside the plain spelling: refused, either value (#305 F40)', (_name, key, twin) => {
+    if (!keepsBoth(`${key}.json`, `${twin}.json`)) return;
+    seed({ entries: { k: { [leaf(key)]: 'one', [leaf(twin)]: 'twin' } } });
+    for (const [ours, theirs, said] of [['a', 'b', 'would share one thread'], ['same', 'same', 'so no note would be written']]) {
+      const c = conflicted(key, ours, theirs);
+      expect(c.key).toBe(key);
+      expect(() => keepEntrySide(c, 'ours', 'rvr')).toThrow(said);
+      expect(fs.readFileSync(file(`${key}.json`), 'utf8')).toBe(conflictText(ours, theirs));
+    }
+    expect(JSON.parse(fs.readFileSync(file(`${twin}.json`), 'utf8')).value).toBe('twin');
+    expect(replies()).toEqual([]);
   });
 
   it('beside its twin in another Unicode form: refused before the store, as since #215 (one thread for two keys)', () => {

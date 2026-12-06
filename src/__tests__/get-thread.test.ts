@@ -333,6 +333,16 @@ describe('rvr get opens the thread', () => {
     expect(rvr(['get', 'secret.k', '-p'])).toEqual({ stdout: '[encrypted]\n', stderr: pointer, status: 0 });
     expect(json(['get', 'secret.k']).result).toEqual({ 'secret.k': '[encrypted]', _replies: [expect.objectContaining({ text: 'first' })] });
   });
+
+  it('a resolve note for an encrypted side shows [encrypted] and where it came from, in text, JSON and MCP (#305 F58)', async () => {
+    const from = '[the side `rvr resolve` did not keep: theirs (feature)]';
+    put(projectReplies(), 'arch.api', `encrypted::v1:not-really\n${from}`, T0);
+    const line = `- 2026-08-28 23:30Z ${WHO} (note): [encrypted]`;
+    expect(rvr(['get', 'arch.api']).stdout).toBe(`arch.api: the api\n\nReplies (1):\n${line}\n  ${from}\n`);
+    expect((json(['get', 'arch.api']).result?._replies as { text: string }[])[0].text).toBe(`[encrypted]\n${from}`);
+    const s = await server();
+    expect(text(await s.call('reverie_get', { key: 'arch.api' }))).toBe(`arch.api: the api\n\nReplies (1):\n${line}\n  ${from}`);
+  });
 });
 
 describe('what opens no thread', () => {

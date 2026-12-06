@@ -11,7 +11,7 @@ import path from "path";
 
 import { loadData, getValue, getValueWithStore, setValue, setValueWithMeta, removeValue, getEntriesFlat, Scope, validateImportEntries, validateImportAliases, validateImportConfirm } from "./storage";
 import { dueFoldHint, dueHeading, dueStoreMark, dueSummary, dueThreads, foldDueNote, foldLeftNote, foldRefusal, foldedLine, threadFoldDue } from "./compaction";
-import { isValidEntryKey } from "./utils/directoryStore";
+import { isValidEntryKey, unreadableWriteTargets } from "./utils/directoryStore";
 import {
   flattenObject,
   expandFlatKeys,
@@ -27,17 +27,20 @@ import {
   globalAliasRemovalMessage,
   buildKeyToAliasMap,
   renameAliasAnswer,
+  aliasSetRefusal,
   globalAliasesLeftByRemoval,
   removalNotes,
   type AliasErrorDetail,
   nameView,
   resolveNameNow,
   unreadableAliasMapsFor,
+  assertAliasMapsReadable,
   unreadableGlobalAliasesFor,
   unreadableGlobalAliasesReason,
   assertNoAliasHidesNow,
   aliasOverEntryFor,
   restoredAliasesOverEntries,
+  otherStoreAliases,
 } from "./alias";
 import { chainMemberContext, typedContext } from "./utils/nameResolver";
 import {
@@ -46,29 +49,32 @@ import {
   projectStoreInUse,
 } from "./utils/paths";
 import { fileURLToPath } from "url";
-import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores } from "./store";
+import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
   ReplyImportRefusal, addedRepliesLine, applyReplyImport, parseRepliesSection, planReplyImport,
-  removedRepliesLine, notAddedNotes, unexportedRepliesNote, type ImportedReply,
+  removedRepliesLine, notAddedNotes, retiredLeftImportNote, retiredRepliesLine, unexportedRepliesNote, type ImportedReply,
 } from "./utils/replySection";
 import { exportedReplies, previewReplies, writtenReplyDir } from "./replyData";
 import { threadFor, threadLines } from "./utils/threadView";
 import { HANDOFF_KEY } from "./utils/handoff";
 import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, retiredLeftNote, retiredLine, handoffStoreOf, isHandoffKey, handoffPostWarning } from "./reply";
+// #305 F110: for its warnings, `resolve` registers what it says of a file it cannot rebuild (registerRebuildRefusal).
+import "./resolve";
 import { createAutoBackup } from "./utils/autoBackup";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
-import { computeImportSections, assertImportedAliasesFree } from "./utils/importSections";
+import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from "./utils/importSections";
 import { assertAliasNameFreeNow, otherStoreEntryKeys, aliasOverEntryMessage } from "./utils/aliasNames";
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf } from "./utils/keyCollision";
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, entriesUnderEntries, storedKeysOf, printableName, quotedName, spelledName, shownCommand, jsonName } from "./utils/keyCollision";
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
+import { indentValue } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
-import { interpolateFrom, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError } from "./utils/interpolate";
+import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
 import { logToolCall, computeStats, classifyOp, getTelemetryPath, getMissPathsPath, TelemetryExtras, MissWindowTracker, appendMissPath, getSessionId, extractNamespace, keyIsEntryKey } from "./utils/telemetry";
 import { getProjectId } from "./utils/projectId";
@@ -232,23 +238,40 @@ interface RunValue {
 }
 
 /**
- * #243: what a confirm_token approves — the previewed command, and the stored
+ * #243: what a confirm_token approves — the previewed command, the stored
  * value of every entry the run reaches through `${key}` or `$(key)` (aliases
- * resolved). A `$(key)` shows in the preview as written, so the preview text
+ * resolved), and what each name the run looks up names (#305 F97). A `$(key)` shows in the preview as written, so the preview text
  * alone would not change when the command it names does. The token is
  * redeemed only while this is unchanged. #280: entries as the run reads
  * them, each in its store — the value in the store a reference resolves in,
  * not whichever a lookup by name finds first.
  */
-function runFingerprint(command: string, runs: RunValue[]): string {
-  // As the gate walks them (#289): in order, each value with its own exec cache.
-  const reads = collectRunReferences(runs, false).reads;
-  const values = [...reads].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return crypto.createHash('sha256').update(JSON.stringify([command, runs.map((r) => [r.from, r.value]), values])).digest('hex');
+function runFingerprint(command: string, runs: RunValue[], trace: ReferenceTrace): string {
+  // The gate's walk (#289: in order, each value with its own exec cache), the
+  // one the run executes from (#305 F61): a second walk could read another
+  // store state than the one that runs.
+  const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => (a < b ? -1 : a > b ? 1 : 0);
+  const values = [...trace.reads].sort(byKey);
+  // #305 F97: and what each name it looked up named — the key, the store and
+  // the value, or why the lookup failed. An alias retargeted to an entry the
+  // run already reads changes no value read and, through a `$(name)` the
+  // preview shows as written, no text; it changes what runs.
+  const names = [...trace.lookups].sort(byKey).map(([at, found]) => ('error' in found
+    ? [at, 'error', found.error instanceof Error ? found.error.message : String(found.error)]
+    : [at, found.named.key, found.store, found.value ?? null]));
+  return crypto.createHash('sha256').update(JSON.stringify([command, runs.map((r) => [r.from, r.value]), values, names])).digest('hex');
 }
 
 // --- Miss-path tracker for observed exploration cost ---
 const missTracker = new MissWindowTracker();
+
+/**
+ * The client's roots, once asked for (startMcpServer): every tool call waits
+ * for them, so the first does not resolve from the working directory and
+ * the next from the roots (#305 F9). Bounded by applyClientRootsOverride's
+ * 2 s timeout. Unset when nothing asks.
+ */
+let clientRootsApplied: Promise<void> | undefined;
 
 function createConfirmToken(key: string, command: string, fingerprint: string): string {
   // Sweep expired tokens — abandoned previews (token issued, never passed
@@ -341,9 +364,22 @@ function determineHit(result: unknown, success: boolean): boolean {
 }
 
 /** Try to extract entry count from response text */
+/**
+ * #305 F98: the `error` a tool call's audit row records. A read that
+ * decrypts reads the decrypted text, and its failure can quote it (a `:?`
+ * guard's message, a cycle's chain): the row holds `[encrypted]` instead,
+ * as F46 keeps a value asked to be encrypted out of the log
+ * (sanitizeParams). The response is not changed.
+ */
+function auditedError(tool: string, params: Record<string, unknown>, error: string | undefined): string | undefined {
+  if (error === undefined) return undefined;
+  if (tool === 'reverie_get' && params.decrypt === true) return '[encrypted]';
+  return error;
+}
+
 function extractEntryCount(text: string): number | undefined {
-  // reverie_context footer: "(N entries)"
-  const tierMatch = /\((\d+) entries?[):]/.exec(text);
+  // reverie_context footer: "(N entries)", "(1 entry)"
+  const tierMatch = /\((\d+) entr(?:y|ies)[):]/.exec(text);
   if (tierMatch) return parseInt(tierMatch[1], 10);
   // Count non-empty content lines (rough approximation for listings)
   // A `warning:` line is about the entries, not one of them (#202).
@@ -356,6 +392,7 @@ server.tool = ((...args: any[]) => {
   const name = args[0] as string;
   const origHandler = args[args.length - 1] as (params: Record<string, unknown>, extra: unknown) => Promise<unknown>;
   args[args.length - 1] = async (params: Record<string, unknown>, extra: unknown) => {
+    if (clientRootsApplied !== undefined) await clientRootsApplied;   // #305 F9
     const startTime = Date.now();
     // #270, #303: every call reads the stores from disk, as a CLI command
     // does: a file written in place since the last call is seen.
@@ -481,6 +518,7 @@ server.tool = ((...args: any[]) => {
           copySourceValue,
           aliasPath: params.path as string | undefined,
           key,
+          encrypted: params.encrypt === true,
           scope,
         });
       } else if (isWrite && BULK_OPS.has(name) && success) {
@@ -518,9 +556,11 @@ server.tool = ((...args: any[]) => {
         selfRef,
         ...guardrails,
       };
-      void logToolCall(name, key, 'mcp', resolvedScope, telemetryExtras);
+      // #305 F19: the reply waits for both rows (awaited below), so a client
+      // that ends the session on the reply does not lose them.
+      const telemetryRow = logToolCall(name, key, 'mcp', resolvedScope, telemetryExtras);
 
-      void logAudit({
+      const auditRow = logAudit({
         src: 'mcp',
         tool: name,
         op,
@@ -529,7 +569,7 @@ server.tool = ((...args: any[]) => {
         success,
         before: isWrite ? before : undefined,
         after: isWrite ? after : undefined,
-        error: errorMsg,
+        error: auditedError(name, params, errorMsg),
         ...(errorCode !== undefined && { errorCode }),
         params: sanitizeParams(params),
         duration,
@@ -566,9 +606,10 @@ server.tool = ((...args: any[]) => {
         project: missProject,
         ...(missProject !== undefined && { projectId: getProjectId(missProject) }),
       });
-      for (const mp of closedPaths) {
-        void appendMissPath(mp);
-      }
+      // #305 F92: and for the miss rows of the windows this call closed.
+      const missRows = closedPaths.map(mp => appendMissPath(mp));
+
+      await Promise.all([telemetryRow, auditRow, ...missRows]);
     }
 
     return result;
@@ -587,13 +628,18 @@ server.tool(
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
       const resolved = resolveTypedName(key, scope).key;
+      // #305 F7 / F68: a key no entry may have is refused as the input it
+      // is, with its code; setValue's throw answered with none.
+      if (!isValidEntryKey(resolved)) {
+        return errorResponse(`Invalid store key: ${jsonName(resolved)}`, 'INVALID_INPUT');
+      }
       // Pre-validate the alias name BEFORE any writes. Without this,
       // setValue would persist the entry, then setAlias would throw on a
       // bad alias name, leaving the store in a partial state (entry stored,
       // alias rejected, user gets an error and doesn't realize the entry
       // was already saved).
       if (alias !== undefined && !isValidEntryKey(alias)) {
-        return errorResponse(`Invalid alias name: ${JSON.stringify(alias)}`);
+        return errorResponse(`Invalid alias name: ${jsonName(alias)}`, 'INVALID_INPUT');
       }
       let storedValue = value;
       if (encrypt) {
@@ -689,6 +735,26 @@ server.tool(
   }
 );
 
+/**
+ * A listing's `key: value` lines, the values read with the read rule:
+ * interpolated, never executed; a reference that does not resolve keeps the
+ * value as written and is named after the lines, past ten counted. A `:?` or
+ * a cycle throws, failing the listing. `indent` starts each line and its
+ * value's further lines.
+ */
+function listedValueLines(flat: Record<string, CodexValue>, from: EntryStore, indent = ''): string[] {
+  const unresolved: [string, UnresolvedOnRead][] = [];
+  const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, from);
+  const lines = Object.entries(interpFlat).map(([k, v]) => {
+    const strVal = typeof v === 'string' ? v : JSON.stringify(v);
+    return `${indent}${k}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal, indent)}`;
+  });
+  // #202: name what came back as written; past ten, count the rest.
+  for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
+  if (unresolved.length > 10) lines.push(`warning: ${unresolvedOverflowNote(unresolved.length - 10)}.`);
+  return lines;
+}
+
 // --- reverie_get ---
 server.tool(
   "reverie_get",
@@ -723,7 +789,7 @@ server.tool(
           if (entries.length === 0) {
             return textResponse("No aliases defined.");
           }
-          const lines = entries.map(([a, t]) => `${a} -> ${t}`);
+          const lines = entries.map(([a, t]) => `${a} -> ${printableName(t)}`);   // #305 F83
           return textResponse(lines.join("\n"));
         }
 
@@ -738,8 +804,8 @@ server.tool(
               const flat = flattenObject(sData, '', depth);
               const showValues = values ?? false;
               if (showValues) {
-                const lines = Object.entries(flat).map(([k, v]) => `  ${k}: ${isEncrypted(v) ? '[encrypted]' : v}`);
-                sections.push(lines.join("\n"));
+                // #305 F91: read as the subtree listing reads them, from the section's store.
+                sections.push(listedValueLines(flat, s, '  ').join("\n"));
               } else {
                 sections.push(Object.keys(flat).map(k => `  ${k}`).join("\n"));
               }
@@ -763,8 +829,9 @@ server.tool(
           } else {
             const flat = flattenObject(data, '', depth);
             if (showValues) {
-              const lines = Object.entries(flat).map(([k, v]) => `${k}: ${isEncrypted(v) ? '[encrypted]' : v}`);
-              sections.push(lines.join("\n"));
+              // #305 F91: read as the subtree listing reads them. They were
+              // printed as stored. #280: from the store listed.
+              sections.push(listedValueLines(flat, listingScope === 'project' ? 'project' : 'global').join("\n"));
             } else {
               sections.push(Object.keys(flat).join("\n"));
             }
@@ -796,12 +863,12 @@ server.tool(
           const thread = threadFor(handoffStoreOf(lookupScope), HANDOFF_KEY);
           const response = thread.replies.length > 0
             ? textResponse(`${threadLines(thread.replies).join('\n')}${overNote}`)
-            : errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+            : errorResponse(`Key ${quotedName(key)} not found.${overNote}`, 'NOT_FOUND');
           // Notes that cannot be read are said with or without a readable one, as the CLI does.
           for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
           return response;
         }
-        return errorResponse(`Key '${key}' not found.${overNote}`, 'NOT_FOUND');
+        return errorResponse(`Key ${quotedName(key)} not found.${overNote}`, 'NOT_FOUND');
       }
 
       // Leaf value
@@ -814,12 +881,18 @@ server.tool(
             if (!password) {
               return errorResponse("Password is required when decrypt is true.");
             }
+            let decrypted: string;
             try {
-              const decrypted = decryptValue(strVal, password);
-              display = decrypted;
+              decrypted = decryptValue(strVal, password);
             } catch {
               return errorResponse("Decryption failed. Wrong password or corrupted data.");
             }
+            // #305 F98: the decrypted text is read as `get -d` reads it, and
+            // as a value that is not encrypted is below: interpolated (never
+            // executed) in the entry's store. It was returned as stored.
+            const read = interpolateForRead(decrypted, found.store);
+            display = read.value;
+            if (read.unresolved) unresolvedNote = `\nwarning: ${unresolvedWarning(resolvedKey, read.unresolved)}`;
           } else {
             display = '[encrypted]';
           }
@@ -835,7 +908,10 @@ server.tool(
           display = value;
         }
         const getMeta = lookupScope === 'auto' ? loadMetaMerged() : loadMeta(lookupScope);
-        const staleTag = getStalenessTag(resolvedKey, getMeta);
+        // #305 F24: labelled and tagged under the key as the store lists it
+        // (`arch.api` for `ARCH.API` on a disk that folds names), as `get`.
+        const shown = storedSpellingOf(found.store, resolvedKey) ?? resolvedKey;
+        const staleTag = getStalenessTag(shown, getMeta);
         // #189 slice 4: the post, then its replies — those of the store that
         // holds the entry (threadView.ts), or for the handoff key those of
         // the store its notes are written to (#215 step 2). After the post's
@@ -847,7 +923,8 @@ server.tool(
         const replyLines = threadLines(thread.replies);
         // #227: a thread due for a fold says so under it, with what to call.
         if (threadFoldDue(resolvedKey, thread.replies, lookupScope)) replyLines.push(foldDueNote(resolvedKey, threadStore, 'mcp'));
-        const response = textResponse(`${resolvedKey}: ${display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
+        // #305 F54: a value's further lines indented, so none reads as a reply or a warning.
+        const response = textResponse(`${shown}: ${typeof display === 'string' ? indentValue(display) : display}${staleTag}${unresolvedNote}${overNote}${replyLines.length > 0 ? `\n\n${replyLines.join('\n')}` : ''}`);
         for (const file of thread.unreadable) response.content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
         return response;
       }
@@ -859,16 +936,7 @@ server.tool(
       }
       const flat = flattenObject(value, resolvedKey, depth);
       if (showSubtreeValues) {
-        const unresolved: [string, UnresolvedOnRead][] = [];
-        const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, found.store);
-        const lines = Object.entries(interpFlat).map(([k, v]) => {
-          const strVal = typeof v === 'string' ? v : JSON.stringify(v);
-          return `${k}: ${isEncrypted(strVal) ? '[encrypted]' : strVal}`;
-        });
-        // #202: name what came back as written; past ten, count the rest.
-        for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
-        if (unresolved.length > 10) lines.push(`warning: ${unresolvedOverflowNote(unresolved.length - 10)}.`);
-        return textResponse(lines.join("\n") + overNote);
+        return textResponse(listedValueLines(flat, found.store).join("\n") + overNote);
       }
       return textResponse(Object.keys(flat).join("\n") + overNote);
     } catch (err) {
@@ -895,7 +963,7 @@ server.tool(
         // wrong answer about a file that could not be read.
         assertSidecarsWritable(() => resolveScopeForWrite(scope), ['aliases']);
         if (!aliasListed(key, scope)) {
-          return errorResponse(`Alias '${key}' not found.`, 'NOT_FOUND');
+          return errorResponse(`Alias ${quotedName(key)} not found.`, 'NOT_FOUND');
         }
         // #260: without a scope, the project's alias only — as reverie_alias_remove.
         return aliasRemovalResponse(key, scope, removeAlias(key, scope));
@@ -918,7 +986,7 @@ server.tool(
         const outcome = removeOrphanedThreads(resolvedKey, scope);
         const leftLines = outcome.left.map(l => `warning: ${replyLeftNote(l)}`);
         if (outcome.done === 0) {
-          return outcome.left.length === 0 ? errorResponse(`Key '${key}' not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
+          return outcome.left.length === 0 ? errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND') : errorResponse(leftLines.join('\n'), 'IO');
         }
         const lines = [`Removed: ${repliesPhrase(outcome.done)} to ${resolvedKey}, whose entry is gone`, ...leftLines];
         if (getValue(resolvedKey, scope) !== undefined) {
@@ -939,7 +1007,10 @@ server.tool(
       let replies: CascadeOutcome | undefined;
       const removed = removeValue(invalid?.key ?? resolvedKey, scope, { invalidFile: invalid !== undefined, onReplies: o => { replies = o; } });
       if (!removed) {
-        return errorResponse(`Key '${key}' not found.`, 'NOT_FOUND');
+        // #305 F6: the name may be an alias in a map that cannot be read.
+        // After the removal, whose unresolved project stays the answer.
+        assertAliasMapsReadable(scope);
+        return errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND');
       }
       // The aliases for this key or its children went with it, in the same
       // store write (#268). The confirmation flags stay (#244): a flag gates
@@ -1019,13 +1090,18 @@ server.tool(
   },
   async ({ source, dest, force, scope: scopeParam }) => {
     try {
+      // #305 F68's class: refused with its code, as reverie_rename refuses one.
+      if (!isValidEntryKey(dest)) {
+        return errorResponse(`Cannot copy ${quotedName(source)} to ${quotedName(dest)}: that is not a valid key.`, 'INVALID_INPUT');
+      }
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
       const resolvedSource = resolveTypedName(source, scope).key;
       const value = getValue(resolvedSource, scope);
 
       if (value === undefined) {
-        return errorResponse(`Key '${source}' not found.`, 'NOT_FOUND');
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+        return errorResponse(`Key ${quotedName(source)} not found.`, 'NOT_FOUND');
       }
 
       // #215: a destination that does not parse is a refused write, not a
@@ -1046,9 +1122,12 @@ server.tool(
         // This path does not go through setValue: validate the destination
         // here, or an unsafe segment is dropped silently and the copy
         // reports success having written nothing.
-        if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${JSON.stringify(dest)}`);
+        if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${jsonName(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
+        // #305 F37: a source holding a pair would make a new one: refused, as import is.
+        const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${resolvedSource}' to '${dest}': the copy contains`);
+        if (pairs !== undefined) return errorResponse(pairs, 'INVALID_INPUT');
         // #305 L43: no leaf lands under an alias's name, in either store.
         assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), writeScope);
         // #254: under the store lock, against the store as it stands there.
@@ -1104,7 +1183,8 @@ server.tool(
       assertSubtreeReadable(() => resolveScopeForWrite(scope), resolvedOld, 'rename');
       const value = getValue(resolvedOld, scope);
       if (value === undefined) {
-        return errorResponse(`Key '${oldKey}' not found.`, 'NOT_FOUND');
+        assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+        return errorResponse(`Key ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
       }
 
       // #224: a destination that would be removed with the source, or that
@@ -1186,7 +1266,7 @@ server.tool(
           if (keyMatch || valueMatch) {
             // keysOnly is a projection too (#127): the caller asked to match
             // on keys, so don't make them pay for the values in the response.
-            results.push(keysOnly ? k : `${k}: ${encrypted ? '[encrypted]' : v}`);
+            results.push(keysOnly ? k : `${k}: ${encrypted ? '[encrypted]' : indentValue(String(v))}`);
           }
         }
       }
@@ -1195,7 +1275,7 @@ server.tool(
         const aliases = loadAliases(scope);
         for (const [alias, target] of Object.entries(aliases)) {
           if (match(alias) || match(target)) {
-            results.push(`[alias] ${alias} -> ${target}`);
+            results.push(`[alias] ${alias} -> ${printableName(target)}`);   // #305 F83
           }
         }
       }
@@ -1223,6 +1303,9 @@ server.tool(
   async ({ alias, key, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
+      // #305 F7: refused with its code, saying only why.
+      const refusal = aliasSetRefusal(alias, key);
+      if (refusal !== undefined) return errorResponse(refusal.message, refusal.code);
       setAlias(alias, key, scope);
       return textResponse(`Alias set: ${alias} -> ${key}`);
     } catch (err) {
@@ -1243,7 +1326,7 @@ server.tool(
 function aliasRemovalResponse(name: string, scope: Scope, removed: boolean) {
   const global = globalAliasLeft(name, scope);
   if (!removed) {
-    if (global === undefined) return errorResponse(`Alias '${name}' not found.`, 'NOT_FOUND');
+    if (global === undefined) return errorResponse(`Alias ${quotedName(name)} not found.`, 'NOT_FOUND');
     return globalAliasErrorResponse(globalAliasRemovalMessage(name, global, false, 'scope: "global"'), { name, scope: 'global', target: global });
   }
   return textResponse(global === undefined ? `Alias removed: ${name}` : `Alias removed: ${name}\nnote: ${globalAliasRemovalMessage(name, global, true, 'scope: "global"')}`);
@@ -1278,7 +1361,7 @@ server.tool(
       if (entries.length === 0) {
         return textResponse("No aliases defined.");
       }
-      const lines = entries.map(([a, t]) => `${a} -> ${t}`);
+      const lines = entries.map(([a, t]) => `${a} -> ${printableName(t)}`);   // #305 F83
       return textResponse(lines.join("\n"));
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
@@ -1297,20 +1380,6 @@ function runGated(
   gateNames: string[],
   opts: { dry?: boolean | undefined; force?: boolean | undefined; confirm_token?: string | undefined; aliasesUnread?: UnreadableFile | undefined },
 ) {
-  // Safe (non-exec) display command for dry output and the confirm prompt.
-  // SECURITY: building the preview must not execute `$(key)` exec refs, so
-  // the safe pass (display) and exec pass (interpolateExec) run separately.
-  // #280: each value in its own store, in every pass.
-  let command: string;
-  try {
-    command = runs.map((r) => interpolateFrom(r.value, r.from)).join(' && ');
-  } catch (err) {
-    // #215: a `${key}` naming an unreadable entry is not an interpolation
-    // error. Let the wrapper render it, with its code.
-    if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
-    return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
   // The caller's gateNames are the top-level/chain keys, each as typed and
   // as its alias resolves (#279). #158: a confirm-gated command pulled in
   // transitively via ${key}/$(key) must also force the gate — enumerate the
@@ -1318,6 +1387,23 @@ function runGated(
   // single-key and chain callsites are covered. #289: walked as exec runs
   // them — in order, each value with its own exec cache, as below.
   const trace = collectRunReferences(runs, false);
+
+  // Safe (non-exec) display command for dry output and the confirm prompt.
+  // SECURITY: building the preview must not execute `$(key)` exec refs, so
+  // the safe pass (display) and exec pass (interpolateExec) run separately.
+  // #280: each value in its own store, in every pass. #305 F97: read from
+  // the walk, as the run is, so the text shown and the token's fingerprint
+  // are of what runs. It was a live read made before the walk.
+  let command: string;
+  try {
+    const preview = runPreview(trace);
+    command = runs.map((r) => preview(r.value, r.from)).join(' && ');
+  } catch (err) {
+    // #215: a `${key}` naming an unreadable entry is not an interpolation
+    // error. Let the wrapper render it, with its code.
+    if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
+    return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);
+  }
   let needsConfirm = gateNames.some((k) => hasConfirm(k)) || [...trace.keys].some((k) => hasConfirm(k));
   // #289: fail closed when the walk stopped past a command exec would run:
   // what follows was not checked. The preview says so.
@@ -1336,17 +1422,22 @@ function runGated(
   // alias map cannot be read. The caller decides it (unreadableGlobalAliasesFor).
   if (opts.aliasesUnread !== undefined) needsConfirm = true;
 
-  if (opts.dry) return textResponse(`$ ${command}`);
+  // #305 F54: what the text shows. `command` itself is what the token
+  // approves and stays as stored. #305 F103: a line holding a control
+  // character spelled, `$'…'`.
+  const shown = indentValue(shownCommand(command));
+  if (opts.dry) return textResponse(`$ ${shown}`);
 
   if (needsConfirm && !opts.force) {
-    const fingerprint = runFingerprint(command, runs);
+    const fingerprint = runFingerprint(command, runs, trace);
     const unusedWhy = unusedProject === undefined ? '' : unusedProjectReason(unusedProject);
     const aliasesWhy = opts.aliasesUnread === undefined ? '' : unreadableGlobalAliasesReason(opts.aliasesUnread);
-    const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${unchecked}).\n`)
+    // #305 F103: why the walk stopped can quote a stored value: spelled as the command is.
+    const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${indentValue(shownCommand(unchecked))}).\n`)
       + (unusedWhy === '' ? '' : `${unusedWhy.charAt(0).toUpperCase()}${unusedWhy.slice(1)}.\n`)
       + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`);
     const prompt = () =>
-      `⚠ This command requires confirmation before execution:\n$ ${command}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
+      `⚠ This command requires confirmation before execution:\n$ ${shown}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
     if (opts.confirm_token) {
       const approved = consumeConfirmToken(opts.confirm_token, key);
       if (!approved) {
@@ -1364,10 +1455,11 @@ function runGated(
     }
   }
 
-  // Past the gates — resolve exec refs for real.
+  // Past the gates — resolve exec refs for real. #305 F61: every reference
+  // as the gate's walk read it.
   let execCommand: string;
   try {
-    execCommand = runs.map((r) => interpolateExec(r.value, r.from)).join(' && ');
+    execCommand = runs.map((r) => interpolateExec(r.value, trace, r.from)).join(' && ');
   } catch (err) {
     if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err; // #215, as above
     return errorResponse(`Interpolation error: ${err instanceof Error ? err.message : String(err)}`);
@@ -1379,12 +1471,12 @@ function runGated(
       shell: process.env.SHELL ?? "/bin/sh",
       timeout: 30000,
     });
-    return textResponse(`$ ${command}\n${stdout}`);
+    return textResponse(`$ ${shown}\n${stdout}`);
   } catch (err: unknown) {
     if (err && typeof err === "object" && "status" in err) {
       const execErr = err as { status: number; stderr?: string };
       return errorResponse(
-        `$ ${command}\nCommand failed (exit ${execErr.status}): ${execErr.stderr ?? ""}`
+        `$ ${shown}\nCommand failed (exit ${execErr.status}): ${execErr.stderr ?? ""}`
       );
     }
     return errorResponse(`Error running command: ${String(err)}`);
@@ -1421,7 +1513,8 @@ server.tool(
     };
 
     if (found === undefined || value === undefined) {
-      return warned(errorResponse(`Key '${key}' not found.`, 'NOT_FOUND'));
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+      return warned(errorResponse(`Key ${quotedName(key)} not found.`, 'NOT_FOUND'));
     }
     // #279: the key as typed is gated as well as the key its alias names.
     const gateNames = [...top.gateNames];
@@ -1451,7 +1544,11 @@ server.tool(
         const member = resolveNameNow(members, ck);
         const memberFound = getValueWithStore(member.key, member.scope);
         const cv = memberFound?.value;
-        if (memberFound === undefined || cv === undefined) return errorResponse(`Chain key '${ck}' not found.`, 'NOT_FOUND');
+        if (memberFound === undefined || cv === undefined) {
+          // #305 F6: with the scope the member's own lookup had (L35).
+          assertAliasMapsReadable(member.scope);
+          return errorResponse(`Chain key ${quotedName(ck)} not found.`, 'NOT_FOUND');
+        }
         if (typeof cv !== 'string') return errorResponse(`Chain key '${ck}' is not a string command.`);
         if (isEncrypted(cv)) return errorResponse(`Chain key '${ck}' is encrypted.`);
         // #279: each member as typed and as its alias resolves.
@@ -1668,6 +1765,8 @@ server.tool(
       if (envelope && envelope.type !== type && envelope.type !== 'all' && type !== 'all') {
         return errorResponse(`Import type mismatch: file was exported as '${envelope.type}', but import requested '${type}'.`);
       }
+      // #305 F60: data that says it carries the ciphertext holds no placeholder.
+      const includesEncrypted = envelope?.includesEncrypted === true;
 
       const isAll = type === 'all';
       const entriesSection: Record<string, unknown> | undefined = envelope
@@ -1700,14 +1799,18 @@ server.tool(
 
       // Preview mode: compute diff and return without modifying data
       if (preview) {
-        let replyPreview: { add: string[]; remove: string[] } | undefined;
+        // #305 F29: resolved as the apply resolves it, outside the try that
+        // relabels errors INVALID_INPUT: an unscoped preview outside a
+        // project refuses (PROJECT_UNRESOLVED) as its apply does.
+        const previewed = resolveScopeForWrite(scope);
+        let replyPreview: ReturnType<typeof previewReplies>;
         // Validate the raw input the same way the apply path does, so a
         // preview never says "here's what would change" for an import
         // that the apply path would reject. Pre-fix, the preview silently
         // dropped bad keys (e.g. __proto__) from the diff because it ran
         // through flattenObject which trips the __proto__ getter trap.
         try {
-          if (entriesSection) validateImportEntries(entriesSection);
+          if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
           if (aliasesSection) {
             const hasNonStringValues = Object.values(aliasesSection).some(v => typeof v !== 'string');
             if (!hasNonStringValues) validateImportAliases(aliasesSection);
@@ -1716,15 +1819,21 @@ server.tool(
           // #279: an alias the apply would refuse, refused here too —
           // checked against the store the import writes, as it stands.
           if (aliasesSection) {
-            const written = getEffectiveScope(scope);
             assertImportedAliasesFree({ entries: entriesSection, aliases: aliasesSection }, !!merge, {
-              entries: () => loadData(written),
-              aliases: () => loadAliases(written),
-              otherEntryKeys: () => otherStoreEntryKeys(written),
+              entries: () => loadData(previewed),
+              aliases: () => loadAliases(previewed),
+              otherEntryKeys: () => otherStoreEntryKeys(previewed),
             });
           }
+          // #305 F8: an entry the apply would refuse under an alias name, refused here too.
+          assertImportedEntriesUnhidden({ entries: entriesSection, aliases: aliasesSection }, !!merge, {
+            entries: () => loadData(previewed),
+            aliases: () => loadAliases(previewed),
+            written: previewed,
+            otherAliases: () => otherStoreAliases(previewed),
+          });
           // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
-          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, getEffectiveScope(scope));
+          replyPreview = previewReplies(entriesSection, repliesSection, !!merge, previewed, includesEncrypted);
         } catch (err) {
           // The data is what is wrong, not the store: INVALID_INPUT, as the
           // CLI reports a file that fails the same checks.
@@ -1737,26 +1846,33 @@ server.tool(
           lines.push('⚠ Import contains decryptable ciphertext (includesEncrypted: true).');
         }
 
-        const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean): string[] => {
+        // #305 F69: own keys only, as the CLI's computeDiff: `key in` is
+        // true for `toString` in any plain object.
+        const has = Object.hasOwn;
+        // #305 F54: a value's further lines start past the rows' own indent.
+        const shown = (v: string): string => indentValue(String(v), '  ');
+        // #305 F88: an entry's encrypted value shows as `[encrypted]`, as the CLI's preview.
+        const shownEntry = (v: string): string => isEncrypted(v) ? '[encrypted]' : shown(v);
+        const diffEntries = (current: Record<string, string>, incoming: Record<string, string>, doMerge: boolean, show = shown): string[] => {
           const result: string[] = [];
           if (doMerge) {
             const allKeys = new Set([...Object.keys(current), ...Object.keys(incoming)]);
             for (const key of [...allKeys].sort()) {
-              if (key in incoming && !(key in current)) {
-                result.push(`  [add]    ${key}: ${incoming[key]}`);
-              } else if (key in incoming && key in current && current[key] !== incoming[key]) {
-                result.push(`  [modify] ${key}: ${current[key]} → ${incoming[key]}`);
+              if (has(incoming, key) && !has(current, key)) {
+                result.push(`  [add]    ${key}: ${show(incoming[key])}`);
+              } else if (has(incoming, key) && has(current, key) && current[key] !== incoming[key]) {
+                result.push(`  [modify] ${key}: ${show(current[key])} → ${show(incoming[key])}`);
               }
             }
           } else {
             for (const key of Object.keys(current).sort()) {
-              if (!(key in incoming) || current[key] !== incoming[key]) {
-                result.push(`  [remove] ${key}: ${current[key]}`);
+              if (!has(incoming, key) || current[key] !== incoming[key]) {
+                result.push(`  [remove] ${key}: ${show(current[key])}`);
               }
             }
             for (const key of Object.keys(incoming).sort()) {
-              if (!(key in current) || current[key] !== incoming[key]) {
-                result.push(`  [add]    ${key}: ${incoming[key]}`);
+              if (!has(current, key) || current[key] !== incoming[key]) {
+                result.push(`  [add]    ${key}: ${show(incoming[key])}`);
               }
             }
           }
@@ -1765,13 +1881,12 @@ server.tool(
 
         // #305 L37: every section is diffed against the store the import
         // writes, never the merged view (see the CLI's showImportPreview).
-        const previewed = getEffectiveScope(scope);
         if (entriesSection) {
           const importObj = expandFlatKeys(entriesSection);
           const currentFlat = flattenObject(loadData(previewed));
           const importFlat = flattenObject(importObj);
           lines.push(`Entries (${merge ? "merge" : "replace"}):`);
-          const diff = diffEntries(currentFlat, importFlat, !!merge);
+          const diff = diffEntries(currentFlat, importFlat, !!merge, shownEntry);
           if (!merge) {
             // #305 L20: a replace also deletes each entry stored under
             // another entry (#267) that the data does not hold, which the
@@ -1808,7 +1923,7 @@ server.tool(
         }
 
         // #186 slice 10: only when the import touches a thread.
-        if (replyPreview) lines.push(`Replies (${merge ? "merge" : "replace"}):`, ...replyPreview.remove, ...replyPreview.add);
+        if (replyPreview) lines.push(`Replies (${merge ? "merge" : "replace"}):`, ...replyPreview.remove, ...replyPreview.retire, ...replyPreview.add);
 
         lines.push("\nThis is a preview. No data was modified.");
         return textResponse(lines.join("\n"));
@@ -1827,7 +1942,7 @@ server.tool(
       // must not leave a half-applied store.
       let replies: ImportedReply[] = [];
       try {
-        if (entriesSection) validateImportEntries(entriesSection);
+        if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
         if (aliasesSection) {
           if (Object.values(aliasesSection).some(v => typeof v !== "string")) {
             return errorResponse("Alias values must all be strings (dot-notation paths).", 'INVALID_INPUT');
@@ -1835,7 +1950,7 @@ server.tool(
           validateImportAliases(aliasesSection);
         }
         if (confirmSection) validateImportConfirm(confirmSection);
-        if (repliesSection) replies = parseRepliesSection(repliesSection);
+        if (repliesSection) replies = parseRepliesSection(repliesSection, includesEncrypted);
       } catch (err) {
         // As in the preview above: data that fails validation — invalid
         // keys, or two keys that cannot both be stored (#216) — is
@@ -1853,7 +1968,18 @@ server.tool(
       // decides again under the lock.
       if (!merge) {
         const target = resolveScopeForWrite(scope);
-        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target);
+        if (repliesSection) previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
+        // #305 S1: as the CLI does (commands/data-management.ts importData).
+        assertReplaceStorable({ entries: entriesSection, aliases: aliasesSection, confirm: confirmSection }, {
+          entries: () => loadData(target),
+          meta: () => loadMeta(target),
+          aliases: () => loadAliases(target),
+          stored: () => storedKeysOf(target),
+          written: target,
+          otherAliases: () => otherStoreAliases(target),
+          otherEntryKeys: () => otherStoreEntryKeys(target),
+          unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
+        });
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {
@@ -1865,7 +1991,10 @@ server.tool(
       // Compute each section's final value (shared #133 contract: omitted
       // sections are never touched, including type:'all' replace), and
       // commit all sections in a single store write.
-      const otherKeys = aliasesSection ? otherStoreEntryKeys(getEffectiveScope(scope)) : [];
+      const written = getEffectiveScope(scope);
+      const otherKeys = aliasesSection ? otherStoreEntryKeys(written) : [];
+      // #305 F8: as the CLI does (commands/data-management.ts importData).
+      const otherAliases = entriesSection ? otherStoreAliases(written) : undefined;
       let hiddenRemoved: string[] = [];
       // #186 slice 10: as the CLI does (commands/data-management.ts importData).
       const replace = !merge && entriesSection !== undefined;
@@ -1893,6 +2022,8 @@ server.tool(
           // other store either. Read before the lock, as that store is not
           // the one written.
           otherEntryKeys: () => otherKeys,
+          written,
+          otherAliases: () => otherAliases,
         },
         );
         hiddenRemoved = next.removed ?? [];
@@ -1903,8 +2034,12 @@ server.tool(
       const replyNotes = [
         ...(replyOutcome.removed.done > 0 ? [`\n${removedRepliesLine(replyOutcome.removed.done)}.`] : []),
         ...replyOutcome.removed.left.map(l => `\nwarning: ${replyLeftNote(l)}`),
-        ...(replyOutcome.added.added + replyOutcome.added.present > 0 ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present)}.`] : []),
+        ...(replyOutcome.added.added + replyOutcome.added.present + replyOutcome.superseded > 0
+          ? [`\n${addedRepliesLine(replyOutcome.added.added, replyOutcome.added.present, replyOutcome.superseded)}.`] : []),
         ...notAddedNotes(replyOutcome.added.left).map(note => `\nwarning: ${note}`),
+        // #305 F59: the stored replies the imported ones supersede.
+        ...(replyOutcome.retired.done > 0 ? [`\n${retiredRepliesLine(replyOutcome.retired.done)}.`] : []),
+        ...replyOutcome.retired.left.map(l => `\nwarning: ${retiredLeftImportNote(l)}`),
       ].join('');
 
       const warningPrefix = envelopeWarnings.length > 0 ? envelopeWarnings.map(w => `⚠ ${w}\n`).join('') : '';
@@ -1966,7 +2101,7 @@ server.tool(
       const lines = [`${TYPE_LABELS[type]} reset to empty state.`];
       // #189: the reply threads go with the entries.
       if (replies > 0) lines.push(`Also removed: ${repliesPhrase(replies)}.`);
-      for (const p of kept) lines.push(`warning: ${p} was left: it is a directory in an entry's place, and the store does not remove a directory.`);
+      for (const p of kept) lines.push(`warning: ${printableName(p)} was left: it is a directory in an entry's place, and the store does not remove a directory.`);   // #305 F83
       for (const l of repliesLeft) lines.push(`warning: ${replyLeftNote(l)}`);
       return textResponse(lines.join('\n'));
     } catch (err) {
@@ -1993,6 +2128,8 @@ import {
   handoffNotes,
   handoffGetHint,
   openQuestionsFor,
+  emptyPageLines,
+  handoffThreadLine,
   MCP_HINTS,
 } from "./commands/context";
 
@@ -2050,6 +2187,7 @@ server.tool(
         budgetBytes: resolveBootstrapBudget(),
         gistChars: resolveGistChars(),
         hints: MCP_HINTS,
+        textPage: true,
         extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
@@ -2059,9 +2197,13 @@ server.tool(
         questions: effectiveTier === 'essential' ? [] : openQuestionsFor(effectiveScope, Object.keys(flat), threads),
       });
 
-      if (!payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0 && payload.unreadable.length === 0
-        && payload.questionLines.length === 0) {
-        return textResponse(`${headerLine}\n\nNo entries stored. Use reverie_set to add project knowledge.`);
+      // #305 F75: a page the budget emptied is no empty store: its notices and footer say what was shed.
+      const nothingListed = !payload.handoff && payload.order.length === 0 && Object.keys(aliases).length === 0
+        && payload.unreadable.length === 0 && payload.questionLines.length === 0;
+      if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
+        // #305 F55, F63: a store that holds something says what, and is no miss.
+        const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
+        return textResponse(`${headerLine}\n\n${empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'}`);
       }
 
       emitGuardrailSignals(contextSignals(payload));
@@ -2091,15 +2233,15 @@ server.tool(
         lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }
 
-      for (const line of contextLines(payload, meta)) {
-        lines.push(`${line.key}: ${line.text}${line.ageTag}${line.replyTag}`);
+      for (const line of contextLines(payload, meta, true)) {
+        lines.push(`${line.key}: ${indentValue(line.text)}${line.ageTag}${line.replyTag}`);
       }
 
       if (Object.keys(aliases).length > 0) {
         lines.push('');
         lines.push('Aliases:');
         for (const [a, t] of Object.entries(aliases)) {
-          lines.push(`  ${a} -> ${t}`);
+          lines.push(`  ${spelledName(a)} -> ${spelledName(t)}`);   // #305 F83, as the budget counts it
         }
       }
 
@@ -2117,6 +2259,10 @@ server.tool(
         lines.push('');
         lines.push(...notices);
       }
+
+      // #305 F75: a page the budget emptied still names the handoff thread with no post (F55).
+      const thread = nothingListed ? handoffThreadLine(effectiveScope, MCP_HINTS) : undefined;
+      if (thread !== undefined) lines.push('', thread);
 
       const footer = formatContextFooter(payload, MCP_HINTS);
       if (footer) {
@@ -2166,7 +2312,7 @@ server.tool(
           const age = ts ? `${Math.floor((Date.now() - ts) / 86400000)}d ago` : 'untracked';
           return `${key}  (${age})`;
         });
-        text = `${stale.length} entries not updated in ${threshold}+ days:\n${lines.join('\n')}`;
+        text = `${stale.length} ${stale.length === 1 ? 'entry' : 'entries'} not updated in ${threshold}+ days:\n${lines.join('\n')}`;
       }
       // #227: the threads due for a fold, whatever their posts' age.
       const due = dueThreads(scope, flat);
@@ -2235,7 +2381,7 @@ server.tool(
       }
 
       const lines: string[] = [];
-      lines.push(`Audit Log (${entries.length} entries)\n`);
+      lines.push(`Audit Log (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'})\n`);   // #305 F71
 
       for (const e of entries) {
         const time = new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
@@ -2274,18 +2420,23 @@ server.tool(
 );
 
 // --- Flush miss-path windows on shutdown ---
-process.on('beforeExit', () => {
+/** Write every open miss window as a timeout, synchronously: the process is ending. */
+function flushMissWindows(): void {
   for (const mp of missTracker.flushAll()) {
     void appendMissPath(mp, true); // sync write for shutdown — promise resolves immediately
   }
-});
+}
+// #305 F92: on 'exit', not 'beforeExit', which runs only when the process
+// runs out of work: a process.exit() (the CLI's EPIPE handler, when the
+// client stopped reading) skipped it. Signals: startMcpServer.
+process.on('exit', flushMissWindows);
 
 // --- Start server ---
 /**
  * Try to learn the active project directory from the MCP client's `roots`.
- * Called after the transport is connected and the initialize handshake has
- * completed. Best-effort: failures are silent because not every client
- * implements `roots/list`.
+ * Called once the client says it is initialized (#305 F9), when no launcher
+ * hint named a directory. Best-effort: failures are silent because not every
+ * client implements `roots/list`.
  */
 async function applyClientRootsOverride(): Promise<void> {
   // RVR_PROJECT (handled in paths.ts) takes precedence — don't override it.
@@ -2297,18 +2448,34 @@ async function applyClientRootsOverride(): Promise<void> {
     const lowLevel = (server as unknown as {
       server: {
         getClientCapabilities: () => { roots?: unknown } | undefined;
-        listRoots: () => Promise<{ roots?: { uri: string }[] }>;
+        listRoots: (params: undefined, options: { timeout: number; signal: AbortSignal }) => Promise<{ roots?: { uri: string }[] }>;
       }
     }).server;
     const caps = lowLevel.getClientCapabilities?.();
     if (!caps?.roots) return;
 
     // Hard timeout in case the client advertises the capability but stalls.
+    // #305 F92: both timers end with the answer: this one is cleared, and
+    // the request's own (the SDK's, 60 s by default) is the same 2 s. Left
+    // running, they held the process up to 2 s, or 60 s, after its input
+    // ended.
     const timeoutMs = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // #305 F92: a client whose input ends before it answers never will:
+    // the request ends with the input (the SDK clears its timer and tells
+    // the client it was cancelled), so the server is not held the 2 s.
+    // Only this request: calls still in flight keep their replies.
+    const inputEnded = new AbortController();
+    const onEnd = (): void => { inputEnded.abort(new Error('input ended')); };
+    if (process.stdin.readableEnded) onEnd();
+    else process.stdin.once('end', onEnd);
     const result = await Promise.race([
-      lowLevel.listRoots(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('listRoots timeout')), timeoutMs)),
-    ]);
+      lowLevel.listRoots(undefined, { timeout: timeoutMs, signal: inputEnded.signal }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('listRoots timeout')), timeoutMs); }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      process.stdin.off('end', onEnd);
+    });
     const first = result?.roots?.[0]?.uri;
     if (!first) return;
     let dir: string;
@@ -2326,23 +2493,58 @@ async function applyClientRootsOverride(): Promise<void> {
 }
 
 export async function startMcpServer(): Promise<void> {
-  // Honor explicit project-dir hints before connect, in case the client
-  // doesn't implement roots and the launcher passed RVR_PROJECT_DIR/--cwd.
+  // Where the project is looked for (owner decision 2026-12-04, #305 F9):
+  // RVR_PROJECT, then a launcher hint (RVR_PROJECT_DIR, --cwd), then the
+  // client's roots, then the working directory.
   const projectDir = process.env.RVR_PROJECT_DIR
     ?? (process.argv.includes('--cwd') ? process.argv[process.argv.indexOf('--cwd') + 1] : undefined);
   if (projectDir) {
     setProjectRootOverride(projectDir);
+  } else {
+    // The roots were asked for right after connect, before the client's
+    // initialize said whether it has any, so they never were. Asked once it
+    // has; every tool call waits for the answer.
+    server.server.oninitialized = () => { clientRootsApplied = applyClientRootsOverride(); };
   }
+
+  // #305 F92: a server ended by a signal (a client stopping it, Ctrl-C)
+  // writes its open miss windows first, then ends by the signal as before.
+  // Here, not at module scope: in-process tests import this module.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      flushMissWindows();
+      process.kill(process.pid, signal);
+    });
+  }
+
+  // #305 F104: stdout is the JSON-RPC stream, written by the transport
+  // alone (process.stdout.write). A console line from code a tool shares
+  // with the CLI (setAlias's "Alias 'x' added successfully.", a DEBUG=true
+  // line) was a line in it that is not JSON. Those go to stderr, which a
+  // client logs. Under Bun these methods do not go through
+  // process.stdout.write, so each is replaced, not the stream.
+  const toStderr = (...args: unknown[]): void => { console.error(...args); };
+  console.log = toStderr;
+  console.info = toStderr;
+  console.debug = toStderr;
+  console.dir = toStderr;
+  console.table = toStderr;
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // After the handshake, prefer client-advertised roots over launcher hints.
-  await applyClientRootsOverride();
 }
 
 // Auto-start when run directly (e.g. `bun dist/mcp-server.js`, `rvr-dev-mcp`, or production `rvr-mcp`)
 // When imported by index.ts for the `mcp-server` subcommand, the caller invokes startMcpServer() explicitly.
 if (process.argv[1] && (process.argv[1].endsWith('mcp-server.js') || process.argv[1].endsWith('rvr-dev-mcp') || process.argv[1].endsWith('rvr-mcp'))) {
+  // #305 F99: as index.ts does for `rvr mcp-server` (#305 F45): a client
+  // that stopped reading fails the next reply with EPIPE, which killed this
+  // entry with a stack trace and exit 1. It ends quietly; process.exit runs
+  // the 'exit' flush of the open miss windows (F92).
+  process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0);
+    throw err;
+  });
   startMcpServer().catch((err) => {
     process.stderr.write(`MCP server error: ${err}\n`);
     process.exit(1);

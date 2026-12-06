@@ -5,10 +5,11 @@
 	"description": "Bicameral memory for AI-assisted development — CLI + MCP server bootstrapping persistent project context across sessions",
 	"type": "module",
 	"bin": {
-		"rvr-dev": "dist/index.js",
-		"rvr-dev-mcp": "dist/mcp-server.js"
+		"rvr-dev": "bin/rvr-dev",
+		"rvr-dev-mcp": "bin/rvr-dev-mcp"
 	},
 	"files": [
+		"bin",
 		"dist",
 		"README.md",
 		"LICENSE"

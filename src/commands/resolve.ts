@@ -12,10 +12,13 @@ import { printError, printSuccess } from './helpers';
 import { handleError } from '../storage';
 import { isJsonMode, setResult, addWarning } from '../utils/output';
 import { getBinaryName } from '../utils/binaryName';
+import { jsonName } from '../utils/keyCollision';
 import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
-import { StoreFileChangedError, StoreUnreadableError, displayPath, markUnreadableShown, type UnreadableFile } from '../utils/unreadable';
+import {
+  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, keyCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
+} from '../utils/unreadable';
 
 export interface ResolveOptions {
   keep?: string | undefined;
@@ -58,7 +61,12 @@ function sideJson(c: EntryConflict, side: Side): Record<string, unknown> {
 }
 
 function gitAdd(c: Conflict): string {
-  return `\`git add ${displayPath(c.path)}\``;
+  return `\`${gitCommand('add', [c.path])}\``;
+}
+
+/** `git add` of the file and the replies directory beside it: the note is a new file there. */
+function gitAddWithNote(c: Conflict): string {
+  return `\`${gitCommand('add', [c.path, path.join(path.dirname(c.path), REPLIES_DIR)])}\``;
 }
 
 function scopeFlag(c: Conflict): string {
@@ -87,7 +95,7 @@ export function resolveConflict(name: string, options: ResolveOptions = {}): unk
   let side: Side | undefined;
   if (options.keep !== undefined) {
     if (options.keep !== 'ours' && options.keep !== 'theirs') {
-      printError(`--keep takes ours or theirs, not ${JSON.stringify(options.keep)}.`, 'INVALID_INPUT');
+      printError(`--keep takes ours or theirs, not ${jsonName(options.keep)}.`, 'INVALID_INPUT');
       return undefined;
     }
     side = options.keep;
@@ -99,6 +107,13 @@ export function resolveConflict(name: string, options: ResolveOptions = {}): unk
     return refuse(err);
   }
   markUnreadableShown([shownFile(conflict)]);
+  // #305 F53: sides read from the markers (no git work tree above the store:
+  // yadm, vcsh, a `--git-dir` repository, a store in no repository) are
+  // whatever either side's text made them. They are shown, never written:
+  // a confirmation list alone is merged, by every flag line in the file.
+  if (conflict.kind !== 'deleted' && conflict.from === 'markers' && (conflict.kind === 'aliases' || (conflict.kind === 'entry' && side !== undefined))) {
+    return refuse(untrustedRefusal(conflict));
+  }
   try {
     if (conflict.kind === 'deleted') return showDeleted(conflict, side);
     if (conflict.kind === 'entry') return side === undefined ? showEntry(conflict) : keepEntry(conflict, side);
@@ -117,16 +132,32 @@ function showEntry(c: EntryConflict): unknown {
     setResult(result);
     return result;
   }
-  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'markers' ? ' (from the conflict markers in the file: it is not in a git work tree)' : ''}:`, ''];
+  const lines = [`${displayPath(c.path)} has a merge conflict. Both sides${c.from === 'markers'
+    ? ', untrusted: read from the conflict markers in the file, which either side could have written (it is not in a git work tree)' : ''}:`, ''];
   for (const side of ['ours', 'theirs'] as const) {
     const s = c[side];
     lines.push(`  ${sideName(c, side)}${s.updated !== undefined ? `, updated ${minute(s.updated)}` : ''}:`);
     lines.push(...valueLines(s.value, '    '), '');
   }
   lines.push('Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).');
-  lines.push(`\`${bin} resolve${scopeFlag(c)} ${c.key} --keep ours\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
+  lines.push(c.from === 'markers'
+    ? `\`${bin} resolve\` keeps neither side here: ${vcsWayOut(c)}.`
+    : `\`${keyCommand(`${bin} resolve${scopeFlag(c)}`, c.key, ' --keep ours')}\` (or \`theirs\`) keeps one and saves the other as a note in its thread; then ${gitAdd(c)}.`);
   console.log(lines.join('\n'));
   return result;
+}
+
+/** #305 F53: where the sides could come only from the markers, the way to keep one that does not read them. */
+function vcsWayOut(c: EntryConflict | SidecarConflict): string {
+  return outsideWorkTreeWayOut(c.kind === 'entry' ? 'entry' : 'aliases', c.kind === 'entry' ? c.key : undefined, c.store === 'global', displayPath(c.path));
+}
+
+/** #305 F53: `--keep` of an entry, or any merge of an alias map, whose sides could come only from the markers. Nothing is written. */
+function untrustedRefusal(c: EntryConflict | SidecarConflict): ResolveRefusal {
+  const what = c.kind === 'entry' ? `keeps no side of '${c.key}'` : `does not merge ${displayPath(c.path)}`;
+  return new ResolveRefusal(`\`${getBinaryName()} resolve\` ${what}: ${c.kind === 'entry' ? displayPath(c.path) : 'it'} is not in a git work tree, `
+    + 'so its two sides could be read only from its conflict markers, which either side\'s text can imitate. Nothing was written. '
+    + `Which side to keep is the user's call: ${vcsWayOut(c)}.`, 'STORE_UNREADABLE', shownFile(c));
 }
 
 function keepEntry(c: EntryConflict, side: Side): unknown {
@@ -141,8 +172,8 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
     if (written !== undefined) {
       const other: Side = side === 'ours' ? 'theirs' : 'ours';
       warn(`${sideName(c, side)} of '${c.key}' was written before the error below${written.note !== undefined
-        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it` : ''}. `
-        + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c)}.`);
+        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it` : ''}. `
+        + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? gitAddWithNote(c) : gitAdd(c)}.`);
     }
     throw replyWriteError(err, c);
   }
@@ -151,10 +182,10 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
   const result: Record<string, unknown> = { key: outcome.key, store: outcome.store, kept: side };
   if (outcome.note) result.note = { file: outcome.note.file, by: outcome.note.by, created: new Date(outcome.note.created).toISOString() };
   const said = outcome.note
-    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${bin} get${scopeFlag(c)} ${c.key}\` shows it.`
+    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it.`
     : 'Both sides held the same value, so no note was needed.';
   // The note is a new file under `_replies/`: committed with the post, or it stays on this clone.
-  const add = outcome.note ? `\`git add ${displayPath(c.path)} ${displayPath(path.join(path.dirname(c.path), REPLIES_DIR))}\`` : gitAdd(c);
+  const add = outcome.note ? gitAddWithNote(c) : gitAdd(c);
   printSuccess(`Kept ${sideName(c, side)} of '${c.key}' in the ${c.store} store. ${said} Mark the file resolved: ${add}.`);
   if (isJsonMode()) setResult(result);
   return result;
@@ -185,7 +216,7 @@ function showDeleted(c: Extract<Conflict, { kind: 'deleted' }>, side: Side | und
   const changed: Side = c.deletedBy === 'ours' ? 'theirs' : 'ours';
   const message = `${displayPath(c.path)} has a modify/delete conflict: ${c.deletedBy} deleted '${c.key}' and ${changed} changed it. `
     + `There are no two values to choose between, so \`${bin} resolve\` writes nothing here. Which to keep is the user's call: `
-    + `keep the entry with ${gitAdd(c)}, or drop it with \`${bin} rm${scopeFlag(c)} ${c.key}\`, then \`git rm ${displayPath(c.path)}\`.`;
+    + `keep the entry with ${gitAdd(c)}, or drop it with \`${keyCommand(`${bin} rm${scopeFlag(c)}`, c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
   if (side !== undefined) {
     printError(message, 'INVALID_INPUT');
     return undefined;
@@ -219,7 +250,10 @@ function mergeSidecarFile(c: SidecarConflict, side: Side | undefined): unknown {
     decided = ` ${c.clashes.length} clash${c.clashes.length === 1 ? '' : 'es'} went to ${sideName(c, r.kept)}`
       + `${r.dropped.length > 0 ? `; left out of ${sideName(c, other)}: ${quote(r.dropped)}` : ''}.`;
   }
-  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided} Mark the file resolved: ${gitAdd(c)}.`);
+  // Outside a git work tree (a confirmation list, merged from its markers) there is no `git add` to name (#305 F72):
+  // the version control that tracks the store, if any, is told (R4).
+  const mark = c.from === 'markers' ? ' Mark it resolved with the version control that tracks the store, if any (its `add`).' : ` Mark the file resolved: ${gitAdd(c)}.`;
+  printSuccess(`Merged both sides of ${displayPath(c.path)}: ${what}${removedText}.${decided}${mark}`);
   if (isJsonMode()) setResult(result);
   return result;
 }

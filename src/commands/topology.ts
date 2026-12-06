@@ -185,7 +185,8 @@ export function showTopology(options: TopologyOptions = {}): void {
   }
 
   console.log(color.bold(`\nCodex Topology (${stats.period === 'all' ? 'all time' : `last ${stats.period}`})`));
-  console.log(color.gray(`${stats.sessionCount} sessions, ${stats.entryCount} entries, ${stats.pairs.length} pairs\n`));
+  const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+  console.log(color.gray(`${count(stats.sessionCount, 'session', 'sessions')}, ${count(stats.entryCount, 'entry', 'entries')}, ${count(stats.pairs.length, 'pair', 'pairs')}\n`));
 
   const visible = stats.pairs.filter(p => p.sessions >= minSessions).slice(0, limit);
   if (visible.length === 0) {

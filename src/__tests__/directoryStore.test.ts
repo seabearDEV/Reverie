@@ -433,6 +433,29 @@ describe('migrateFileToDirectory', () => {
     const backupContent = fs.readFileSync(oldFile + '.backup', 'utf8');
     expect(backupContent).toContain('"entries"');
   });
+
+  // #305 F107: a legacy file's key that the migration skips, named in the
+  // DEBUG line spelled as F83 spells a name. JSON.stringify left a C1
+  // character raw.
+  it('names a skipped key in its DEBUG line spelled', () => {
+    const oldFile = path.join(tmpRoot, '.codexcli.json');
+    const newDir = path.join(tmpRoot, '.reverie');
+    const ch = (code: number) => String.fromCharCode(code);
+    fs.writeFileSync(oldFile, JSON.stringify({ entries: { [`x${ch(0x9b)}2J`]: 'v', [`y${ch(27)}`]: 'v', ok: 'v' } }));
+    const was = process.env.DEBUG;
+    process.env.DEBUG = 'true';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(migrateFileToDirectory(oldFile, newDir).entryCount).toBe(1);
+      const out = log.mock.calls.map(c => String(c[0])).join('\n');
+      expect(out).toContain("Skipping entry with invalid key during migration: $'x\\xc2\\x9b2J'");
+      expect(out).toContain("Skipping entry with invalid key during migration: $'y\\x1b'");
+      expect([...out].filter(c => c.charCodeAt(0) >= 0x80 && c.charCodeAt(0) <= 0x9f)).toEqual([]);
+    } finally {
+      log.mockRestore();
+      if (was === undefined) delete process.env.DEBUG; else process.env.DEBUG = was;
+    }
+  });
 });
 
 // ── Helper functions ───────────────────────────────────────────────────
@@ -855,6 +878,18 @@ describe('_README.md hand-edit nudge', () => {
     expect(fs.existsSync(readmePath)).toBe(true);
     const contents = fs.readFileSync(readmePath, 'utf8');
     expect(contents).toContain('do not hand-edit');
+  });
+
+  // #305 F53: outside a git work tree `resolve` keeps no side of an entry and
+  // merges no alias map; the README a store is born with said it did.
+  it('_README.md names --keep for a store in a git work tree only, and the way out elsewhere', () => {
+    const dir = path.join(tmpRoot, 'store');
+    makeStore(dir).save({ entries: { a: '1' }, aliases: {}, confirm: {} });
+    const contents = fs.readFileSync(path.join(dir, '_README.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(contents).toContain('In a git work tree, `rvr resolve <key>` shows both sides; `rvr resolve <key> --keep ours`');
+    expect(contents).toContain('Outside a git work tree');
+    expect(contents).toContain('`rvr resolve <key>` shows both sides but keeps neither, and `rvr resolve _aliases` refuses');
+    expect(contents.indexOf('--keep ours')).toBeGreaterThan(contents.indexOf('In a git work tree'));
   });
 
   it('does not overwrite a user-customized _README.md', () => {

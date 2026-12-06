@@ -32,6 +32,8 @@ A write that names no store, outside any project, refuses with `PROJECT_UNRESOLV
 
 A command that asks for the project store and finds none refuses the same way: `-P` on the `data` commands, and MCP `scope: "project"`, reads included. The global data directory (`~/.reverie`) is never taken for a project.
 
+Nor is a store someone else could have left above you. The search passes over a store at the root of a filesystem, and, on Linux and macOS, one that another account owns in a directory every account can write, such as `/tmp`. It says which store it passed over and goes on with no project, as above; to use that store anyway, set `RVR_PROJECT` to it.
+
 `rvr info` names the project store in use, if any, and the global data directory.
 
 ## References stay in their own store
@@ -43,7 +45,7 @@ A value can refer to another entry with `${key}` (see [Running commands](running
 | To | Use |
 |---|---|
 | use a project store from anywhere | `RVR_PROJECT=/path/to/repo` |
-| tell the MCP server where the project is | `rvr mcp-server --cwd /path/to/repo`, or `RVR_PROJECT` in its environment |
+| tell the MCP server where the project is | `rvr mcp-server --cwd /path/to/repo`, or `RVR_PROJECT` in its environment; without either, the first workspace root the client reports |
 | ignore project stores (reads use the global store; writes need `-G`) | `RVR_NO_PROJECT=1` |
 | keep global data somewhere else | `RVR_DATA_DIR=/absolute/path` |
 

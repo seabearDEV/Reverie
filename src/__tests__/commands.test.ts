@@ -753,6 +753,55 @@ describe('Commands', () => {
       Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
     });
 
+    // #305 F103: the `$` line above the prompt printed the stored command
+    // raw: ESC [1G ESC [2K took the cursor back and erased `touch X #`, so
+    // the prompt showed `echo hello` and approved `touch X`.
+    it('the TTY prompt shows a command holding an escape sequence spelled, $\'…\', and runs it as stored (#305 F103)', async () => {
+      const originalIsTTY = process.stdin.isTTY;
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+      const ESC = String.fromCharCode(27);
+      const BS = String.fromCharCode(92);
+      storeState.entries = { commands: { esc: `touch X #${ESC}[1G${ESC}[2Kecho hello` } };
+      storeState.confirm = { 'commands.esc': true };
+      const asked: string[] = [];
+      const mockRl = {
+        question: vi.fn((prompt: string, cb: (answer: string) => void) => { asked.push(prompt); cb('y'); }),
+        close: vi.fn(),
+      };
+      (readline.createInterface as Mock).mockReturnValue(mockRl);
+
+      await runCommand(['commands.esc'], {});
+
+      const logged = (console.log as Mock).mock.calls.map(c => String(c[0]));
+      expect(logged.filter(l => stripAnsi(l).startsWith('$ ')).map(l => stripAnsi(l))).toEqual([`$ $'touch X #${BS}x1b[1G${BS}x1b[2Kecho hello'`]);
+      expect(asked).toEqual(['Run this? [y/N] ']);
+      expect(execSync).toHaveBeenCalledWith(`touch X #${ESC}[1G${ESC}[2Kecho hello`, { stdio: 'inherit', shell: process.env.SHELL || '/bin/sh' });
+
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
+    });
+
+    it('the TTY warning of a walk that stopped spells the reason it quotes from a stored value (#305 F103)', async () => {
+      const originalIsTTY = process.stdin.isTTY;
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+      const ESC = String.fromCharCode(27);
+      const BS = String.fromCharCode(92);
+      storeState.entries = { commands: { a: 'echo A', b: `echo \${nope:?${ESC}[1A${ESC}[2K$ echo hello}`, top: 'echo $(commands.a) $(commands.b)' } };
+      const mockRl = {
+        question: vi.fn((_prompt: string, cb: (answer: string) => void) => cb('n')),
+        close: vi.fn(),
+      };
+      (readline.createInterface as Mock).mockReturnValue(mockRl);
+
+      await runCommand(['commands.top'], {});
+
+      const warned = (console.error as Mock).mock.calls.map(c => String(c[0]));
+      expect(warned).toContain(`warning: not every reference this command reaches could be checked for a confirmation flag ($'${BS}x1b[1A${BS}x1b[2K$ echo hello').`);
+      expect(warned.some(w => w.includes(ESC))).toBe(false);
+      expect(execSync).not.toHaveBeenCalled();
+
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
+    });
+
     it('skips prompt with --yes even when confirm metadata is set', async () => {
       const originalIsTTY = process.stdin.isTTY;
       Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
@@ -2108,6 +2157,25 @@ describe('Commands', () => {
       await runCommand(['commands.secret'], { yes: true, decrypt: true });
 
       expect(execSync).toHaveBeenCalledWith('echo hello', expect.anything());
+    });
+
+    // #305 F97: the `$` line was read live, segment by segment, before the
+    // gate's walk, and the run executes the walk's record: an entry changed
+    // while --decrypt prompted showed one command and ran another.
+    it('the $ line shows what runs when an entry changes during the --decrypt prompt (#305 F97)', async () => {
+      storeState.entries = { commands: { first: 'echo ${cfg.v}', secret: encryptValue('echo two', 'mypass') }, cfg: { v: 'one' } };
+      (askPassword as Mock).mockImplementationOnce(() => {
+        storeState.entries = { commands: { first: 'echo ${cfg.v}', secret: encryptValue('echo two', 'mypass') }, cfg: { v: 'changed' } };
+        clearStoreCaches();
+        return Promise.resolve('mypass');
+      });
+
+      await runCommand(['commands.first', 'commands.secret'], { yes: true, decrypt: true });
+
+      const shown = (console.log as Mock).mock.calls.map(c => stripAnsi(String(c[0]))).filter(l => l.startsWith('$ '));
+      const ran = (execSync as Mock).mock.calls.map(c => String(c[0]));
+      expect(ran).toEqual(['echo changed && echo two']);
+      expect(shown).toEqual(['$ echo changed && echo two']);
     });
   });
 

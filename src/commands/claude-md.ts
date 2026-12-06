@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { color } from '../formatting';
 import { printSuccess, printWarning } from './helpers';
 
 /**
@@ -89,6 +90,25 @@ ${REVERIE_FIRST_SESSION}
 `;
 
 /**
+ * What is at the path of one of init's files: lstat, so a link is reported as
+ * a link, never followed. Undefined when nothing is there.
+ */
+function initFileStat(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return undefined;
+  }
+}
+
+/** Why init does not write `name`, found to be something other than a regular file. */
+function notRegularFileWarning(name: string, st: fs.Stats): string {
+  return `${name} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a regular file'}: init does not write it, even with --force. `
+    + 'Replace it with a regular file, or remove it, to have init write one.';
+}
+
+/**
  * Write one of init's files at the top of the repository (#305 L67). A cloned
  * repository can ship `CLAUDE.md` or `AGENTS.md` as a symbolic link, so
  * neither is written through a link, nor over anything that is not a regular
@@ -98,15 +118,9 @@ ${REVERIE_FIRST_SESSION}
  * @returns Whether the file was written.
  */
 function writeInitFile(target: string, name: string, content: string, force: boolean | undefined): boolean {
-  let st: fs.Stats | undefined;
-  try {
-    st = fs.lstatSync(target);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
+  const st = initFileStat(target);
   if (st && !st.isFile()) {
-    printWarning(`${name} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a regular file'}: init does not write it, even with --force. `
-      + 'Replace it with a regular file, or remove it, to have init write one.');
+    printWarning(notRegularFileWarning(name, st));
     return false;
   }
   if (st && !force) {
@@ -115,6 +129,26 @@ function writeInitFile(target: string, name: string, content: string, force: boo
   }
   fs.writeFileSync(target, content, { encoding: 'utf8', flag: st ? 'w' : 'wx' });
   return true;
+}
+
+/**
+ * `init --dry-run` for one of its files (#305 F32, F49): what init would do
+ * with it, as writeInitFile decides, then the template. The template is
+ * printed whatever init would do: the getting-started guide sends users to
+ * `init --dry-run` for its text.
+ */
+export function previewInitFile(cwd: string, name: 'CLAUDE.md' | 'AGENTS.md', content: string, force: boolean | undefined): void {
+  const st = initFileStat(path.join(cwd, name));
+  console.log('');
+  if (st && !st.isFile()) {
+    printWarning(notRegularFileWarning(name, st));
+  } else {
+    const heading = !st ? `Would create ${name}:`
+      : force ? `Would replace ${name}:`
+        : `${name} exists; init leaves it (--force replaces it). Template:`;
+    console.log(color.bold(heading));
+  }
+  console.log(content);
 }
 
 /**

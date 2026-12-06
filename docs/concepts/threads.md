@@ -58,7 +58,9 @@ The front page opens with the newest of the post and the notes:
   Auth refactor half done: token.ts moved, middleware not yet. Start at src/auth/middleware.ts.
 ```
 
-Each writer's new note removes their own older one, so the thread holds one current note per person, and two people handing off on two branches never conflict. `rvr set context.next_session` still works; it rewrites the shared post and warns.
+A handoff dated more than 5 minutes ahead, from a clock that runs fast or a file a clone shipped, leads only when every one is, the nearest first, marked `dated in the future`; otherwise it is listed under the others, after the dated ones.
+
+Each writer's new note removes their own older one, so the thread holds one current note per person, and two people handing off on two branches never conflict. A note `rvr resolve` kept from the side you did not choose stays, and leads only when no other handoff can. `rvr set context.next_session` still works; it rewrites the shared post and warns.
 
 ## Folding a thread
 

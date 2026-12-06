@@ -62,6 +62,10 @@ function setupMocks() {
     aliasOverEntryFor: (): undefined => undefined,
     aliasesOverEntriesIn: (): never[] => [],
     restoredAliasesOverEntries: (): never[] => [],
+    // #305 F8: and no alias of the other store is named after an imported entry.
+    otherStoreAliases: (): undefined => undefined,
+    // #305 F6: every alias map reads.
+    assertAliasMapsReadable: (): void => undefined,
     removeAlias: mockRemoveAlias,
     resolveKey: mockResolveKey,
     // The resolver's wrapper for a typed name, over the same mock: what a
@@ -77,6 +81,7 @@ function setupMocks() {
     setAlias: vi.fn(),
     renameAlias: vi.fn(() => true),
     renameAliasAnswer: (): undefined => undefined,
+    aliasSetRefusal: (): undefined => undefined,
     // bun:test (#112) strict parse — stub remaining exports.
     saveAliases: vi.fn(),
     removeAliasesForKey: vi.fn(),

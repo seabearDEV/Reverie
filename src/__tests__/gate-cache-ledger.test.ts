@@ -15,6 +15,7 @@
 //   cannot be read.
 // - L13: `get` of a name that is no entry, while an alias map the lookup
 //   reads cannot be read, is STORE_UNREADABLE, not NOT_FOUND.
+// - #305 F6: so is every other command that looks a typed name up.
 //
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME, RVR_DATA_DIR and project directory. Every command appends its name to
@@ -319,7 +320,8 @@ describe('L9 (#303 item 2): an alias target that is not a string makes the alias
       const r = json(args);
       expect(r.ok, args.join(' ')).toBe(false);
       expect(r.stderr).not.toContain('TypeError');
-      expect(r.error?.code, args.join(' ')).toBe(args[0] === 'get' ? 'STORE_UNREADABLE' : 'NOT_FOUND');
+      // #305 F6: run as get (L13); it answered NOT_FOUND.
+      expect(r.error?.code, args.join(' ')).toBe('STORE_UNREADABLE');
     }
     const got = json(['get', 'real']);
     expect(got.ok).toBe(true);
@@ -335,6 +337,7 @@ describe('L9 (#303 item 2): an alias target that is not a string makes the alias
     const run = await s.call('reverie_run', { key: 'pa' });
     expect(run.isError).toBe(true);
     expect(text(run)).not.toContain('TypeError');
+    expect(text(run)).toContain('"code": "STORE_UNREADABLE"');   // #305 F6
   }, SLOW_TEST_MS);
 });
 
@@ -431,5 +434,119 @@ describe('L13: get of a name an unreadable alias map might hold is STORE_UNREADA
     expect(p.split('\n')[0]).toBe("Key 'nothere' not found.");
     expect(p).not.toContain('Cannot read the alias map');
     expect(text(await s.call('reverie_get', { key: 'nothere' }))).toContain('Cannot read the alias map');
+  }, SLOW_TEST_MS);
+});
+
+// #305 F6: L13 made `get` answer STORE_UNREADABLE for a name an unreadable
+// alias map might hold. Every other command that looks a typed name up still
+// answered NOT_FOUND (`rm`: a warning and exit 0), the answer that sends an
+// agent off to write a fresh entry. Nothing ran either way. They now answer
+// as `get` does, decided by the maps the name's own lookup reads: a chain's
+// members by the chain's store (L35), and -G or scope "global" by the global
+// map alone.
+describe('F6: every lookup of a name an unreadable alias map might hold is STORE_UNREADABLE', () => {
+  beforeEach(() => {
+    ok(['set', 'a', 'echo a']);
+    ok(['alias', 'set', 'al', 'a']);
+    ok(['set', 'ch', 'al']);
+    ok(['set', 'pch', 'gal']);
+    ok(['set', '-G', 'gk', 'echo gk']);
+    ok(['alias', 'set', '-G', 'gal', 'gk']);
+    ok(['set', '-G', 'gch', 'gal']);
+  });
+
+  const conflictProject = () => fs.writeFileSync(projectFile('_aliases.json'), '<<<<<<< HEAD\n{"al": "a"}\n=======\n{}\n>>>>>>> theirs\n');
+  const conflictGlobal = () => fs.writeFileSync(globalFile('_aliases.json'), '<<<<<<< HEAD\n{"gal": "gk"}\n=======\n{}\n>>>>>>> theirs\n');
+  /** --json, with an editor that changes nothing (edit asks for one first). */
+  function code(args: string[], cwd = proj): { code: string; status: number | null } {
+    const r = spawnSync('bun', [CLI, ...args, '--json'], { cwd, env: { ...env(), EDITOR: 'true', VISUAL: 'true' }, input: '' });
+    const e = JSON.parse(r.stdout.toString()) as Envelope;
+    return { code: e.ok ? 'ok' : e.error!.code, status: r.status };
+  }
+  const flags = () => fs.existsSync(projectFile('_confirm.json')) ? Object.keys(JSON.parse(fs.readFileSync(projectFile('_confirm.json'), 'utf8')) as object) : [];
+
+  const COMMANDS = (name: string, chain: string): string[][] => [
+    ['run', name, '--dry'], ['run', chain, '--chain', '--dry'], ['copy', name, 'dst'], ['rename', name, 'dst2'],
+    ['rm', name], ['rm', 'nope'], ['confirm', 'set', name], ['edit', name],
+    ['set', name, '--confirm'], ['set', name, '--no-confirm'], ['set', name, '-a', 'zz'],
+    // Found fixing F6: reply answered NOT_FOUND, confirm remove ok/0 ("no flag is listed").
+    ['reply', name, 'a note'], ['confirm', 'remove', name],
+  ];
+
+  it('CLI, the project map conflicted: STORE_UNREADABLE and exit 1; nothing written', () => {
+    conflictProject();
+    const before = fs.readdirSync(path.join(proj, '.reverie')).sort();
+    for (const args of COMMANDS('al', 'ch')) {
+      expect(code(args), args.join(' ')).toEqual({ code: 'STORE_UNREADABLE', status: 1 });
+    }
+    expect(fs.readdirSync(path.join(proj, '.reverie')).sort()).toEqual(before);
+    expect(flags()).toEqual([]);
+    // A name that reads as an entry is that entry, as for get (L13): its
+    // confirm remove says it had no flag, unrefused.
+    expect(code(['confirm', 'remove', 'a'])).toEqual({ code: 'ok', status: 0 });
+    // Text mode: the refusal, once, and no "not found".
+    const t = rvr(['rm', 'al']);
+    expect(t.status).toBe(1);
+    expect(t.stderr).toContain('Cannot read the alias map');
+    expect(t.stdout + t.stderr).not.toContain("Entry 'al' not found");
+    // -G reads the global map only: a name it does not hold is still not found.
+    for (const args of [['run', '-G', 'al', '--dry'], ['copy', '-G', 'al', 'dst'], ['rename', '-G', 'al', 'dst2'], ['confirm', 'set', '-G', 'al'], ['reply', '-G', 'al', 'a note']]) {
+      expect(code(args).code, args.join(' ')).toBe('NOT_FOUND');
+    }
+    expect(code(['rm', '-G', 'al'])).toEqual({ code: 'ok', status: 0 });
+    expect(code(['confirm', 'remove', '-G', 'al'])).toEqual({ code: 'ok', status: 0 });
+    expect(fs.existsSync(path.join(proj, '.reverie', '_replies'))).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it('CLI, the global map conflicted: in the default scope, with -G, and with -G outside a project', () => {
+    conflictGlobal();
+    for (const args of COMMANDS('gal', 'pch')) {
+      expect(code(args), args.join(' ')).toEqual({ code: 'STORE_UNREADABLE', status: 1 });
+    }
+    for (const args of COMMANDS('gal', 'gch')) {
+      const g = [...args, '-G'];
+      expect(code(g), g.join(' ')).toEqual({ code: 'STORE_UNREADABLE', status: 1 });
+      expect(code(g, root), `outside: ${g.join(' ')}`).toEqual({ code: 'STORE_UNREADABLE', status: 1 });
+    }
+    // Outside a project a default-scope rm refuses for the project first (F17).
+    expect(code(['rm', 'nope'], root)).toEqual({ code: 'PROJECT_UNRESOLVED', status: 1 });
+  }, SLOW_TEST_MS);
+
+  const TOOLS = (name: string, chain: string): [string, Record<string, unknown>][] => [
+    ['reverie_run', { key: name, dry: true }], ['reverie_run', { key: chain, chain: true, dry: true }],
+    ['reverie_copy', { source: name, dest: 'dst' }], ['reverie_rename', { oldKey: name, newKey: 'dst2' }],
+    ['reverie_remove', { key: name }], ['reverie_remove', { key: 'nope' }],
+    ['reverie_reply', { key: name, text: 'a note' }],
+  ];
+
+  it('MCP, the project map conflicted: STORE_UNREADABLE; scope "global" still not found', async () => {
+    conflictProject();
+    const s = await server();
+    for (const [tool, args] of TOOLS('al', 'ch')) {
+      for (const scope of [undefined, 'project']) {
+        const r = await s.call(tool, { ...args, ...(scope ? { scope } : {}) });
+        expect(r.isError, `${tool} ${scope}`).toBe(true);
+        expect(text(r), `${tool} ${scope}`).toContain('"code": "STORE_UNREADABLE"');
+      }
+      const g = await s.call(tool, { ...args, scope: 'global' });
+      expect(text(g), `${tool} global`).not.toContain('Cannot read the alias map');
+    }
+    expect(fs.existsSync(projectFile('a.json'))).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('MCP, the global map conflicted: a project chain\'s members read both maps, scope "project" too', async () => {
+    conflictGlobal();
+    const s = await server();
+    for (const [tool, args] of TOOLS('gal', 'pch')) {
+      const r = await s.call(tool, args);
+      expect(text(r), tool).toContain('"code": "STORE_UNREADABLE"');
+    }
+    for (const [tool, args] of TOOLS('gal', 'gch')) {
+      const r = await s.call(tool, { ...args, scope: 'global' });
+      expect(text(r), `${tool} global`).toContain('"code": "STORE_UNREADABLE"');
+    }
+    // L35: what the call names follows its scope, what an entry holds follows the entry's store.
+    expect(text(await s.call('reverie_run', { key: 'pch', chain: true, dry: true, scope: 'project' }))).toContain('"code": "STORE_UNREADABLE"');
+    expect(text(await s.call('reverie_run', { key: 'gal', dry: true, scope: 'project' })).split('\n')[0]).toBe("Key 'gal' not found.");
   }, SLOW_TEST_MS);
 });

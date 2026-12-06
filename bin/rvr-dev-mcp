@@ -1,0 +1,16 @@
+#!/bin/sh
+# What `npm link` (npm run install-local) puts on PATH as rvr-dev-mcp. Bun gives a
+# script started through a link the link's target as its path, so
+# dist/mcp-server.js cannot see the name it was run by; $0 here is that name, and
+# it is handed on in RVR_INVOKED_AS (#305 F101).
+f=$0
+while [ -h "$f" ]; do
+  l=$(readlink "$f")
+  case $l in
+    /*) f=$l ;;
+    *) f=$(dirname "$f")/$l ;;
+  esac
+done
+RVR_INVOKED_AS=$(basename "$0")
+export RVR_INVOKED_AS
+exec bun "$(dirname "$f")/../dist/mcp-server.js" "$@"

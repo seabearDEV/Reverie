@@ -73,8 +73,10 @@ describe('#268: set <key> <value> --confirm is one store write', () => {
 
   it('an entry file that cannot be written: no flag, no alias', async () => {
     seed({ entries: { other: 'o' } });
-    fs.mkdirSync(path.join(tmp.storeDir, 'g.deploy.json'));   // a directory where the file would go
+    // At the write: a directory in its place before it is refused up front (#305 F64).
+    failRenameOnto('g.deploy.json');
     await setFlagged('g.deploy', 'echo deploy', 'gd');
+    vi.restoreAllMocks();
     expect(process.exitCode).toBe(1);
     const d = onDisk();
     expect(d.confirm).toEqual({});

@@ -483,6 +483,25 @@ describe('a write that would remove or overwrite another entry is refused (#216,
     expect(r.stdout + r.stderr).toContain("'arch.authFlow' and 'arch.authflow'");
   });
 
+  // #305 F73: the same for a pair a disk that folds names (APFS) reads as
+  // one by a letter, case aside. Only a disk that keeps both (Linux ext4, a
+  // case-sensitive APFS volume) can hold it; skipped where it cannot.
+  it.each([
+    ['a long s', 'arch.sx', `arch.${String.fromCodePoint(0x17f)}x`],
+    ['the fi ligature', 'arch.file', `arch.${String.fromCodePoint(0xfb01)}le`],
+  ])('lint: flags a pair on disk that differs by %s, and exits 1', (_name, a, b) => {
+    const dir = path.join(projectDir, '.reverie');
+    fs.writeFileSync(path.join(dir, `${a}.json`), JSON.stringify({ value: 'one', meta: { created: 1, updated: 1 } }));
+    fs.writeFileSync(path.join(dir, `${b}.json`), JSON.stringify({ value: 'two', meta: { created: 2, updated: 2 } }));
+    const both = fs.readdirSync(dir).filter(f => f === `${a}.json` || f === `${b}.json`).length === 2;
+    if (!both) return;   // the disk folds them into one file: the pair cannot exist here
+    const r = rvr('lint');
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(`'${a}' and '${b}'`);
+    const env = json('lint');
+    expect(env.error?.code).toBe('INVALID_INPUT');
+  });
+
   // ── what the refusals are recorded as (#203) ─────────────────────────
   // The envelope says INVALID_INPUT. In text mode there is no envelope, and a
   // path that sets the exit code without recording a code leaves the row

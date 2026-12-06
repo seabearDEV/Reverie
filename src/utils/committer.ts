@@ -114,11 +114,19 @@ export function resetGitAvailability(): void {
  * Whether `dir` is inside a git work tree as far as the filesystem says (a
  * `.git` in it or above it, or GIT_DIR set). A store outside a repository
  * never starts git, so a machine whose `git` is only an installer stub is
- * not prompted by it. Copied from trackedKeys.ts.
+ * not prompted by it. Walked up as written and with symbolic links resolved,
+ * so a store reached through a link into a repository is in it (#305 F50).
+ * Copied from trackedKeys.ts.
  */
 function inGitWorkTree(dir: string): boolean {
   if (process.env.GIT_DIR) return true;
-  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+  let real: string | undefined;
+  try { real = fs.realpathSync(dir); } catch { /* not there: as written only */ }
+  return hasGitAbove(path.resolve(dir)) || (real !== undefined && hasGitAbove(real));
+}
+
+function hasGitAbove(start: string): boolean {
+  for (let d = start; ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return true;
     if (path.dirname(d) === d) return false;
   }

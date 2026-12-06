@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
-import { openMcpSession } from './helpers/mcpSession';
+import { openMcpSession, type McpSession } from './helpers/mcpSession';
 
 interface Row { tool?: string; hit?: boolean; scope?: string; resolution?: string; project?: string; projectId?: string; src?: string }
 
@@ -91,13 +91,17 @@ beforeEach(() => {
 
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
+// #305 F14 (owner decision 2026-12-04): a window is closed only from its own
+// project; one in another project, or outside any, leaves it open.
 describe('CLI miss rows carry the project (#226)', () => {
-  it('a miss in project A closed by a write-back in project B names A, as the miss read\'s telemetry row does', () => {
+  it('a miss in project A, left open by a write-back in project B, closed by one in A from another directory, names A, as the miss read\'s telemetry row does', () => {
     // From a subdirectory: the row names the project store's directory, not the working directory.
     const sub = path.join(projectA, 'sub');
     fs.mkdirSync(sub);
     expect(rvr(sub, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(projectB, 'set', 'arch.found226', 'v')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(projectA, 'set', 'arch.found226', 'v')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);
@@ -108,10 +112,12 @@ describe('CLI miss rows carry the project (#226)', () => {
     expect([miss[0].project, miss[0].projectId]).toEqual([read.project, read.projectId]);
   });
 
-  it('a miss in project B closed by a hit outside any project names B', () => {
+  it('a miss in project B, left open by a hit outside any project, closed by a hit in B, names B', () => {
     expect(rvr(outside, 'set', '-G', 'ent.here226', 'v')).toBe(0);
     expect(rvr(projectB, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(outside, 'get', 'ent.here226')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(projectB, 'get', 'ent.here226')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);
@@ -122,9 +128,11 @@ describe('CLI miss rows carry the project (#226)', () => {
     expect([miss[0].project, miss[0].projectId]).toEqual([read.project, read.projectId]);
   });
 
-  it('a miss outside any project writes no project fields, even when closed inside one', () => {
+  it('a miss outside any project, left open by a write-back inside one, closed by a -G write-back, writes no project fields', () => {
     expect(rvr(outside, 'get', 'arch.missing226')).not.toBe(0);
     expect(rvr(projectA, 'set', 'arch.found226', 'v')).toBe(0);
+    expect(rows('miss-paths.jsonl')).toHaveLength(0);
+    expect(rvr(outside, 'set', '-G', 'arch.found226', 'v')).toBe(0);
 
     const miss = rows('miss-paths.jsonl');
     expect(miss).toHaveLength(1);
@@ -191,4 +199,159 @@ describe('MCP miss rows carry the project (#226)', () => {
     const read = missRead('mcp');
     expect([read.scope, read.project]).toEqual(['global', projectA]);
   });
+});
+
+// #305 F92: the server wrote its open miss windows only on beforeExit, which
+// runs when it runs out of work (the end of its input). Ended by a signal,
+// or by a reply it could not write (the client stopped reading: the CLI's
+// EPIPE handler exits), it lost them; a window a call closed was appended
+// after the reply; and the roots request's timers held it up to 2 s after
+// its input ended (60 s, a client that never answers).
+describe('F92: the MCP server at its end', () => {
+  const missRows = () => rows('miss-paths.jsonl');
+  const slowAppend = path.resolve('src/__tests__/helpers/slowAppend.ts');
+
+  async function withMiss(opts: { entry?: 'cli' } = {}): Promise<McpSession> {
+    const session = await openMcpSession({ cwd: outside, env: env(), ...opts });
+    expect((await session.call('reverie_get', { key: 'arch.missing92' })).isError).toBe(true);
+    return session;
+  }
+
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    it(`ended by ${sig}: the open window is written, and the server still ends by the signal`, async () => {
+      const session = await withMiss();
+      try {
+        session.signal(sig);
+        expect(await session.exited).toEqual({ code: null, signal: sig });
+      } finally {
+        session.close();
+      }
+      expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+    }, 15_000);
+  }
+
+  it('ended because a reply could not be written (rvr mcp-server): the open window is written', async () => {
+    const session = await withMiss({ entry: 'cli' });
+    try {
+      session.closeOutput();
+      session.send('reverie_get', { key: 'files.missing92' });
+      await session.exited;
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => r.key)).toContain('arch.missing92');
+  }, 15_000);
+
+  it('at the end of its input, as before', async () => {
+    const session = await withMiss();
+    try {
+      session.endInput();
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+  }, 15_000);
+
+  it('a window a call closes is on disk when that call\'s reply arrives, with its append two seconds late', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), preload: slowAppend });
+    try {
+      expect((await session.call('reverie_get', { key: 'arch.missing92' })).isError).toBe(true);
+      expect((await session.call('reverie_set', { key: 'arch.missing92', value: 'v', scope: 'global' })).isError).toBeFalsy();
+      expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'writeback']]);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+
+  it('a client that answers roots: the server ends with its input, not 2 s later', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside] });
+    try {
+      await session.call('reverie_get', { key: 'ent.any92' });
+      const t0 = Date.now();
+      session.endInput();
+      await session.exited;
+      expect(Date.now() - t0).toBeLessThan(1000);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+
+  it('a client that advertises roots and never answers: the first call waits 2 s at most, and the server ends with its input', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false });
+    try {
+      const t0 = Date.now();
+      await session.call('reverie_get', { key: 'ent.any92' });
+      expect(Date.now() - t0).toBeLessThan(4000);
+      const t1 = Date.now();
+      session.endInput();
+      await session.exited;
+      expect(Date.now() - t1).toBeLessThan(1000);
+    } finally {
+      session.close();
+    }
+  }, 20_000);
+
+  // The review of #339: with no call made, the roots request's 2 s held the
+  // server after its input ended. The request now ends with the input.
+  for (const entry of [undefined, 'cli'] as const) {
+    it(`a client that advertises roots, never answers, and ends its input (${entry === 'cli' ? 'rvr mcp-server' : 'the standalone entry'}): the server ends with it`, async () => {
+      const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false, ...(entry ? { entry } : {}) });
+      try {
+        const t0 = Date.now();
+        session.endInput();
+        expect(await session.exited).toEqual({ code: 0, signal: null });
+        expect(Date.now() - t0).toBeLessThan(1000);
+      } finally {
+        session.close();
+      }
+    }, 15_000);
+  }
+
+  // Only the roots request ends with the input: a call in flight then still
+  // gets its reply, and the window it opened is written.
+  it('the same client, a call in flight when its input ends: the call is answered and its window written', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env(), roots: [outside], answerRoots: false, preload: slowAppend });
+    try {
+      const reply = session.call('reverie_get', { key: 'arch.missing92' });
+      session.endInput();
+      expect((await reply).isError).toBe(true);
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(missRows().map(r => [r.key, r.resolution])).toEqual([['arch.missing92', 'timeout']]);
+  }, 15_000);
+});
+
+// #305 F99: the standalone entry (dist/mcp-server.js, rvr-dev-mcp) had no
+// EPIPE handler: a client that stopped reading killed it with an uncaught
+// EPIPE, a stack trace on stderr and exit 1. And its hints named the server
+// as the CLI (`mcp-server.js init`).
+describe('F99: the standalone MCP entry', () => {
+  it('ends quietly, exit 0, when a reply cannot be written, and writes its open window', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env() });
+    try {
+      expect((await session.call('reverie_get', { key: 'arch.missing99' })).isError).toBe(true);
+      session.closeOutput();
+      session.send('reverie_get', { key: 'files.missing99' });
+      expect(await session.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      session.close();
+    }
+    expect(session.stderr()).not.toContain('EPIPE');
+    expect(rows('miss-paths.jsonl').map(r => (r as { key?: string }).key)).toContain('arch.missing99');
+  }, 15_000);
+
+  it('a hint names the CLI beside it, not the server', async () => {
+    const session = await openMcpSession({ cwd: outside, env: env() });
+    try {
+      const r = await session.call('reverie_set', { key: 'f99.k', value: 'v' });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain('run `index.js init` here, in a shell, to create a project store');
+      expect(r.content[0].text).not.toContain('mcp-server.js');
+    } finally {
+      session.close();
+    }
+  }, 15_000);
 });

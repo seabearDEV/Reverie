@@ -2,6 +2,7 @@
 // an absence. Store-layer and vocabulary tests; the command surfaces are in
 // unreadable-cli.test.ts and mcp-integration.test.ts.
 
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,6 +14,7 @@ import {
   UnreadableFile,
   assertSidecarsWritable,
   bootstrapUnreadableLines,
+  byHandWayOut,
   classifyUnparseable,
   confirmListUnreadable,
   describeUnreadable,
@@ -485,7 +487,17 @@ describe('messages', () => {
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.parse(process.cwd()).root);
       try {
         expect(displayPath(inCwd)).toBe(inCwd);
-        expect(resolutionHint({ kind: 'entry', path: inCwd, key: 'k', reason: 'conflict' })).toContain(`git add ${inCwd}`);
+        // From the root the store's work tree is not the cwd's: `git -C` (#305 F51).
+        // A work tree of its own, so this holds outside a git checkout too.
+        const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-unreadable-tree-'));
+        try {
+          expect(spawnSync('git', ['init', '-q', tree]).status).toBe(0);
+          const inTree = path.join(tree, '.reverie', 'k.json');
+          fs.mkdirSync(path.dirname(inTree));
+          expect(resolutionHint({ kind: 'entry', path: inTree, key: 'k', reason: 'conflict' })).toContain(`git -C ${path.dirname(inTree)} add ./k.json`);
+        } finally {
+          fs.rmSync(tree, { recursive: true, force: true });
+        }
       } finally {
         cwd.mockRestore();
       }
@@ -537,32 +549,128 @@ describe('messages', () => {
     const bin = getBinaryName();
     const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
-    for (const lines of [unreadableWarningBlock([entry, truncated]), bootstrapUnreadableLines([entry, truncated])]) {
+    // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
+    fs.mkdirSync(path.join(dir, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(fs.realpathSync(dir));
+    const tracked: UnreadableFile = { ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') };
+    const blocks = [unreadableWarningBlock([tracked, truncated]), bootstrapUnreadableLines([tracked, truncated])];
+    vi.restoreAllMocks();
+    for (const lines of blocks) {
       const fixes = lines.slice(-2).map(l => l.trim());
       expect(fixes[0]).toBe(`With conflict markers: which side to keep is the user's call: \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
         + 'shows both sides of a conflicted file, and `--keep ours` (or `theirs`) settles it; then `git add <file>`.');
-      expect(fixes[1]).toBe(`Not a valid store file: restore each from version control or a backup, or remove it: ${removeEach}.`);
+      expect(fixes[1]).toBe(`Not a valid store file: restore it from version control or a backup, or remove it: ${removeEach}.`);
     }
     // One kind only: one line, unlabelled.
     expect(unreadableWarningBlock([truncated, { ...truncated, key: 'a.b', path: '/repo/.reverie/a.b.json' }]).slice(-1)[0].trim())
       .toBe(`Restore each from version control or a backup, or remove it: ${removeEach}.`);
+    // #305 F93: one file of a kind is "it", in the bootstrap block as in a labelled line.
+    expect(bootstrapUnreadableLines([truncated]).slice(-1)[0].trim()).toBe(`Restore it from version control or a backup, or remove it: ${removeEach}.`);
+    const notFile: UnreadableFile = { ...entry, key: 'a.dir', path: '/repo/.reverie/a.dir.json', reason: 'read' };
+    expect(bootstrapUnreadableLines([notFile]).slice(-1)[0].trim()).toBe('Replace it with a regular file, or delete it by hand '
+      + '(the store does not follow a symbolic link, read a directory, or remove a file it cannot read).');
+    expect(unreadableWarningBlock([truncated, notFile]).slice(-2).map(l => l.trim())).toEqual([
+      `Not a valid store file: restore it from version control or a backup, or remove it: ${removeEach}.`,
+      'Not a regular file: replace it with a regular file, or delete it by hand (the store does not follow a symbolic link, read a directory, or remove a file it cannot read).',
+    ]);
   });
 
   it('the conflict fix is `resolve`, valid as written, and leaves the choice of side to the user', () => {
     const bin = getBinaryName();
-    const hint = resolutionHint(entry);
+    // A store in a git work tree (a `.git` above it), the cwd in it: `git add` marks the file resolved.
+    const repo = fs.realpathSync(dir);
+    fs.mkdirSync(path.join(repo, '.git'));
+    const at = (name: string) => path.join(repo, '.reverie', name);
+    vi.spyOn(process, 'cwd').mockReturnValue(repo);
+    const hint = resolutionHint({ ...entry, path: at('context.next_session.json') });
     expect(hint).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, and \`--keep ours\` (or \`theirs\`) `
-      + 'keeps one and saves the other as a note in its thread; then `git add /repo/.reverie/context.next_session.json`.');
+      + 'keeps one and saves the other as a note in its thread; then `git add .reverie/context.next_session.json`.');
     // #215 step 3: each sidecar names its own merge.
-    expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
-      + "the user's call: `--keep ours` or `theirs`); then `git add /repo/.reverie/_aliases.json`.");
-    expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add /repo/.reverie/_confirm.json\`.`);
+    expect(resolutionHint({ ...aliases, path: at('_aliases.json'), reason: 'conflict' })).toBe(`\`${bin} resolve _aliases\` merges both sides (where they disagree, which side wins is `
+      + "the user's call: `--keep ours` or `theirs`); then `git add .reverie/_aliases.json`.");
+    expect(resolutionHint({ ...confirm, path: at('_confirm.json'), reason: 'conflict' }))
+      .toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag; then \`git add .reverie/_confirm.json\`.`);
     // A reply file never conflicts unless edited by hand: git's whole-file way.
-    expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' }))
-      .toContain('`git checkout --ours -- /repo/.reverie/_replies/r.json` (or `--theirs`)');
+    expect(resolutionHint({ kind: 'reply', key: 'k', path: at('_replies/r.json'), reason: 'conflict' })).toBe("Which side to keep is the user's call: "
+      + '`git checkout --ours -- .reverie/_replies/r.json` (or `--theirs`), then `git add .reverie/_replies/r.json`.');
+    vi.restoreAllMocks();
+    // #305 R3: in no git work tree, no `git checkout`: the version control that tracks the store, else by hand.
+    expect(resolutionHint({ kind: 'reply', key: 'k', path: '/repo/.reverie/_replies/r.json', reason: 'conflict' })).toBe("Which side to keep is the user's call: "
+      + 'keep it with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- /repo/.reverie/_replies/r.json` '
+      + '(or `--theirs`), then its `add`; with none, restore it from a backup, or delete it by hand (a reply is a file of its own: nothing else goes with it).');
     // No form that fails when pasted as one command, and no invitation to hand-edit.
     expect(hint).not.toContain('--ours|--theirs');
     expect(hint).not.toMatch(/edit|merge by hand/i);
+  });
+
+  // #305 F53, F72: in no git work tree there is no `git add` to name, and
+  // `resolve` keeps no side of an entry or an alias map (it could read them
+  // only from the markers): the version control that tracks the store, else
+  // by hand. A confirmation list is still merged, every flag kept.
+  it('outside a git work tree: no git add, and no side kept by resolve but a confirmation list\'s', () => {
+    const bin = getBinaryName();
+    const vcs = (p: string) => `keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${p}\` `
+      + '(or `--theirs`), then its `add`; with none, ';
+    expect(resolutionHint(entry)).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, but keeps neither here `
+      + `(it is not in a git work tree): ${vcs('/repo/.reverie/context.next_session.json')}copy the value to keep from the file, delete the file by hand, `
+      + `then \`${bin} set context.next_session <value>\`.`);
+    expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve _aliases\` `
+      + `does not merge it): ${vcs('/repo/.reverie/_aliases.json')}delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\`.`);
+    expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag.`);
+  });
+
+  // #305 F53: the fix a list states once says the same, and a list with
+  // conflicts on both sides of a work tree's edge says which holds where.
+  it('the shared conflict fix outside a git work tree: resolve keeps no side of an entry, merges no alias map, and names no git add', () => {
+    const bin = getBinaryName();
+    const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
+      + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${bin} set <key> <value>\`; `
+      + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\` (with -G in the global store)`;
+    const outside = [entry, aliases];
+    for (const lines of [unreadableWarningBlock(outside), bootstrapUnreadableLines(outside)]) {
+      expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`);
+    }
+    fs.mkdirSync(path.join(dir, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(fs.realpathSync(dir));
+    const mixed = [{ ...entry, path: path.join(dir, '.reverie', 'context.next_session.json') }, aliases];
+    const blocks = [unreadableWarningBlock(mixed), bootstrapUnreadableLines(mixed)];
+    vi.restoreAllMocks();
+    for (const lines of blocks) {
+      expect(lines.slice(-1)[0].trim()).toBe(`Which side to keep is the user's call. In a git work tree, \`${bin} resolve <key>\` (or \`_aliases\`, \`_confirm\`) `
+        + `shows both sides of a conflicted file, and \`--keep ours\` (or \`theirs\`) settles it; then \`git add <file>\`. Outside one, ${neither}.`);
+    }
+  });
+
+  // #305 R2: a key that starts with `-` goes after `--`, the options before it; one that starts with `=` is quoted (zsh).
+  it('a command naming a key that starts with - or = runs as printed', () => {
+    const bin = getBinaryName();
+    expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G -- -x.y <value>\``);
+    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set '=k.y' <value>\``);
+    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm -- -x.y\``);
+    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json' })).toContain(`\`${bin} resolve -- -x.y\` shows both sides`);
+    // From inside the store directory, in its work tree, the path git would read as an option is `./-…`.
+    const repo = fs.realpathSync(dir);
+    fs.mkdirSync(path.join(repo, '.git'));
+    vi.spyOn(process, 'cwd').mockReturnValue(repo);
+    const inside = resolutionHint({ ...entry, key: '-x.y', path: path.join(repo, '-x.y.json') });
+    vi.restoreAllMocks();
+    expect(inside).toContain('then `git add ./-x.y.json`.');
+    expect(inside).toContain(`\`${bin} resolve --keep ours -- -x.y\` (or \`theirs\`)`);
+  });
+
+  // #305 F118: the version control that tracks the store is git too, and `--` does not stop `:` magic.
+  it('outside a work tree, a path starting with : is named ./:… in the checkout', () => {
+    const inStore = fs.realpathSync(dir);
+    vi.spyOn(process, 'cwd').mockReturnValue(inStore);
+    const hint = resolutionHint({ ...entry, key: ':x', path: path.join(inStore, ':x.json') });
+    vi.restoreAllMocks();
+    expect(hint).toContain('its `checkout --ours -- ./:x.json` (or `--theirs`)');
+  });
+
+  // #305 F123: git matches a wildcard in a path itself: named literally, outside a work tree too.
+  it('outside a work tree, a path holding a wildcard is named :(literal)… in the checkout', () => {
+    expect(resolutionHint({ ...entry, key: 'a*', path: '/repo/.reverie/a*.json' })).toContain("its `checkout --ours -- ':(literal)/repo/.reverie/a*.json'` (or `--theirs`)");
   });
 
   it('a warning says what the store is doing without the file', () => {

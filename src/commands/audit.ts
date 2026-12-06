@@ -155,7 +155,7 @@ export function showAuditLog(key: string | undefined, options: AuditCommandOptio
   }
 
   const periodLabel = options.period === 'all' ? 'all time' : `last ${options.period ?? '30d'}`;
-  console.log(color.bold(`\nAudit Log \u2014 ${periodLabel}, ${entries.length} entries\n`));
+  console.log(color.bold(`\nAudit Log \u2014 ${periodLabel}, ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}\n`));
 
   const termWidth = process.stdout.columns || 80;
   const diffMax = termWidth - 14 - 2;

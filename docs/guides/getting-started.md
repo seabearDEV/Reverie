@@ -79,7 +79,7 @@ An app with no shell reaches the store through the MCP server, `rvr mcp-server`,
 }
 ```
 
-Without `RVR_PROJECT` (or `--cwd <dir>` in `args`), the server looks for a project from the directory the app starts it in. With none, it reads the global store and refuses writes that name no scope. Claude Code can also use the server: `claude mcp add reverie -- rvr mcp-server`, run from the project's root.
+Without `RVR_PROJECT` (or `--cwd <dir>` in `args`), the server looks for a project from the first workspace root the app reports, else from the directory the app starts it in. With none, it reads the global store and refuses writes that name no scope. Claude Code can also use the server: `claude mcp add reverie -- rvr mcp-server`, run from the project's root.
 
 To check that the server answers:
 

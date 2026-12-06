@@ -15,12 +15,12 @@ import { type Scope, hasProjectStore, inspectBothStores, loadEntries, type Locke
 import { ensureDataDirectoryExists } from './utils/paths';
 import { getValueWithStore } from './storage';
 import { resolveScopeForWrite } from './projectResolution';
-import { aliasTargetListed } from './alias';
+import { aliasTargetListed, assertAliasMapsReadable } from './alias';
 import { loadConfig } from './config';
 import { resolveCommitter } from './utils/committer';
 import { resolveAgentIdentity } from './utils/agentIdentity';
 import { HANDOFF_KEY } from './utils/handoff';
-import { storedKeysOf, storedSpellingOf } from './utils/keyCollision';
+import { jsonName, quotedName, storedKeysOf, storedSpellingOf } from './utils/keyCollision';
 import { StoreUnreadableError, displayPath, listUnreadableFiles } from './utils/unreadable';
 import { isSystemError, toStoreWriteError } from './utils/storeWriteError';
 import {
@@ -117,16 +117,22 @@ function keysHeld(id: 'project' | 'global'): string[] {
 }
 
 /**
- * Two stored keys that differ only by Unicode normalization (or case, on a
- * disk that keeps both) would share one thread: the refusal, naming both, or
+ * Two stored keys that a disk folding names reads as one (case, Unicode
+ * normalization, or letters such as a long s: foldReplyKey, #305 F42), on a
+ * disk that keeps both, would share one thread: the refusal, naming both, or
  * undefined. Asks the store's last scan (the caller loads it first).
  */
 export function threadTwinRefusal(store: 'project' | 'global', key: string): ReplyRefusal | undefined {
-  const folded = foldReplyKey(key);
-  const twins = keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
+  const twins = threadTwins(store, key);
   if (twins.length === 0) return undefined;
   return new ReplyRefusal(`'${key}' and ${twins.map(t => `'${t}'`).join(', ')} are stored as separate entries but would share one thread `
-    + `(their keys differ only by case or Unicode form). Rename or remove one of them first.`, 'INVALID_INPUT');
+    + `(their keys differ only by case, Unicode form or letters such as a long s, which a Mac stores as one file). Rename or remove one of them first.`, 'INVALID_INPUT');
+}
+
+/** The stored keys other than `key` that share its thread (threadTwinRefusal's twins). */
+export function threadTwins(store: 'project' | 'global', key: string): string[] {
+  const folded = foldReplyKey(key);
+  return keysHeld(store).filter(k => k !== key && foldReplyKey(k) === folded);
 }
 
 /**
@@ -140,7 +146,7 @@ export function threadTwinRefusal(store: 'project' | 'global', key: string): Rep
 export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutcome {
   const type = req.type ?? 'note';
   if (!isReplyType(type)) {
-    throw new ReplyRefusal(`Invalid reply type: ${JSON.stringify(type)}. Use one of: ${REPLY_TYPES.join(', ')}.`, 'INVALID_INPUT');
+    throw new ReplyRefusal(`Invalid reply type: ${jsonName(type)}. Use one of: ${REPLY_TYPES.join(', ')}.`, 'INVALID_INPUT');
   }
   if (typeof req.text !== 'string' || !req.text.trim()) throw new ReplyRefusal('A reply needs text.', 'INVALID_INPUT');
   if (type === 'verified' && (req.commit === undefined || !/^[0-9a-f]{7,64}$/.test(req.commit))) {
@@ -159,7 +165,8 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   let store: 'project' | 'global';
   if (found === undefined) {
     if (!handoff) {
-      throw new ReplyRefusal(`Entry '${req.key}' not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
+      assertAliasMapsReadable(scope);   // #305 F6: the name may be an alias there
+      throw new ReplyRefusal(`Entry ${quotedName(req.key)} not found. A reply goes to an existing entry: write the entry first.`, 'NOT_FOUND');
     }
     store = writeScope;
   } else {

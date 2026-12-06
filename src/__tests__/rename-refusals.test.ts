@@ -186,7 +186,8 @@ describe('rename refusals that write nothing (#247, #245)', () => {
       const long = `notes.${'q'.repeat(235)}`;
       const text = rvr('rename', '-G', 'notes.k', long);
       expect(text.status).toBe(1);
-      expect(text.stderr).toContain(`'${long}' is too long for a file name on this filesystem; nothing was renamed.`);
+      // #305 F12: refused by the store before anything is written, as every write of such a key is.
+      expect(text.stderr).toContain(`Refusing to write '${long}': it is 241 bytes in UTF-8, and a key may be at most 229, so that its file name fits in 255 bytes on every filesystem.`);
       expect(text.stderr).not.toMatch(/^\s+at /m);
       expect(json('rename', '-G', 'notes.k', long).error?.code).toBe('INVALID_INPUT');
       expect(snapshot(globalStore())).toBe(before);
@@ -216,7 +217,7 @@ describe('rename refusals that write nothing (#247, #245)', () => {
       const n = 'n'.repeat(60);
       const r = rvr('rename', '-G', 'a', n);
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`'${n}.${'x'.repeat(200)}' is too long for a file name on this filesystem; nothing was renamed.`);
+      expect(r.stderr).toContain(`Refusing to write '${n}.${'x'.repeat(200)}': it is 261 bytes in UTF-8, and a key may be at most 229`);
       expect(snapshot(globalStore())).toBe(before);
       expect(json('run', '-G', 'a.short').error?.code).toBe('REQUIRES_CONFIRMATION');
       expect(json('run', '-G', `${n}.short`).error?.code).toBe('NOT_FOUND');

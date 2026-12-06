@@ -60,13 +60,18 @@ describe('computeImportSections — #133 cross-surface contract', () => {
   });
 
   it('never loads current state for sections the input omits', () => {
-    let loads = 0;
-    const counting = {
-      entries: () => { loads++; return {} as CodexData; },
-      aliases: () => { loads++; return {}; },
-      confirm: () => { loads++; return {} as Record<string, true>; },
-    };
-    computeImportSections({ entries: { k: 'v' } }, false, counting);
-    expect(loads).toBe(0);
+    // #305 F8: an entries import reads the alias map, which an entry it adds
+    // must not be named by; the entries only when an alias names one of its
+    // keys (to tell an entry the store holds from a new one); never confirm.
+    for (const [aliases, expected] of [[{}, ['aliases']], [{ k: 'j' }, ['aliases', 'entries']]] as const) {
+      const loads: string[] = [];
+      const counting = {
+        entries: () => { loads.push('entries'); return { k: 'old' } as CodexData; },
+        aliases: () => { loads.push('aliases'); return { ...aliases } as Record<string, string>; },
+        confirm: () => { loads.push('confirm'); return {} as Record<string, true>; },
+      };
+      computeImportSections({ entries: { k: 'v' } }, false, counting);
+      expect(loads).toEqual(expected);
+    }
   });
 });

@@ -27,9 +27,10 @@ import type { CodexValue } from './types';
 import { type Scope, type LockedStore, updateUnderBothLocks } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { gatedByFlags } from './confirm';
-import { KeyCollisionError, assertKeysWritable, renameDestinationProblem } from './utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, jsonName, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
-import { StoreUnreadableError } from './utils/unreadable';
+import { StoreUnreadableError, keyCommand } from './utils/unreadable';
+import { getBinaryName } from './utils/binaryName';
 import { storedSpellingOf } from './utils/entryIdentity';
 import { isValidEntryKey } from './utils/directoryStore';
 import { assertAliasNamesFree, assertNoAliasHides } from './utils/aliasNames';
@@ -102,7 +103,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
   const destinationProblem = renameDestinationProblem(oldKey, newKey, isValidEntryKey);
   if (destinationProblem) throw new RenameRefusal(destinationProblem, 'INVALID_INPUT');
   if (newAlias && !isValidEntryKey(newAlias)) {
-    throw new RenameRefusal(`Invalid alias name: ${JSON.stringify(newAlias)}`, 'INVALID_INPUT');
+    throw new RenameRefusal(`Invalid alias name: ${jsonName(newAlias)}`, 'INVALID_INPUT');
   }
 
   const writeScope = resolveScopeForWrite(scope);
@@ -140,7 +141,7 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
         const broken = store.unreadable.find(f => f.kind === 'entry' && f.key === oldKey);
         if (broken) throw new StoreUnreadableError([broken], 'read');
       }
-      if (!found) throw new RenameRefusal(`Entry '${oldKey}' not found.`, 'NOT_FOUND');
+      if (!found) throw new RenameRefusal(`Entry ${quotedName(oldKey)} not found.`, 'NOT_FOUND');
       const source = found.key;
       // A leaf and entries under it, both on disk (a hand edit, a merge) —
       // the source itself, or any key in the namespace it moves: the tree a
@@ -162,9 +163,12 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
       if (pair !== undefined) {
         const under = moving.filter(o => o.startsWith(`${pair}.`));
         const named = under.slice(0, 3).map(k => `'${k}'`).join(', ') + (under.length > 3 ? `, and ${under.length - 3} more` : '');
+        // #305 F93: commands that run as printed: the CLI's own name, the key one word, -G in the global store.
+        const bin = getBinaryName();
+        const g = found.store.scope === 'global' ? ' -G' : '';
         throw new RenameRefusal(`Cannot rename '${oldKey}': '${pair}' is stored both as an entry and as a namespace (${named}), `
-          + `and a rename would lose one of them, so nothing was renamed. \`rvr copy\` what you want to keep to a free key; `
-          + `\`rvr rm ${pair}\` then removes both.`, 'INVALID_INPUT');
+          + `and a rename would lose one of them, so nothing was renamed. \`${bin} copy${g}\` what you want to keep to a free key; `
+          + `\`${keyCommand(`${bin} rm${g}`, pair)}\` then removes both.`, 'INVALID_INPUT');
       }
       if (source !== oldKey) {
         const problem = renameDestinationProblem(source, newKey, isValidEntryKey);
@@ -304,17 +308,17 @@ export function renameNotes(result: RenameResult): string[] {
   // #305 L33: a rename with scope "project" leaves them as one without a scope does.
   const asked = result.requested === 'project' ? 'a rename with scope: "project"' : 'a rename without a scope';
   const notes = result.globalAliasesLeft.map(({ alias, target, shadowedBy, reaches }) => {
-    const head = `The global alias '${alias}' still points at '${target}'`;
+    const head = `The global alias '${alias}' still points at ${quotedName(target)}`;
     if (shadowedBy !== undefined) {
-      return `${head}. In this project the project's alias '${alias}' (-> ${shadowedBy}) is read instead; ${asked} re-points only this project's aliases.`;
+      return `${head}. In this project the project's alias '${alias}' (-> ${printableName(shadowedBy)}) is read instead; ${asked} re-points only this project's aliases.`;
     }
     if (result.sourceStore === 'global') {
       return `${head}, which stays in the global store: ${asked} copies a global entry into the project and re-points only this project's aliases.`;
     }
     if (reaches !== undefined) {
-      return `${head}, and in this project it now reaches the global ${reaches} '${target}': ${asked} re-points only this project's aliases.`;
+      return `${head}, and in this project it now reaches the global ${reaches} ${quotedName(target)}: ${asked} re-points only this project's aliases.`;
     }
-    return `${head}: ${asked} re-points only this project's aliases (in another project '${target}' may be that project's own entry).`;
+    return `${head}: ${asked} re-points only this project's aliases (in another project ${quotedName(target)} may be that project's own entry).`;
   });
   return notes;
 }
