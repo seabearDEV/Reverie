@@ -1453,6 +1453,42 @@ await check('Runs (#305 F129): a legacy store whose confirm.json cannot be read 
   expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the repair, the migrated entry did not ask: ${show(asked)}`);
 });
 
+await check('Runs (#305 F138): while a legacy store cannot be migrated, no command reads an empty one in its place', () => {
+  const b = box('legacy-lock');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f138');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  /** A data directory from before the store directory, whose list flags the project's entry, and the store lock as a migrating command holds it. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'entries.json'), '{}');
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+    fs.writeFileSync(path.join(d, 'store.lock'), '');
+    const later = new Date(Date.now() + 120_000);
+    fs.utimesSync(path.join(d, 'store.lock'), later, later);
+    return d;
+  };
+  if (OLD) {
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: legacy('old-data') } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    expect(r.ecode === 'IO' && /was not migrated/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy store');
+  // The lock released: the store is migrated, and its flag gates the project's entry.
+  fs.rmSync(path.join(d, 'store.lock'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the lock is released, the entry did not ask: ${show(asked)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
