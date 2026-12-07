@@ -316,3 +316,22 @@ describe('#305 F131: resolve prints no terminal control', () => {
     clean(ok(['resolve', '_aliases', '--keep', 'theirs']).all, [`left out of ours (HEAD): 'a1', ${spelled('o')}.`], 'resolve _aliases --keep');
   }, SLOW_TEST_MS);
 });
+
+describe('#305 F131: stats prints no terminal control', () => {
+  it('a namespace, an agent and a project named with a control are spelled; --json names them as logged', async () => {
+    // A key a caller typed (`rm -f` of one that is not there succeeds), and an agent its environment named.
+    ok(['rm', '-f', NAME]);
+    ok(['set', 'k.v', 'v'], proj, { RVR_AGENT_NAME: NAME });
+    // A project directory, as a row logged it.
+    fs.appendFileSync(path.join(dataDir, 'telemetry.jsonl'), `${JSON.stringify({
+      ts: Date.now(), session: 's-old', src: 'cli', tool: 'reverie_get', op: 'read', ns: 'k', project: `/tmp/dir/p${ESC}[2Jq`, test: true,
+    })}\n`);
+    const shows = [`  ${NAME_SH}   0 reads`, `  ${NAME_SH} 1 calls`, `  $'dir/p${BS}x1b[2Jq'`];
+    clean(ok(['stats', '-D', '--include-test']).all, shows, 'stats -D');
+    clean(await mcp('reverie_stats', { detailed: true, include_test: true }), shows, 'reverie_stats');
+    clean(await mcpInJsonMode('reverie_stats', { detailed: true, include_test: true }), shows, 'reverie_stats, a server in JSON mode');
+    const stats = json(['stats', '--include-test']).result as { namespaceCoverage: Record<string, unknown>; agentBreakdown: Record<string, unknown> };
+    expect(Object.keys(stats.namespaceCoverage)).toContain(NAME);
+    expect(Object.keys(stats.agentBreakdown)).toContain(NAME);
+  }, SLOW_TEST_MS);
+});

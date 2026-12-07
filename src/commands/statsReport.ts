@@ -1,4 +1,5 @@
 import type { TelemetryStats } from '../utils/telemetry';
+import { spelledName } from '../utils/keyCollision';
 
 /**
  * Text decorators applied to the stats report. The CLI passes wrappers
@@ -59,6 +60,11 @@ const fmtDelta = (v: number | undefined, suffix = '%'): string | undefined => {
  *
  * Callers handle the zero-data case (stats.totalCalls === 0) themselves —
  * the two surfaces deliberately use different empty-state messages.
+ *
+ * #305 F131: a namespace is the start of a key a caller typed, a project a
+ * directory's name and an agent its environment's: one holding a control
+ * character is spelled `$'…'`, as `audit` spells a key. spelledName: this
+ * is text, the CLI's and the MCP tool's, whatever the output mode.
  */
 export function formatStatsReport(stats: TelemetryStats, opts: StatsReportOptions): string[] {
   const { detailed } = opts;
@@ -104,7 +110,7 @@ export function formatStatsReport(stats: TelemetryStats, opts: StatsReportOption
     for (const [ns, data] of sorted) {
       const age = data.lastWrite ? `${Math.floor((Date.now() - data.lastWrite) / 86400000)}d ago` : 'never';
       const ageColor = data.lastWrite && (Date.now() - data.lastWrite) < 7 * 86400000 ? p.good : p.dim;
-      lines.push(`  ${p.value(ns.padEnd(20))} ${String(data.reads).padStart(3)} reads  ${String(data.writes).padStart(3)} writes  last write: ${ageColor(age)}`);
+      lines.push(`  ${p.value(spelledName(ns).padEnd(20))} ${String(data.reads).padStart(3)} reads  ${String(data.writes).padStart(3)} writes  last write: ${ageColor(age)}`);
     }
   }
 
@@ -116,7 +122,7 @@ export function formatStatsReport(stats: TelemetryStats, opts: StatsReportOption
       lines.push(p.header('Project activity:'));
       const sortedProjects = projects.sort(([, a], [, b]) => b - a);
       for (const [proj, count] of sortedProjects) {
-        const label = proj.split('/').slice(-2).join('/'); // last 2 path segments
+        const label = spelledName(proj.split('/').slice(-2).join('/')); // last 2 path segments
         lines.push(`  ${p.value(label.padEnd(30))} ${count} calls`);
       }
     }
@@ -174,7 +180,7 @@ export function formatStatsReport(stats: TelemetryStats, opts: StatsReportOption
           const perHit = hits > 0 ? Math.round(tokensSaved / hits) : 0;
           const cal = stats.calibration[ns];
           const calTag = cal ? (cal.source === 'observed' ? ` [observed, n=${cal.samples}]` : ' [static]') : '';
-          lines.push(`      ${p.dim(`${ns.padEnd(15)} ~${fmtNum(tokensSaved)} (${hits} lookup${hits !== 1 ? 's' : ''} × ${fmtNum(perHit)} each)${calTag}`)}`);
+          lines.push(`      ${p.dim(`${spelledName(ns).padEnd(15)} ~${fmtNum(tokensSaved)} (${hits} lookup${hits !== 1 ? 's' : ''} × ${fmtNum(perHit)} each)${calTag}`)}`);
         }
         if (stats.estimatedRedundantWriteTokensSaved > 0) {
           lines.push(`    ${p.dim(`Duplicate writes avoided: ~${fmtNum(stats.estimatedRedundantWriteTokensSaved)} (${stats.redundantWrites} write${stats.redundantWrites !== 1 ? 's' : ''} already up to date)`)}`);
@@ -197,7 +203,7 @@ export function formatStatsReport(stats: TelemetryStats, opts: StatsReportOption
     lines.push('');
     lines.push(p.header('Agent activity:'));
     for (const [agent, data] of agents.sort(([, a], [, b]) => b.calls - a.calls)) {
-      lines.push(`  ${p.value(agent.padEnd(24))} ${data.calls} calls (${data.reads}R ${data.writes}W)`);
+      lines.push(`  ${p.value(spelledName(agent).padEnd(24))} ${data.calls} calls (${data.reads}R ${data.writes}W)`);
     }
   }
 
