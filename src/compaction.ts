@@ -23,7 +23,7 @@ import { HANDOFF_KEY } from './utils/handoff';
 import { storedSpellingOf } from './utils/keyCollision';
 import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
 import { getBinaryName } from './utils/binaryName';
-import { displayPath, keyCommand } from './utils/unreadable';
+import { displayPath, setCommand } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
@@ -122,8 +122,8 @@ export function foldDueNote(key: string, store: 'project' | 'global', surface: '
   const global = store === 'global';
   const what = 'Due for a fold: rewrite the entry to take in what these replies settled, then ';
   return surface === 'cli'
-    // #305 F23: the key as the other hints name one (keyCommand): after `--` when it starts with `-`, quoted when with `=`.
-    ? `${what}\`${keyCommand(`${getBinaryName()} set${global ? ' -G' : ''}`, key, ' --fold', ' <value>')}\`.`
+    // #305 F23: the key as the other hints name one (setCommand): after `--` when it starts with `-`, with --single when it holds `=` (F116).
+    ? `${what}\`${setCommand(global ? ' -G' : '', key, ' --fold')}\`.`
     : `${what}reverie_set it with fold: true${global ? ' and scope "global"' : ''}.`;
 }
 

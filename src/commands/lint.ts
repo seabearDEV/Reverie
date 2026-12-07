@@ -12,7 +12,7 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint } from '../utils/unreadable';
+import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, setCommand } from '../utils/unreadable';
 import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
@@ -250,7 +250,7 @@ function orphanFix(global: boolean, key?: string): string {
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
   const rm = key !== undefined ? keyCommand(`${bin} rm${g}`, key) : `${bin} rm${g} <key>`;
-  const set = key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`;
+  const set = key !== undefined ? setCommand(g, key) : `${bin} set${g} <key> <value>`;
   return `\`${rm}\` removes them; \`${set}\` gives them an entry again.`;
 }
 

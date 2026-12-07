@@ -123,11 +123,13 @@ reverie
   .option('--no-confirm', 'Remove confirmation requirement from this entry')
   .option('--password-file <path>', 'Read encryption password from the first line of a file (chmod 600)')
   .option('--fold', "Delete the entry's replies: the new value takes them in")
+  .option('--single', 'Set one entry: the first argument is the whole key, even one holding =')
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean }) => {
+  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean, single?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
-    // Batch mode: `set a=1 b=2 c=3`
-    if (key.includes('=')) {
+    // Batch mode: `set a=1 b=2 c=3`. With --single the key may hold `=`
+    // (#305 F116, owner decision 2026-12-06): one MCP, an import or a clone stored.
+    if (key.includes('=') && !options.single) {
       // #227: a fold rewrites one post with what its thread said; a batch
       // names several. Refused before any pair is written.
       if (options.fold) {

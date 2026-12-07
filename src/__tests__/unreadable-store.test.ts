@@ -665,7 +665,7 @@ describe('messages', () => {
   it('a command naming a key that starts with - or = runs as printed', () => {
     const bin = getBinaryName();
     expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G -- -x.y <value>\``);
-    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set '=k.y' <value>\``);
+    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set --single '=k.y' <value>\``);
     expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm -- -x.y\``);
     expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json' })).toContain(`\`${bin} resolve -- -x.y\` shows both sides`);
     // From inside the store directory, in its work tree, the path git would read as an option is `./-…`.

@@ -95,6 +95,15 @@ export function keyCommand(cmd: string, key: string, opts = '', rest = ''): stri
 }
 
 /**
+ * `<bin> set<opts> <key> <value>` as a command that runs: a key holding `=`
+ * would be read as a `key=value` pair, and the set would write another
+ * entry, so it is named with `--single` (#305 F116). `scope` is ` -G` or ''.
+ */
+export function setCommand(scope: string, key: string, opts = ''): string {
+  return keyCommand(`${getBinaryName()} set${scope}${key.includes('=') ? ' --single' : ''}`, key, opts, ' <value>');
+}
+
+/**
  * `git <verb> <files>` for the user to paste (#305 F23, F51), each path one
  * word. From a working directory outside the work tree the files are in
  * (a project named by RVR_PROJECT or reached through a link, a global
@@ -250,7 +259,7 @@ function conflictHint(f: UnreadableFile): string {
 export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', key: string | undefined, global: boolean): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? keyCommand(`${bin} set${g}`, key, '', ' <value>') : `${bin} set${g} <key> <value>`}\``;
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? setCommand(g, key) : `${bin} set${g} <key> <value>`}\``;
   if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
   if (kind === 'reply') return 'restore it from a backup, or delete it by hand (a reply is a file of its own: nothing else goes with it)';
   return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';

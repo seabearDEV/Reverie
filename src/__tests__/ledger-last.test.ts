@@ -183,7 +183,6 @@ describe('#305 F117: reply and note text prints no terminal control on a text su
   const raw = `first\nsecond ${OSC}\u009b2J\x7f`;
   const spelled = "$'second \\x1b]0;title\\x07\\xc2\\x9b2J\\x7f'";
   // C0 but the tab and the newline, DEL, C1.
-  // eslint-disable-next-line no-control-regex
   const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
 
   beforeEach(() => {
@@ -265,5 +264,61 @@ describe('#305 F125: the files past the front page\'s cap are one warning', () =
     ok(['set', 'k.v', 'v']);
     broken(3);
     expect((await mcp('reverie_get', { key: 'k.v' })).filter(t => t.startsWith('warning: '))).toHaveLength(3);
+  });
+});
+
+describe('#305 F116: set --single takes a key that holds =', () => {
+  const value = (key: string) => {
+    const p = path.join(store(), `${key}.json`);
+    return fs.existsSync(p) ? (JSON.parse(fs.readFileSync(p, 'utf8')) as { value: string }).value : undefined;
+  };
+  /** An entry as an import, MCP or a clone stores one. */
+  const put = (key: string, text: string) => {
+    fs.writeFileSync(path.join(store(), `${key}.json`), JSON.stringify({ value: text, meta: { created: 1, updated: 1 } }));
+  };
+
+  it('writes that entry and no other, with the flags a pair refuses', () => {
+    ok(['set', 'a', 'kept']);
+    ok(['set', '--single', 'a=b', 'two', 'words']);
+    ok(['set', '--single', '=k', 'v']);
+    ok(['set', '--single', '--confirm', 'c=d', 'echo hi']);
+    expect([value('a'), value('a=b'), value('=k'), value('c=d')]).toEqual(['kept', 'two words', 'v', 'echo hi']);
+    expect(rvr(['run', 'c=d']).status).toBe(1);
+    ok(['set', '--single', 'plain', 'v']);
+    expect(value('plain')).toBe('v');
+  });
+
+  it('without it, pairs are pairs as before', () => {
+    ok(['set', 'a=1', 'b=x=y']);
+    expect([value('a'), value('b'), value('a=1')]).toEqual(['1', 'x=y', undefined]);
+    expect(rvr(['set', '=k', 'v']).all).toContain("Invalid batch pair '=k'. Key cannot be empty.");
+    expect(rvr(['set', 'a=1', '--fold']).all).toContain('--fold takes one entry');
+  });
+
+  it('the fold note and the fix for a file with no way back name a set that runs as printed', () => {
+    ok(['set', 'a', 'kept']);
+    for (const key of ['a=b', '=k', '-a=b']) {
+      put(key, 'post');
+      for (let i = 0; i < 5; i++) ok(['reply', '--', key, `r${i}`]);
+      const [fold] = commands(ok(['get', '--', key]).all).filter(c => c.includes('--fold'));
+      expect(fold).toContain(' --single');
+      for (const shell of ['sh', 'zsh'].filter(s => spawnSync(s, ['-c', 'true']).status === 0)) {
+        const r = sh(fold.replace('<value>', "'folded in'").replace(' set ', ' set -f '), shell);
+        expect(r.status, `${shell}: ${fold}: ${r.all}`).toBe(0);
+        expect(value(key)).toBe('folded in');
+        put(key, 'post');
+      }
+      // Outside a git work tree, markers that give no two valid sides.
+      fs.writeFileSync(path.join(store(), `${key}.json`), '<<<<<<< HEAD\n{"value": \n=======\n{"value": \n>>>>>>> feat\n');
+      const [set] = commands(rvr(['get', '--', key]).all).filter(c => c.includes(' set '));
+      fs.rmSync(path.join(store(), `${key}.json`));
+      expect(sh(set.replace('<value>', 'kept')).status, set).toBe(0);
+      expect(value(key)).toBe('kept');
+    }
+    expect(value('a')).toBe('kept');
+    // Any other key is named as before.
+    put('k.v', 'post');
+    for (let i = 0; i < 5; i++) ok(['reply', 'k.v', `r${i}`]);
+    expect(commands(ok(['get', 'k.v']).all)).toEqual([`${BIN} set k.v <value> --fold`]);
   });
 });

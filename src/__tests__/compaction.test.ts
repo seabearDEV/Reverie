@@ -258,11 +258,12 @@ describe('a store on disk', () => {
     // #305 F23: a key starting with `-` would be read as an option, so it is
     // named after `--`, the options before it; one starting with `=` is zsh's
     // `=command` expansion, so it is quoted. As the other hints name a key.
-    it('a key starting with - is named after --, one starting with = is quoted', () => {
+    // One holding `=` is named with --single, or `set` reads a pair (F116).
+    it('a key starting with - is named after --, one starting with = is quoted, one holding = has --single', () => {
       expect(foldDueNote('-x.y', 'project', 'cli')).toMatch(/ set --fold -- -x\.y <value>`\.$/);
       expect(foldDueNote('-x.y', 'global', 'cli')).toMatch(/ set -G --fold -- -x\.y <value>`\.$/);
-      expect(foldDueNote('=k.y', 'project', 'cli')).toMatch(/ set '=k\.y' <value> --fold`\.$/);
-      expect(foldDueNote('a=b', 'project', 'cli')).toMatch(/ set a=b <value> --fold`\.$/);
+      expect(foldDueNote('=k.y', 'project', 'cli')).toMatch(/ set --single '=k\.y' <value> --fold`\.$/);
+      expect(foldDueNote('a=b', 'project', 'cli')).toMatch(/ set --single a=b <value> --fold`\.$/);
     });
 
     it('a post in the global store always names the global scope (review of #331, R2)', () => {
