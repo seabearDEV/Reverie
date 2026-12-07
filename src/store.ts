@@ -972,13 +972,22 @@ function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   return null;
 }
 
+/**
+ * A legacy file's object: an empty one for a file that is not there or holds
+ * nothing. #305 F138: any other failure throws, and the migration stops on
+ * it (getGlobalStore). It was taken for an empty file. unreadableLegacyFile
+ * has looked at each file by now, so this is a file that changed between
+ * that look and this read.
+ */
 function readJsonFileOr<T>(filePath: string): T {
+  let content: string;
   try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return (content?.trim() ? JSON.parse(content) : {}) as T;
-  } catch {
-    return {} as T;
+    content = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return {} as T;
+    throw err;
   }
+  return (content.trim() ? JSON.parse(content) : {}) as T;
 }
 
 function backupOldFile(filePath: string): void {
