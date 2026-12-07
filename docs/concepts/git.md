@@ -58,7 +58,7 @@ $ rvr resolve arch.cache
 Which side to keep is the user's call (under a rebase, ours is the branch being rebased onto).
 `rvr resolve arch.cache --keep ours` (or `theirs`) keeps one and saves the other as a note in its thread; then `git add .reverie/arch.cache.json`.
 $ rvr resolve arch.cache --keep ours
-✓ Kept ours (HEAD) of 'arch.cache' in the project store. The other side, theirs (longer-ttl), is a note in its thread: `rvr get arch.cache` shows it. Mark the file resolved: `git add .reverie/arch.cache.json .reverie/_replies`.
+✓ Kept ours (HEAD) of 'arch.cache' in the project store. The other side, theirs (longer-ttl), is a note in its thread: `rvr get --exact arch.cache` shows it. Mark the file resolved: `git add .reverie/arch.cache.json .reverie/_replies`.
 $ git add .reverie && git commit -qm "Merge longer-ttl"
 $ rvr get arch.cache
 arch.cache: Memcached since the move off Redis; 5 minute TTL.

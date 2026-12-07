@@ -392,7 +392,8 @@ describe('#305 F116: set --single takes a key that holds =', () => {
     put('k.v', 'post');
     for (let i = 0; i < 5; i++) ok(['reply', 'k.v', `r${i}`]);
     expect(commands(ok(['get', 'k.v']).all)).toEqual([`${BIN} set --exact k.v <value> --fold`]);
-  });
+  // Some forty spawns: past the default 5 s on a slow runner.
+  }, 30_000);
 });
 
 describe('#305 F121: a front page that fits is left whole', () => {
