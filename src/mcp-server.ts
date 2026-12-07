@@ -1587,7 +1587,8 @@ server.tool(
     try {
       if (!key) {
         const config = loadConfig();
-        const lines = Object.entries(config).map(([k, v]) => `${k}: ${v}`);
+        // #305 F131: a setting's value, spelled `$'…'` when it holds a control character, as the CLI prints it (spelledName: in every output mode).
+        const lines = Object.entries(config).map(([k, v]) => `${k}: ${spelledName(String(v))}`);
         return textResponse(lines.join("\n"));
       }
 
@@ -1596,7 +1597,7 @@ server.tool(
         // #305 F131: the key it was given, spelled `$'…'` when it holds a control character, as the CLI names it.
         return errorResponse(`Unknown config key: ${quotedName(key)}`, 'NOT_FOUND');
       }
-      return textResponse(`${key}: ${value}`);
+      return textResponse(`${key}: ${spelledName(String(value))}`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error getting config: ${String(err)}`);
@@ -1625,7 +1626,7 @@ server.tool(
       const result = setConfigSetting(key, value);
       if (!result.ok) return errorResponse(result.message, result.code);
       resetColorCache();
-      return textResponse(`Config set: ${key} = ${value}`);
+      return textResponse(`Config set: ${key} = ${spelledName(value)}`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // config.json does not parse (#213), or the write failed: nothing was written.
@@ -1653,7 +1654,7 @@ server.tool(
       const result = unsetConfigSetting(key);
       if (!result.ok) return errorResponse(result.message, result.code);
       resetColorCache();
-      return textResponse(`Config unset: ${key} = ${String(getConfigSetting(key))} (default)`);
+      return textResponse(`Config unset: ${key} = ${spelledName(String(getConfigSetting(key)))} (default)`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(err instanceof Error ? err.message : String(err), 'IO');

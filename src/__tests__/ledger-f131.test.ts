@@ -406,3 +406,20 @@ describe('#305 F131: a refusal that quotes a name as JSON escapes DEL and C1', (
     clean(await mcp('reverie_import', { data: JSON.stringify({ [NAME]: 'v' }), type: 'entries', merge: true }), [`Import contains invalid entry keys: ${NAME_JSON}`], 'reverie_import');
   }, SLOW_TEST_MS);
 });
+
+describe('#305 F131: a setting\'s value prints no terminal control', () => {
+  const WHO = `a${ESC}[2J${CSI}${DEL}b`;
+  const WHO_SH = `$'a${BS}x1b[2J${BS}xc2${BS}x9b${BS}x7fb'`;
+
+  it('config set, get and unset spell the committer; --json gives it as it is; MCP too', async () => {
+    clean(ok(['config', 'set', 'committer', WHO]).all, [`to ${WHO_SH}\n`, `committer set to ${WHO_SH}\n`], 'config set committer');
+    clean(ok(['config', 'get', 'committer']).all, [`committer: ${WHO_SH}\n`], 'config get committer');
+    clean(ok(['config', 'get']).all, [`: ${WHO_SH}\n`], 'config get');
+    expect(json(['config', 'get', 'committer']).result).toEqual({ committer: WHO });
+    clean(await mcp('reverie_config_get', { key: 'committer' }), [`committer: ${WHO_SH}`], 'reverie_config_get, a key');
+    clean(await mcp('reverie_config_get', {}), [`committer: ${WHO_SH}`], 'reverie_config_get');
+    clean(await mcpInJsonMode('reverie_config_get', { key: 'committer' }), [`committer: ${WHO_SH}`], 'reverie_config_get, a server in JSON mode');
+    clean(await mcp('reverie_config_set', { key: 'committer', value: WHO }), [`Config set: committer = ${WHO_SH}`], 'reverie_config_set');
+    clean(ok(['config', 'unset', 'committer']).all, [`(was ${WHO_SH})\n`], 'config unset committer');
+  }, SLOW_TEST_MS);
+});
