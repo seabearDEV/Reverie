@@ -1389,6 +1389,36 @@ await check('Runs (#305 F128): a _confirm.json holding anything but true is refu
   expect(b.r(['confirm', 'remove', 'fl.cmd'], { cwd: p }).code === 0, 'after the repair, confirm remove');
 });
 
+await check('Runs (#305 F134): data export confirm and all refuse a confirmation list that cannot be read', () => {
+  const b = box('export-list');
+  const p = b.proj();
+  b.r(['set', 'fl.cmd', 'echo hi', '--confirm'], { cwd: p });
+  const out = path.join(b.dir, 'export.json');
+  const left = () => fs.readdirSync(b.dir).filter(f => f.startsWith('export'));
+  // A truncated list.
+  fs.writeFileSync(store(p, '_confirm.json'), '{"fl.cmd": ');
+  if (OLD) {
+    const old = b.o(['data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+    expect(old.code === 0 && JSON.stringify(JSON.parse(read(out)).confirm) === '{}', `1.3.0 did not export the truncated list as an empty one: ${show(old)}`);
+    fs.rmSync(out);
+  }
+  for (const args of [['confirm'], ['all'], ['all', '--split']]) {
+    const r = b.r(['--json', 'data', 'export', ...args, '-P', '-o', out], { cwd: p });
+    expect(r.ecode === 'STORE_UNREADABLE' && left().length === 0, `data export ${args.join(' ')}: ${show(r)} ${left().join(' ')}`);
+  }
+  // A false beside a flag (F128): refused too, not exported without it.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true, x: false }));
+  const f = b.r(['--json', 'data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+  expect(f.ecode === 'STORE_UNREADABLE' && left().length === 0, `a false in the list: ${show(f)}`);
+  // The entries are exported as before.
+  expect(b.r(['data', 'export', 'entries', '-P', '-o', out], { cwd: p }).code === 0 && fs.existsSync(out), 'data export entries');
+  fs.rmSync(out);
+  // Repaired, the export holds the flag.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+  const ok = b.r(['data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+  expect(ok.code === 0 && JSON.parse(read(out)).confirm['fl.cmd'] === true, `after the repair: ${show(ok)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
@@ -1936,7 +1966,7 @@ await check('New: 21 MCP tools, reverie_reply and reverie_config_unset among the
   expect(replies(p).filter((f) => f.startsWith('context.next_session@')).length === 1, 'an older handoff note of the same writer stayed');
 });
 
-await check('New (#341): --exact on set, rm and confirm remove names the key itself, and the printed fixes carry it', () => {
+await check('New (#341): --exact on set, rm, confirm remove, confirm set and get names the key itself, and the printed fixes carry it', () => {
   const b = box('exact');
   const p = b.proj();
   const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
@@ -1963,6 +1993,13 @@ await check('New (#341): --exact on set, rm and confirm remove names the key its
   const flags = JSON.parse(read(store(p, '_confirm.json')));
   expect(cr.code === 0 && flags['ex.oth'] === true && !('ex.al' in flags), `confirm remove --exact: ${show(cr)} ${JSON.stringify(flags)}`);
   expect(b.r(['--json', 'run', 'ex.oth'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION', 'ex.oth no longer asks');
+  // get --exact and confirm set --exact (#305 F133): the entry of that name, not the alias's.
+  fs.writeFileSync(store(p, 'ex.al.json'), JSON.stringify({ value: 'the entry itself' }));
+  const got = b.r(['get', '--exact', 'ex.al', '-p'], { cwd: p });
+  expect(got.code === 0 && got.out.trim() === 'the entry itself', `get --exact: ${show(got)}`);
+  const cs = b.r(['confirm', 'set', '--exact', 'ex.al'], { cwd: p });
+  const listed = JSON.parse(read(store(p, '_confirm.json')));
+  expect(cs.code === 0 && listed['ex.al'] === true, `confirm set --exact: ${show(cs)} ${JSON.stringify(listed)}`);
 });
 
 await check('New (#305): outside a git work tree, resolve shows both sides marked untrusted and keeps neither; _aliases refuses, _confirm merges', () => {
