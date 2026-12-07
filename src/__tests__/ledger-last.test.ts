@@ -230,3 +230,40 @@ describe('#305 F117: reply and note text prints no terminal control on a text su
     expect(Buffer.byteLength(page, 'utf8')).toBeLessThanOrEqual(budget);
   });
 });
+
+describe('#305 F125: the files past the front page\'s cap are one warning', () => {
+  const broken = (n: number) => {
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(store(), `u.k${String(i).padStart(2, '0')}.json`), '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+  };
+  /** The warning as the CLI prints it after the page, its paths made absolute as MCP names them. */
+  const block = (text: string) => text.slice(text.indexOf('warning: ')).trimEnd();
+
+  it('MCP: each is named once, with the fix stated once, as the CLI prints them', async () => {
+    ok(['set', 'k.v', 'v']);
+    broken(12);
+    const blocks = await mcp('reverie_context');
+    expect(blocks).toHaveLength(2);
+    const [page, rest] = blocks;
+    for (let i = 0; i < 12; i++) expect((i < 8 ? page : rest).split(`u.k${String(i).padStart(2, '0')}.json`).length - 1, `u.k${i}`).toBeGreaterThanOrEqual(1);
+    expect(rest).toStartWith('warning: 4 store files cannot be read:\n');
+    expect(rest.split('Which side to keep').length - 1).toBe(1);
+    expect(rest.replaceAll(`${proj}/`, '').split('\n').slice(0, 5)).toEqual(block(ok(['context']).stderr).split('\n').slice(0, 5));
+  });
+
+  it('MCP: one file past the cap is one line; none at the cap', async () => {
+    ok(['set', 'k.v', 'v']);
+    broken(9);
+    const nine = await mcp('reverie_context');
+    expect(nine).toHaveLength(2);
+    expect(nine[1]).toContain('u.k08.json has unresolved git conflict markers');
+    expect(nine[1]).not.toContain('\n');
+    fs.rmSync(path.join(store(), 'u.k08.json'));
+    expect(await mcp('reverie_context')).toHaveLength(1);
+  });
+
+  it('another tool still names each file in a block of its own', async () => {
+    ok(['set', 'k.v', 'v']);
+    broken(3);
+    expect((await mcp('reverie_get', { key: 'k.v' })).filter(t => t.startsWith('warning: '))).toHaveLength(3);
+  });
+});

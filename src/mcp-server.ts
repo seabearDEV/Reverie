@@ -85,7 +85,7 @@ import type { ErrorCode } from "./utils/output";
 import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, autoWriteRefused } from "./projectResolution";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -142,7 +142,9 @@ const NO_UNREADABLE_WARNING_TOOLS = new Set([
 /**
  * MCP has no stderr, so the unreadable-file warning (#215) rides the tool
  * result as an extra text block: one line per file this call's own reads
- * turned up, minus any the error above already named. No extra scan.
+ * turned up, minus any the error above already named. No extra scan. The
+ * files a bootstrap left out are one block, its fix stated once, as the CLI
+ * prints them (#305 F125).
  */
 function appendUnreadableWarnings(tool: string, result: unknown, named: Set<string>): void {
   // The bootstrap names its files in the body — up to a cap, past which it
@@ -153,7 +155,12 @@ function appendUnreadableWarnings(tool: string, result: unknown, named: Set<stri
     const content = (result as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) return;
     const files = listUnreadableFiles();
-    if (inBootstrap) for (const f of bootstrapListed(files)) named.add(f.path);
+    if (inBootstrap) {
+      for (const f of bootstrapListed(files)) named.add(f.path);
+      const rest = unreadableWarningBlock(files.filter(f => !named.has(f.path)));
+      if (rest.length > 0) content.push({ type: 'text', text: rest.join('\n') });
+      return;
+    }
     for (const file of files) {
       if (named.has(file.path)) continue;
       content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
