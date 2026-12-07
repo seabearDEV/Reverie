@@ -181,7 +181,20 @@ export function resolutionHint(f: UnreadableFile): string {
     return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it')
       : `Restore ${displayPath(f.path)} from version control or a backup, or delete it: a reply is a file of its own that nothing else refers to.`;
   }
+  if (f.kind === 'confirm') return confirmListHint(f.reason, displayPath(f.path));
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
+}
+
+/**
+ * #305 F122 (owner decision 2026-12-06, in place of L17's for this file): the
+ * way out of a confirmation list the store cannot read names no command or
+ * delete that empties it, since every entry it flags would then run unasked.
+ */
+function confirmListHint(reason: 'parse' | 'read', it: string): string {
+  return reason === 'read'
+    ? `Replace ${it} with a regular file that holds every flag of the list, from version control or a backup `
+      + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.'
+    : `Restore ${it} from version control or a backup, or ${byHandWayOut('confirm', undefined, false)}.`;
 }
 
 /**
@@ -303,7 +316,8 @@ function sharedConflictHint(files: UnreadableFile[], listed: readonly Unreadable
  * For a file that is simply not valid (truncated, emptied, hand-edited):
  * restore it, or remove it through the store (#305 L17, owner decision
  * 2026-11-28) — `rm` removes an invalid entry file, `data reset` replaces an
- * invalid sidecar (L16). Neither touches a conflict: that is the user's call.
+ * invalid alias map (L16). Neither touches a conflict: that is the user's
+ * call. A confirmation list is never removed (confirmListHint).
  */
 function restoreHint(lead: string, removal: string): string {
   return `${lead} from version control or a backup, or remove it: ${removal}.`;
@@ -323,7 +337,7 @@ function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
   if (f.kind === 'entry') return `\`${keyCommand(`${bin} rm${g}`, f.key ?? path.basename(f.path, '.json'))}\``;
-  return `\`${bin} data reset ${f.kind}${g}\`, which empties it`;
+  return `\`${bin} data reset aliases${g}\`, which empties it`;
 }
 
 /**
@@ -343,10 +357,18 @@ function readHint(lead: string, it: string): string {
 function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] = files): string[] {
   // #305 F93: one file of a kind is "it", not "each".
   const each = (reason: UnreadableReason): string => (files.filter(f => f.reason === reason).length === 1 ? 'it' : 'each');
+  // #305 F122: a confirmation list among them gets its own way out, alone or after the others'.
+  const withConfirmList = (reason: 'parse' | 'read', hint: string): string => {
+    const broken = files.filter(f => f.reason === reason);
+    if (!broken.some(f => f.kind === 'confirm')) return hint;
+    if (broken.every(f => f.kind === 'confirm')) return confirmListHint(reason, each(reason));
+    return `${hint} Not the confirmation list: ${confirmListHint(reason, 'it').replace(/^./, c => c.toLowerCase())}`;
+  };
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
-    ['parse', 'Not a valid store file', restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`)],
-    ['read', 'Not a regular file', readHint(`Replace ${each('read')}`, 'it')],
+    ['parse', 'Not a valid store file', withConfirmList('parse',
+      restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store)`))],
+    ['read', 'Not a regular file', withConfirmList('read', readHint(`Replace ${each('read')}`, 'it'))],
   ];
   const present = hints.filter(([reason]) => files.some(f => f.reason === reason));
   if (present.length === 1) return [present[0][2]];

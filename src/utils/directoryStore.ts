@@ -190,8 +190,9 @@ keeping every flag. \`rvr lint\` lists every file in this state.
 A file that is not a conflict but simply invalid (truncated, emptied) is
 refused the same way. Restore it from version control or a backup, or
 remove it through the CLI: \`rvr rm <key>\` for an entry, \`rvr data reset
-aliases\` or \`rvr data reset confirm\` for \`_aliases.json\` or
-\`_confirm.json\` (which empties it).
+aliases\` for \`_aliases.json\` (which empties it). Never remove or empty
+\`_confirm.json\`: every entry it flags would then run unasked. Restore it,
+or edit it by hand, keeping every \`"<key>": true\` line in it.
 `;
 
 /**
