@@ -166,6 +166,47 @@ describe('#305 F126: the fix for a flag under another spelling never clears anot
     gated([...g, 'oth']);
   });
 
+  // The merge of an alias map brings in the alias with the flag's name.
+  const git = (dir: string, ...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env: env() });
+  it.each([
+    ['project', [] as string[], ['confirm', 'remove', 'dep']],
+    ['project', [], ['--json', 'confirm', 'remove', 'dep']],
+    ['project', [], ['--json', 'set', 'dep', '--no-confirm']],
+    ['global', ['-G'], ['--json', 'confirm', 'remove', '-G', 'dep']],
+  ])('%s alias map in conflict: no command is named before it is repaired: %j %j', (which, g, clear) => {
+    const dir = which === 'global' ? globalStore() : store();
+    ok(['set', ...g, 'dep', 'echo dep']);
+    ok(['set', ...g, 'oth', 'echo oth']);
+    fs.writeFileSync(path.join(dir, '_confirm.json'), JSON.stringify({ Dep: true, oth: true }));
+    const map = (lines: string[]) => { fs.writeFileSync(path.join(dir, '_aliases.json'), `{\n${lines.map(l => `  ${l}`).join(',\n')}\n}\n`); };
+    git(dir, 'init', '-q', '-b', 'main');
+    map(['"zz": "dep"']);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'base');
+    git(dir, 'checkout', '-qb', 'theirs');
+    map(['"Dep": "oth"', '"zz": "dep"']);
+    git(dir, 'commit', '-qam', 'theirs');
+    git(dir, 'checkout', '-q', 'main');
+    map(['"mine": "dep"', '"zz": "dep"']);
+    git(dir, 'commit', '-qam', 'ours');
+    expect(git(dir, 'merge', 'theirs').status).toBe(1);
+
+    const first = rvr(clear);
+    expect(first.all).toContain('then run this again');
+    expect(commands(first.all).some(c => c.includes('confirm remove')), first.all).toBe(false);
+    // Every command named, in the order printed, until none is: only the flag on `dep` goes.
+    for (let i = 0; i < 4; i++) for (const c of commands(rvr(clear).all).filter(n => !n.includes('<'))) sh(c);
+    expect(flags(dir)).toEqual({ oth: true });
+    gated([...g, 'oth']);
+  }, 30_000);
+
+  it('a global flag is not held back by a project alias map, which -G does not read', () => {
+    ok(['set', '-G', 'dep', 'echo dep']);
+    fs.writeFileSync(path.join(globalStore(), '_confirm.json'), JSON.stringify({ Dep: true }));
+    fs.writeFileSync(path.join(store(), '_aliases.json'), '{broken');
+    expect(commands(rvr(['confirm', 'remove', '-G', 'dep']).all)).toContain(`${BIN} confirm remove -G Dep`);
+  });
+
   it('a flag whose name ends in a colon is named so that it, and no other, is removed', () => {
     ok(['set', 'dep', 'echo dep']);
     fs.writeFileSync(path.join(store(), 'dep:.json'), '{"value": "echo colon"}');
@@ -516,6 +557,24 @@ describe('#305 F121: a front page that fits is left whole', () => {
     for (let max = bytes(whole) - 900; max <= bytes(whole) + 60; max += 60) {
       expect(sizeFits(max).fitsBudget, String(max)).toBe(context(max).stdout === whole);
     }
+  }, 60_000);
+
+  it('MCP: sizeOnly counts the header line when it says whether a page is trimmed', async () => {
+    // Merge warnings are in the whole page's size and not in the trim's, so only the trim's count answers here.
+    const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`arch.k${i % 6}${i > 5 ? 'x' : ''}`, 'project.p']));
+    fs.writeFileSync(path.join(store(), '_aliases.json'), JSON.stringify(many));
+    const [whole] = await mcp('reverie_context');
+    session!.close();
+    const said = new Set<boolean>();
+    for (let max = bytes(whole) - 2400; max <= bytes(whole); max += 40) {
+      session = await openMcpSession({ cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: String(max) } });
+      const kept = (await mcp('reverie_context'))[0] === whole;
+      expect((await mcp('reverie_context', { sizeOnly: true }))[0].includes('overhead fit'), String(max)).toBe(kept);
+      said.add(kept);
+      session.close();
+    }
+    session = undefined;
+    expect(said.size).toBe(2);
   }, 60_000);
 
   it('MCP: whole at its own size, and sizeOnly agrees', async () => {
