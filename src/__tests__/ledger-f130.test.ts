@@ -367,3 +367,86 @@ describe('#305 F130: --size-only --json sizes the page context --json budgets', 
     }
   }, 60_000);
 });
+
+// #342's review: with the warning counted on top of the allowance for
+// notices, a page near the floor was shed to it, printed over its budget and
+// said it still exceeded it, where the base printed every key within the
+// budget. No test above budgets near the floor.
+describe('#305 F130: a page that carries a standing warning is not shed while it fits demoted and narrowed', () => {
+  const FLOOR = 'still exceeds budget after shedding all sheddable namespaces';
+  const KEYS = [...Array.from({ length: 3 }, (_, i) => `project.p${i}`), ...Array.from({ length: 4 }, (_, i) => `arch.a${i}`)];
+  const entries = (): Record<string, string> => ({
+    ...Object.fromEntries(Array.from({ length: 3 }, (_, i) => [`project.p${i}`, `pinned value ${i} ${'lorem ipsum '.repeat(25)}`])),
+    ...Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`arch.a${i}`, `arch value ${i} ${'dolor sit '.repeat(12)}`])),
+  });
+  const listsEveryKey = (page: string): boolean => KEYS.every(k => page.includes(`${k}:`));
+
+  /**
+   * Every budget from 600 bytes to the whole page, in steps: a page over its
+   * budget says so, and from the smallest budget that prints every key
+   * within it, every larger one does. `print` gives the page's text and its
+   * bytes, the warning beside it included.
+   */
+  async function sweep(print: (max: number) => Promise<{ text: string; total: number }>, step: number): Promise<void> {
+    const whole = (await print(BIG)).total;
+    const pages: { max: number; text: string; total: number }[] = [];
+    for (let max = 600; max <= whole + step; max += step) pages.push({ max, ...(await print(max)) });
+    for (const p of pages) {
+      if (p.total > p.max) expect(p.text, `budget ${p.max}: ${p.total} bytes`).toContain(FLOOR);
+    }
+    const fitting = pages.filter(p => p.total <= p.max && listsEveryKey(p.text) && !p.text.includes(FLOOR));
+    expect(fitting.length).toBeGreaterThan(0);
+    // The size of the smallest page that lists every key: a budget that takes
+    // it prints one. To within a few bytes: the count before anything is shed
+    // is an upper bound (the warning is counted with its brackets and a blank line).
+    const smallest = Math.min(...fitting.map(p => p.total));
+    for (const p of pages.filter(q => q.max >= smallest + 16)) {
+      expect(p.total, `budget ${p.max}`).toBeLessThanOrEqual(p.max);
+      expect(listsEveryKey(p.text), `budget ${p.max}: ${p.text}`).toBe(true);
+      expect(p.text, `budget ${p.max}`).not.toContain(FLOOR);
+    }
+    // And the sweep reached the floor below it, so "near the floor" was budgeted.
+    expect(pages.some(p => p.text.includes(FLOOR))).toBe(true);
+  }
+
+  const cli = (args: string[]) => (max: number) => {
+    const r = rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(max) });
+    return Promise.resolve({ text: r.stdout, total: bytes(r.stdout) + bytes(r.stderr) });
+  };
+
+  describe('an invalid pinned list', () => {
+    beforeEach(() => {
+      put(entries());
+      ok(['set', 'system.bootstrap.pinned', `not a list! ${'x'.repeat(300)}`]);
+    });
+
+    it.each([[[] as string[]], [['--tier', 'essential']], [['--plain']]])('CLI %j', async args => {
+      // At essential the page holds the pinned namespace alone.
+      if (args.includes('essential')) KEYS.splice(3);
+      try {
+        await sweep(cli(args), 20);
+      } finally {
+        KEYS.splice(0, KEYS.length, ...Object.keys(entries()));
+      }
+    }, 120_000);
+
+    it('MCP', async () => {
+      await sweep(async max => {
+        const text = await mcpContext(max);
+        return { text, total: bytes(text) };
+      }, 60);
+    }, 120_000);
+  });
+
+  describe('what a merge left', () => {
+    beforeEach(() => {
+      put(entries());
+      // Three aliases named after entries, as a merge leaves them: each is a standing warning.
+      fs.writeFileSync(path.join(store(), '_aliases.json'), JSON.stringify(Object.fromEntries(Array.from({ length: 3 }, (_, i) => [`arch.a${i}`, `project.p${i}`]))));
+    });
+
+    it('CLI', async () => {
+      await sweep(cli([]), 20);
+    }, 120_000);
+  });
+});

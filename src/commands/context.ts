@@ -254,9 +254,12 @@ export function estimateBootstrapOverheadBytes(
   // Allowance for the demote + trimmed notice lines (emitted only when the
   // budget bites, but reserving it keeps the notices themselves from
   // pushing the final output over budget).
-  bytes += 512;
+  bytes += NOTICE_ALLOWANCE_BYTES;
   return bytes;
 }
+
+/** What estimateBootstrapOverheadBytes keeps for the notices of a page the budget changes. */
+const NOTICE_ALLOWANCE_BYTES = 512;
 
 // ── Composition (shared by CLI and MCP) ───────────────────────────────
 
@@ -654,7 +657,41 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
         }));
       }
 
-      const drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes, postKey);
+      let drop = shedToFitBudget(shrink.display, ageTag, overhead, opts.budgetBytes, postKey);
+      // #305 F130 (#342's review): before a page that carries a merge or
+      // pinned-list warning loses an entry, it is sized with the footer and
+      // the notices it would print, not with the estimate's longest footer
+      // and its allowance. With the warning counted on top of the allowance,
+      // a page that fit once demoted and narrowed was shed to the floor,
+      // printed over its budget, and said it still exceeded it. Tried with
+      // the notice a first pass would print, since what is shed decides how
+      // long the notice is; taken only when the page it leaves is counted in
+      // full and fits. Without such a warning nothing changes.
+      if (((opts.problems ?? []).length > 0 || pinned.warning !== undefined) && (drop.segments.length > 0 || drop.pathologicalOverflow)) {
+        const line = (text: string): number => Buffer.byteLength(`${text}\n`, 'utf8');
+        // The page beside its entries, as it prints: the warnings, the banner
+        // and the aliases, the questions, the demote notice under its blank
+        // line, and the footer of the page before anything is shed, which is
+        // no shorter than the one after.
+        const footer = tierFooter(opts.tier, Object.keys(full).length, Object.keys(index).length, gistChars !== opts.gistChars ? gistNote(gistChars) : '', opts.hints);
+        const fixed = standing + bannerAndAliasBytes(handoff?.lines, opts.aliases) + questionSectionBytes(questionLines)
+          + (footer === undefined ? 0 : line(`\n${footer}`))
+          + (demoted.length > 0 ? 1 + line(formatDemoteNotice(demoted, opts.hints.get)) : 0);
+        let noticeBytes = 0;
+        for (let tries = 0; tries < 3; tries++) {
+          const counted = shedToFitBudget(shrink.display, ageTag, fixed + noticeBytes, opts.budgetBytes, postKey);
+          // A page with every entry gone prints a line this does not count (F75): the allowance stands.
+          if (counted.pathologicalOverflow || (Object.keys(counted.kept).length === 0 && Object.keys(shrink.display).length > 0)) break;
+          const needs = counted.segments.length > 0
+            ? line(formatShedNotice(counted.segments, opts.hints.get, opts.hints.fetchFull)) + (demoted.length > 0 ? 0 : 1)
+            : 0;
+          if (needs <= noticeBytes) {
+            drop = counted;
+            break;
+          }
+          noticeBytes = needs;
+        }
+      }
       for (const k of Object.keys(shrink.display)) {
         if (!Object.hasOwn(drop.kept, k)) {
           delete full[k];
