@@ -4,6 +4,7 @@ import { printError } from './helpers';
 import { debug } from '../utils/debug';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult } from '../utils/output';
+import { quotedName } from '../utils/keyCollision';
 
 export function handleConfig(setting?: string, value?: string, options?: { list?: boolean }) {
   debug('handleConfig called', { setting, value, options });
@@ -48,7 +49,7 @@ export function handleConfig(setting?: string, value?: string, options?: { list?
       console.log(`${color.green(setting)}: ${currentValue}`);
       return { [setting]: currentValue };
     }
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
 
@@ -77,7 +78,7 @@ function printWriteFailure(error: unknown): void {
 export function configSet(setting: string, value: string): { key: string; value: string; previous: unknown } | undefined {
   debug('configSet called', { setting, value });
   if (!isConfigKey(setting)) {
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
   try {
@@ -105,7 +106,7 @@ export function configSet(setting: string, value: string): { key: string; value:
 export function configUnset(setting: string): { key: string; value: unknown; previous: unknown } | undefined {
   debug('configUnset called', { setting });
   if (!isConfigKey(setting)) {
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
   try {

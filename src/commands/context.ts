@@ -41,7 +41,7 @@ import {
 } from '../utils/contextBudget';
 import { loadConfig, DEFAULT_BOOTSTRAP_MAX_RESPONSE_BYTES } from '../config';
 import { isJsonMode, setResult, addWarning, recordSignals } from '../utils/output';
-import { jsonName, spelledName } from '../utils/keyCollision';
+import { jsonName, quotedName, spelledName } from '../utils/keyCollision';
 import { printError } from './helpers';
 
 // ── Tiers and pinning (#188) ─────────────────────────────────────────
@@ -1082,7 +1082,7 @@ export function showContext(options: ContextOptions = {}): void {
   const scope: Scope | undefined = options.global ? 'global' : undefined;
   const requestedTier = options.tier ?? 'standard';
   if (!isContextTier(requestedTier)) {
-    printError(`Invalid tier '${requestedTier}'. Expected one of: ${CONTEXT_TIERS.join(', ')}.`, 'INVALID_INPUT');
+    printError(`Invalid tier ${quotedName(requestedTier)}. Expected one of: ${CONTEXT_TIERS.join(', ')}.`, 'INVALID_INPUT');
     return;
   }
   const tier: ContextTier = requestedTier;

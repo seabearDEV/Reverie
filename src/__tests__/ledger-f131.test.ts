@@ -335,3 +335,43 @@ describe('#305 F131: stats prints no terminal control', () => {
     expect(Object.keys(stats.agentBreakdown)).toContain(NAME);
   }, SLOW_TEST_MS);
 });
+
+describe('#305 F131: a refusal that repeats a name it was given prints no terminal control', () => {
+  const refusals: [string, string[], string][] = [
+    ['config set, a key', ['config', 'set', NAME, 'x'], `Setting ${NAME_SH} does not exist`],
+    ['config get, a key', ['config', 'get', NAME], `Setting ${NAME_SH} does not exist`],
+    ['config unset, a key', ['config', 'unset', NAME], `Setting ${NAME_SH} does not exist`],
+    ['config set, a value', ['config', 'set', 'theme', NAME], `Invalid theme: ${NAME_SH}. Must be one of`],
+    ['config set, a number', ['config', 'set', 'max_backups', NAME], `Invalid max_backups: ${NAME_SH}. Must be`],
+    ['context --tier', ['context', '--tier', NAME], `Invalid tier ${NAME_SH}. Expected one of`],
+    ['data export, a type', ['data', 'export', NAME], `Invalid type: ${NAME_SH}. Must be`],
+    ['data import, a type', ['data', 'import', NAME, 'x.json'], `Invalid type: ${NAME_SH}. Must be`],
+    ['data reset, a type', ['data', 'reset', NAME], `Invalid type: ${NAME_SH}. Must be`],
+  ];
+
+  it.each(refusals)('%s', (_name, args, says) => {
+    const r = rvr(args);
+    expect(r.status, args.join(' ')).toBe(1);
+    clean(r.all, [says], args.join(' '));
+  }, SLOW_TEST_MS);
+
+  it('a plain name is quoted as before; --json names the one given as it is', () => {
+    expect(rvr(['config', 'set', 'nope', 'x']).stderr).toContain("Setting 'nope' does not exist");
+    expect(rvr(['config', 'set', 'theme', 'nope']).stderr).toContain("Invalid theme: 'nope'. Must be one of");
+    expect(rvr(['context', '--tier', 'nope']).stderr).toContain("Invalid tier 'nope'. Expected one of");
+    expect(rvr(['data', 'export', 'nope']).stderr).toContain('Invalid type: nope. Must be');
+    expect(json(['config', 'set', NAME, 'x']).error?.message).toBe(`Setting '${NAME}' does not exist`);
+    expect(json(['context', '--tier', NAME]).error?.message).toContain(`Invalid tier '${NAME}'.`);
+  }, SLOW_TEST_MS);
+
+  it('MCP: the config tools spell a key that is no setting, and a value', async () => {
+    for (const [tool, args, says] of [
+      ['reverie_config_get', { key: NAME }, `Unknown config key: ${NAME_SH}`],
+      ['reverie_config_set', { key: NAME, value: 'x' }, `Unknown config key: ${NAME_SH}. Valid keys:`],
+      ['reverie_config_unset', { key: NAME }, `Unknown config key: ${NAME_SH}. Valid keys:`],
+      ['reverie_config_set', { key: 'theme', value: NAME }, `Invalid theme: ${NAME_SH}. Must be one of`],
+    ] as const) {
+      clean(await mcp(tool, args), [says], tool);
+    }
+  }, SLOW_TEST_MS);
+});

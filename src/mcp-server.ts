@@ -1593,7 +1593,8 @@ server.tool(
 
       const value = getConfigSetting(key);
       if (value === null) {
-        return errorResponse(`Unknown config key: '${key}'`, 'NOT_FOUND');
+        // #305 F131: the key it was given, spelled `$'…'` when it holds a control character, as the CLI names it.
+        return errorResponse(`Unknown config key: ${quotedName(key)}`, 'NOT_FOUND');
       }
       return textResponse(`${key}: ${value}`);
     } catch (err) {
@@ -1615,7 +1616,7 @@ server.tool(
     try {
       if (!(VALID_CONFIG_KEYS as readonly string[]).includes(key)) {
         return errorResponse(
-          `Unknown config key: '${key}'. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
+          `Unknown config key: ${quotedName(key)}. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
           'NOT_FOUND'
         );
       }
@@ -1644,7 +1645,7 @@ server.tool(
     try {
       if (!(VALID_CONFIG_KEYS as readonly string[]).includes(key)) {
         return errorResponse(
-          `Unknown config key: '${key}'. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
+          `Unknown config key: ${quotedName(key)}. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
           'NOT_FOUND'
         );
       }
