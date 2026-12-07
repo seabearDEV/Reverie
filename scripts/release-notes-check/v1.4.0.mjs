@@ -1403,11 +1403,12 @@ await check('Flags (#244): rm and rename leave the old name\'s flag listed', () 
   b.r(['set', 'fl.k', 'echo k', '--confirm'], { cwd: p });
   const rm = b.r(['rm', 'fl.k', '-f'], { cwd: p });
   expect(/fl\.k/.test(rm.err + rm.out) && b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), `rm: ${show(rm)}`);
+  expect(/ confirm remove --exact fl\.k`/.test(rm.err + rm.out), `rm names no confirm remove --exact for the flag it leaves: ${show(rm)}`);
   b.r(['set', 'fl.r', 'echo r', '--confirm'], { cwd: p });
   b.r(['rename', 'fl.r', 'fl.s'], { cwd: p });
   const list = b.r(['confirm', 'list'], { cwd: p }).out;
   expect(list.includes('fl.r') && list.includes('fl.s'), `confirm list: ${list}`);
-  expect(b.r(['confirm', 'remove', 'fl.k'], { cwd: p }).code === 0 && !b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), 'confirm remove');
+  expect(b.r(['confirm', 'remove', '--exact', 'fl.k'], { cwd: p }).code === 0 && !b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), 'confirm remove --exact');
 });
 
 await check('Flags (#256, #255): a global-only entry\'s flag goes in the global list; a flag lists under the stored spelling', () => {

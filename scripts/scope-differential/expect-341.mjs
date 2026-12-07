@@ -4,7 +4,7 @@
 //
 // A hint that names `rm`, `set` or `confirm remove` for a key now prints it
 // with `--exact`, so that the command acts on that key whatever alias has its
-// name. Three places reach these worlds:
+// name. Four places reach these worlds:
 //   README   the _README.md a store is born with names `set --exact` and
 //            `rm --exact <key>`, and says what the flag does. Every store a
 //            world's command creates gets the new text, so that file differs
@@ -12,10 +12,13 @@
 //   flag     `confirm remove`'s refusal, where a flag under another name or
 //            in the other list still gates the key, names
 //            `confirm remove [-G] --exact <key>` (F126).
+//   kept     `rm`'s warning of the one flag it leaves named `confirm remove`
+//            with no key; it names `confirm remove [-G] --exact <key>`, the
+//            key the warning quotes, with -G where the removal had it (F126).
 //   context  the fix `reverie_context` states once for its unreadable files
 //            names `rm --exact <key>` for an entry (F127).
-// In `flag` and `context` the text gains the 8 bytes of ` --exact` once, and
-// the rows change only by responseSize, by those 8 bytes.
+// In `flag`, `kept` and `context` the text gains those words once, and the
+// rows change only by responseSize, by their bytes.
 //
 // F128 (a confirmation list holding anything but `true` is unreadable) makes
 // no difference here: no world holds such a list. The gate fuzzer checks it.
@@ -37,15 +40,21 @@ const EXACT = ' --exact';
 const FLAG_COMMAND = /(`[^` ]+ confirm remove(?: -G)?)( (?!--exact )[^`]+`)/g;
 /** The stated fix's `<bin> rm <key>` for an entry. */
 const RM_ANY = /(`[^` ]+ rm)( <key>` for an entry)/g;
+/** `rm`'s warning of one flag left: the name it quotes, and the command it named without one. A key a shell would need quoted is not matched. */
+const KEPT = /(The confirmation flag listed under '([A-Za-z0-9._-]+)' stays: a flag gates its name in every project\. Clear it with `[^` ]+ confirm remove)(` once nothing uses it\.)/g;
 
 const clone = o => JSON.parse(JSON.stringify(o));
 
-/** `pred` with ` --exact` put into the one command `re` finds in its result, and its rows 8 bytes larger; false when there is not exactly one. */
-function addExact(pred, re) {
+/**
+ * `pred` with the one match of `re` in its result rewritten by `to`, and its
+ * rows larger by the bytes that adds; false when there is not exactly one.
+ */
+function rewrite(pred, re, to) {
   const text = JSON.stringify(pred.result);
   if ((text.match(re) ?? []).length !== 1) return false;
-  pred.result = JSON.parse(text.replace(re, `$1${EXACT}$2`));
-  const delta = Buffer.byteLength(EXACT);
+  const next = text.replace(re, to);
+  pred.result = JSON.parse(next);
+  const delta = Buffer.byteLength(next) - Buffer.byteLength(text);
   const resize = row => {
     const o = JSON.parse(row);
     return typeof o.responseSize === 'number' ? JSON.stringify({ ...o, responseSize: o.responseSize + delta }) : row;
@@ -65,8 +74,12 @@ export default function expect341(inv, a, b) {
     if (!rules.includes('README')) rules.push('README');
   }
 
-  if (inv.surface === 'cli' && inv.argv[0] === 'confirm' && inv.argv[1] === 'remove' && addExact(pred, FLAG_COMMAND)) rules.push('flag');
-  if (inv.surface === 'mcp' && inv.tool === 'reverie_context' && addExact(pred, RM_ANY)) rules.push('context');
+  if (inv.surface === 'cli' && inv.argv[0] === 'confirm' && inv.argv[1] === 'remove' && rewrite(pred, FLAG_COMMAND, `$1${EXACT}$2`)) rules.push('flag');
+  if (inv.surface === 'cli' && inv.argv[0] === 'remove') {
+    const g = inv.argv.includes('-G') || inv.argv.includes('--global') ? ' -G' : '';
+    if (rewrite(pred, KEPT, `$1${g}${EXACT} $2$3`)) rules.push('kept');
+  }
+  if (inv.surface === 'mcp' && inv.tool === 'reverie_context' && rewrite(pred, RM_ANY, `$1${EXACT}$2`)) rules.push('context');
 
   return rules.length > 0 && compareRecords(a, pred).length === 0 ? `#341: ${rules.join(', ')}` : null;
 }
