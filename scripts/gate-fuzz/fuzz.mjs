@@ -336,6 +336,7 @@ async function main() {
     console.log(`\nkinds: ${JSON.stringify(stats.kinds ?? {})}`);
     console.log(`coverage: ${JSON.stringify(stats.coverage ?? {})}`);
     console.log(`worlds with an irregular sidecar: ${stats.irregularWorlds ?? 0}`);
+    console.log(`worlds with a list value that is not true: ${stats.notTrueWorlds ?? 0}`);
     if (fs.existsSync(out)) console.log(`failing world specs: ${out}`);
     console.log(`done: ${stats.worlds ?? 0} worlds + ${fixtureViolations.length ? `fixtures (${fixtureViolations.length} violations)` : 'fixtures'}, ${stats.invocations ?? 0} invocations, seed ${o.seed}, ${secs}s; violations: ${violations.length} ${JSON.stringify(byRule)}${o.against ? `; other build asks, this one ran: ${diffs.length}` : ''}`);
     if (o.report) fs.writeFileSync(o.report, JSON.stringify({ seed: o.seed, start: o.start, worlds: o.worlds, dist: o.dist, against: o.against, seconds: Number(secs), stats, byRule, fixtures: fixtureViolations, violations, diffs }, null, 2));

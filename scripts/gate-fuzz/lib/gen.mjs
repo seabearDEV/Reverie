@@ -135,11 +135,15 @@ export function generateWorld(seed, index) {
       const name = r.weighted([[4, () => r.pick(present().length ? present() : BASE_KEYS)], [2, () => 'fl'], [2, () => variantsOf(r.pick(present().length ? present() : BASE_KEYS))[0]], [1, () => r.pick([...aliasNames(), 'al1'])], [1, () => r.pick([...NAME_POOL, 'd5', 'd9', 'y3'])]])();
       stores[store].confirm[name] = true;
     }
-    if (r.chance(0.08)) stores[store].confirm[r.pick(NAME_POOL)] = r.pick([false, 'yes', 1, null]);
+    // #305 F128: a value that is not `true` makes the whole list unreadable,
+    // so every run that reads it asks. Rare, as the irregular sidecars are:
+    // a world where every run asks checks R6 and none of R1-R3r.
+    if (r.chance(0.02)) stores[store].confirm[r.pick(NAME_POOL)] = r.pick([false, 'yes', 1, null]);
   }
   // #241's shape: one list holds a value that is not `true` under a name the
-  // other list flags. The other list's flag must still gate.
-  if (r.chance(0.35)) {
+  // other list flags. The other list's flag must still gate; since F128 the
+  // list with that value is unreadable, and every run that reads it asks.
+  if (r.chance(0.03)) {
     const store = r.pick(['project', 'global']);
     const theirs = Object.keys(stores[otherStore(store)].confirm).filter(k => stores[otherStore(store)].confirm[k] === true);
     if (theirs.length) stores[store].confirm[r.pick(theirs)] = r.pick([false, 'yes', 1, null, 'true']);
@@ -249,6 +253,12 @@ export function generateWorld(seed, index) {
   // The canary: a plain global entry an approved run must always run. If its
   // marker is missing, the fuzzer cannot see what runs, and says so.
   put('global', 'canary', []);
+
+  // #305 F128: a `data export confirm` file in the list's place. It is an
+  // object, so it parsed as a list, and the flags are a level down.
+  for (const store of ['project', 'global']) {
+    if (r.chance(0.02)) stores[store].confirm = { $reverie: { version: '1.4.0', type: 'confirm', scope: store }, confirm: stores[store].confirm };
+  }
 
   // Irregular sidecars: a directory, a symlink (to a valid map), dangling, unparseable, an array, null, empty.
   for (const store of ['project', 'global']) {

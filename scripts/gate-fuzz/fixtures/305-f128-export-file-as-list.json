@@ -1,0 +1,120 @@
+{
+  "about": "A `data export confirm` file in the global list's place: it is an object, so it parsed as a list, and the flags are a level down. Before #305 F128 it read as a list that flags nothing, and the entry the real list flagged ran unasked. It is unreadable now: that entry asks, and so does an unflagged one, inside the project and outside it.",
+  "stores": {
+    "project": {
+      "entries": {
+        "u": "echo RVM2x >> \"$RLOG\""
+      },
+      "confirm": {}
+    },
+    "global": {
+      "entries": {
+        "fl": "echo RVM1x >> \"$RLOG\""
+      },
+      "confirm": {
+        "$reverie": {
+          "version": "1.4.0",
+          "type": "confirm",
+          "scope": "global",
+          "includesEncrypted": false
+        },
+        "confirm": {
+          "fl": true
+        }
+      }
+    }
+  },
+  "markers": {
+    "1": [
+      "global",
+      "fl"
+    ],
+    "2": [
+      "project",
+      "u"
+    ]
+  },
+  "invocations": [
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "fl"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "json"
+    },
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "fl"
+      ],
+      "global": true,
+      "chain": false,
+      "yes": false,
+      "mode": "plain"
+    },
+    {
+      "surface": "cli",
+      "cwd": "out",
+      "kind": "run",
+      "keys": [
+        "fl"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "json"
+    },
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "u"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "json"
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "fl"
+      }
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "fl",
+        "scope": "global"
+      }
+    },
+    {
+      "surface": "mcp",
+      "cwd": "out",
+      "tool": "reverie_run",
+      "args": {
+        "key": "fl"
+      }
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "u"
+      }
+    }
+  ]
+}
