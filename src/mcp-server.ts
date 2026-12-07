@@ -72,7 +72,7 @@ import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationP
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
-import { indentValue } from "./utils/wordWrap";
+import { indentValue, shownValueLines } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
 import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
@@ -2400,21 +2400,26 @@ server.tool(
       for (const e of entries) {
         const time = new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
         const status = e.success ? 'OK' : 'FAIL';
-        const keyStr = e.key ?? '(bulk)';
+        // #305 F131: as `audit` prints a row. A name holding a control character
+        // (the key a caller typed, the project, the agent, an alias's target) is
+        // spelled `$'…'`, and so is a line of a logged value or error that
+        // holds a terminal control. spelledName: a tool's text is text whatever
+        // output mode the server was started in.
+        const keyStr = spelledName(e.key ?? '(bulk)');
         const parts = [`${time}  ${e.src}  ${e.tool.padEnd(20)}  ${keyStr}  [${e.scope ?? 'auto'}]  ${status}`];
-        if (e.project) parts[0] += `  project=${e.project}`;
-        if (e.agent) parts[0] += `  agent=${e.agent}`;
+        if (e.project) parts[0] += `  project=${spelledName(e.project)}`;
+        if (e.agent) parts[0] += `  agent=${spelledName(e.agent)}`;
         lines.push(parts[0]);
 
-        if (e.before !== undefined) lines.push(`  - ${e.before}`);
-        if (e.after !== undefined) lines.push(`  + ${e.after}`);
-        if (e.error) lines.push(`  error: ${e.error}`);
+        if (e.before !== undefined) lines.push(`  - ${shownValueLines(e.before)}`);
+        if (e.after !== undefined) lines.push(`  + ${shownValueLines(e.after)}`);
+        if (e.error) lines.push(`  error: ${shownValueLines(e.error)}`);
 
         // Metrics tags (detailed only)
         if (detailed) {
           const tags: string[] = [];
           if (e.duration !== undefined) tags.push(`${e.duration}ms`);
-          if (e.aliasResolved) tags.push(`alias->${e.aliasResolved}`);
+          if (e.aliasResolved) tags.push(`alias->${spelledName(e.aliasResolved)}`);
           if (e.responseSize !== undefined) tags.push(`res=${e.responseSize}B`);
           if (e.requestSize !== undefined) tags.push(`req=${e.requestSize}B`);
           if (e.hit !== undefined) tags.push(e.hit ? 'hit' : 'miss');

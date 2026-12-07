@@ -4,6 +4,8 @@ import { queryAuditLog, tailAuditLog, getAuditPath, AuditEntry } from '../utils/
 import { parsePeriodDays } from '../utils';
 import { color } from '../formatting';
 import { isJsonMode, setResult, emitEnvelope } from '../utils/output';
+import { printableName } from '../utils/keyCollision';
+import { shownValueLines } from '../utils/wordWrap';
 
 export interface AuditCommandOptions {
   period?: string;
@@ -38,14 +40,14 @@ function shortTool(tool: string): string {
 
 function srcLabel(entry: AuditEntry): string {
   if (entry.src === 'mcp') {
-    return entry.agent ? `mcp/${entry.agent}` : 'mcp';
+    return entry.agent ? `mcp/${printableName(entry.agent)}` : 'mcp';
   }
   return 'cli';
 }
 
 function projectLabel(entry: AuditEntry): string {
   if (!entry.project) return '';
-  return path.basename(entry.project);
+  return printableName(path.basename(entry.project));
 }
 
 function formatBytes(bytes: number): string {
@@ -56,7 +58,7 @@ function formatBytes(bytes: number): string {
 function metricsLine(entry: AuditEntry): string {
   const tags: string[] = [];
   if (entry.duration !== undefined) tags.push(`${entry.duration}ms`);
-  if (entry.aliasResolved) tags.push(`alias\u2192${entry.aliasResolved}`);
+  if (entry.aliasResolved) tags.push(`alias\u2192${printableName(entry.aliasResolved)}`);
   if (entry.responseSize !== undefined) tags.push(`res=${formatBytes(entry.responseSize)}`);
   if (entry.requestSize !== undefined) tags.push(`req=${formatBytes(entry.requestSize)}`);
   if (entry.hit !== undefined) tags.push(entry.hit ? 'hit' : 'miss');
@@ -66,9 +68,17 @@ function metricsLine(entry: AuditEntry): string {
   return tags.length > 0 ? tags.join('  ') : '';
 }
 
+/**
+ * A logged value or error as the log prints it, cut to `maxLen`. #305 F131:
+ * a line that holds a terminal control is spelled `$'…'` (shownValueLines),
+ * as a value's line is on the other text surfaces. Printed raw, a value a
+ * cloned store shipped, logged when it was replaced or removed, cleared the
+ * screen, retitled the window or wrote the clipboard. The `…` of a cut goes
+ * after the quotes, as an index gist's does. `--json` gives the row as logged.
+ */
 function truncate(str: string, maxLen: number): string {
-  if (maxLen <= 0 || str.length <= maxLen) return str;
-  return str.slice(0, maxLen - 1) + '\u2026';
+  if (maxLen <= 0 || str.length <= maxLen) return shownValueLines(str);
+  return shownValueLines(str.slice(0, maxLen - 1)) + '\u2026';
 }
 
 // ── Shared formatting ──────────────────────────────────────────────
@@ -93,7 +103,9 @@ function formatAuditEntry(entry: AuditEntry, ctx: FormatContext): string[] {
 
   const timeCol = color.gray(time);
   const tool = shortTool(entry.tool);
-  const keyStr = entry.key ? color.cyan(entry.key) : color.gray('(bulk)');
+  // #305 F131: the key is the name a caller typed, the agent and the project
+  // names its environment gave: one holding a control character is spelled.
+  const keyStr = entry.key ? color.cyan(printableName(entry.key)) : color.gray('(bulk)');
   const srcStr = color.gray(srcLabel(entry));
   const status = entry.success ? color.green('OK') : color.red('FAIL');
   const scope = entry.scope && entry.scope !== 'auto' ? `  ${color.gray('[' + entry.scope + ']')}` : '';
@@ -154,7 +166,7 @@ export function showAuditLog(key: string | undefined, options: AuditCommandOptio
     return;
   }
 
-  const periodLabel = options.period === 'all' ? 'all time' : `last ${options.period ?? '30d'}`;
+  const periodLabel = options.period === 'all' ? 'all time' : `last ${printableName(options.period ?? '30d')}`;
   console.log(color.bold(`\nAudit Log \u2014 ${periodLabel}, ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}\n`));
 
   const termWidth = process.stdout.columns || 80;
