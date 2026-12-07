@@ -52,7 +52,7 @@ export class LegacyMigrationRefusal extends Error {
  * `data.json` with a section that is not one. Undefined when each one that
  * is there reads. An empty file is an empty object, as before.
  * A symbolic link is followed, as before (the data directory is the user's
- * own), and one to nothing is no file, as before.
+ * own); one that leads to no file is there and cannot be read.
  */
 export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | undefined {
   for (const name of LEGACY_FILES) {
@@ -60,8 +60,13 @@ export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | un
     let st: fs.Stats;
     try {
       st = fs.statSync(file);
-    } catch {
-      continue;   // no file a stat reaches, as `fs.existsSync` answered it
+    } catch (err) {
+      // A symbolic link that leads nowhere is there, and holds nothing to
+      // read. It was taken for no file, as `fs.existsSync` answers it: a
+      // `confirm.json` link whose target was gone migrated the store with no
+      // flag, and every entry the list flagged ran unasked.
+      if (isSymbolicLink(file)) return { path: file, why: leadsNowhere(err) ? 'is a symbolic link that leads to no file' : `is a symbolic link that cannot be followed (${systemReason(err)})` };
+      continue;   // nothing at the path
     }
     // Looked at before it is read: a FIFO's read waits for a writer.
     if (!st.isFile()) return { path: file, why: 'is not a regular file' };
@@ -104,6 +109,20 @@ export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | un
 function brokenSection(data: Record<string, unknown>): string | undefined {
   if (!('entries' in data) || typeof data.entries !== 'object') return undefined;
   return ['entries', 'aliases', 'confirm'].find(section => section in data && !isPlainObject(data[section]));
+}
+
+function isSymbolicLink(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** A stat that found nothing at the end of the link: no target, a target under a file, or a link to itself. */
+function leadsNowhere(err: unknown): boolean {
+  const code = !!err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

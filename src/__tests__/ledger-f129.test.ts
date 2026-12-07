@@ -169,6 +169,8 @@ const refusal = (name: string, why = 'is not a regular file') =>
 /** What a process warns, once, when the file is beside a store directory. */
 const warning = (name: string, why = 'is not a regular file') =>
   `[Reverie] Warning: the legacy store file ${at(name)} ${why}. The store in ${globalStore()} is read as it is: nothing is migrated into a store that exists, and no legacy file was renamed or overwritten. Move the file away to end this warning.`;
+/** What is wrong with a legacy path that is a symbolic link to nothing. */
+const NO_TARGET = 'is a symbolic link that leads to no file';
 const backupRefusal = (name: string) => `Refusing to back up a legacy store file that is not a regular file: ${at(name)}`;
 const configWarning = () => `Warning: ${at('config.json')} could not be read (Refusing to read a config file that is not a regular file: ${at('config.json')}); using the default settings.`;
 
@@ -568,8 +570,8 @@ describe('#305 F129: a legacy file that cannot be read as a JSON object stops th
   }, 60_000);
 });
 
-describe('#305 F129: a symbolic link at a legacy file\'s path is treated as before', () => {
-  it('one to a regular file is followed: the flag it holds is migrated', () => {
+describe('#305 F129: a symbolic link at a legacy file\'s path', () => {
+  it('one to a regular file is followed, as before: the flag it holds is migrated', () => {
     legacyStore('confirm.json');
     fs.writeFileSync(path.join(root, 'flags.json'), LEGACY_FILES['confirm.json']());
     fs.symlinkSync(path.join(root, 'flags.json'), at('confirm.json'));
@@ -580,12 +582,57 @@ describe('#305 F129: a symbolic link at a legacy file\'s path is treated as befo
     expect(fs.existsSync(ran())).toBe(false);
   }, 60_000);
 
-  it('one to nothing still reads as no file', () => {
-    legacyStore('confirm.json');
-    fs.symlinkSync(path.join(root, 'nothing.json'), at('confirm.json'));
-    const read = ok(['get', '-G', 'a.b']);
-    expect(read.stderr).not.toContain('legacy store file');
+  // It read as no file: the store was migrated with no flag, and the entry ran unasked.
+  it('confirm.json as a link that leads to no file: the flagged entry does not run; once its target holds the list, the store migrates', () => {
+    const written = legacyStore('confirm.json');
+    fs.symlinkSync(path.join(root, 'flags.json'), at('confirm.json'));
+    for (const args of [['run', '-G', 'a.b'], ['run', '-G', 'a.b', '-y'], ['run', 'al', '-y'], ['set', '-G', 'x', '1'], ['get', '-G']]) {
+      const r = finishes(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stderr, args.join(' ')).toBe(`✗ ${refusal('confirm.json', NO_TARGET)}\n`);
+    }
+    expect(fs.existsSync(ran()), 'the flagged entry did not run').toBe(false);
+    expectNoStore();
     expect(fs.lstatSync(at('confirm.json')).isSymbolicLink(), 'left in place').toBe(true);
+    expect(fs.existsSync(path.join(root, 'flags.json')), 'no target was made').toBe(false);
+    expectLegacyUntouched(written, 'confirm.json');
+
+    // The target written, with the flag: the next command migrates, and the entry asks.
+    fs.writeFileSync(path.join(root, 'flags.json'), LEGACY_FILES['confirm.json']());
+    const read = ok(['get', '-G', 'a.b']);
+    expect(read.stdout).toContain('touch');
+    expect(read.stderr).toBe('');
+    expectMigrated(['entries.json', 'aliases.json', 'confirm.json']);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  // Each of the four, by the one rule: a store was migrated without the file, and the rest renamed aside.
+  it.each(LEGACY)('%s as a link that leads to no file: refused, and nothing is renamed', name => {
+    const written = legacyStore(name, false);
+    fs.symlinkSync(path.join(root, 'nothing.json'), at(name));
+    for (const args of [['get', '-G'], ['set', '-G', 'x', '1'], ['data', 'reset', 'all', '-G', '--force']]) {
+      const r = finishes(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stderr, args.join(' ')).toBe(`✗ ${refusal(name, NO_TARGET)}\n`);
+    }
+    expectNoStore();
+    expect(fs.lstatSync(at(name)).isSymbolicLink(), 'left in place').toBe(true);
+    expectLegacyUntouched(written, name);
+  }, 60_000);
+
+  it('one that leads to no file, beside a global store: a warning, the store is read, and nothing is renamed', () => {
+    ok(['set', '-G', 'g.v', '1']);
+    const written = legacyStore('confirm.json');
+    fs.symlinkSync(path.join(root, 'nothing.json'), at('confirm.json'));
+    const read = ok(['get', '-G', 'g.v']);
+    expect(read.stdout).toContain('g.v');
+    expect(read.stderr).toBe(`${warning('confirm.json', NO_TARGET)}\n`);
+    ok(['set', '-G', 'h.v', '1']);
+    expect(fs.lstatSync(at('confirm.json')).isSymbolicLink(), 'left in place').toBe(true);
+    expectLegacyUntouched(written, 'confirm.json');
   }, 60_000);
 });
 
