@@ -792,6 +792,9 @@ await check('Refused (#305): a key=value set with a flag it cannot apply to each
   }
   const c = b.r(['set', 'bf.one=v1', 'bf.two=v2', '-c'], { cwd: p });
   expect(c.code === 0 && fs.existsSync(store(p, 'bf.one.json')) && fs.existsSync(store(p, 'bf.two.json')) && c.out.includes(`${String.fromCharCode(27)}[2J`), `-c: ${show(c)}`);
+  // --single: a key that holds `=` itself, set on its own with such a flag.
+  const single = b.r(['set', '--single', 'bf=x', 'echo hi', '--confirm'], { cwd: p });
+  expect(single.code === 0 && fs.existsSync(store(p, 'bf=x.json')) && !fs.existsSync(store(p, 'bf.json')), `set --single: ${show(single)}`);
   // What the notes tell a 1.3.0 user to look for: an encrypted value reads [encrypted], a plain one itself.
   b.r(['set', 'bf.enc', 'secret', '--encrypt', '--password-file', pw], { cwd: p });
   expect(b.r(['get', 'bf.enc'], { cwd: p }).out.trim() === 'bf.enc: [encrypted]', 'get of an encrypted entry does not print [encrypted]');
