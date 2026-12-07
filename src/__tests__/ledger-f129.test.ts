@@ -99,7 +99,7 @@ function mcp(calls: [tool: string, args: Record<string, unknown>][], cwd = proj)
 
 function fifo(p: string): void {
   fs.rmSync(p, { recursive: true, force: true });
-  expect(spawnSync('mkfifo', [p]).status).toBe(0);
+  expect(spawnSync('mkfifo', [p], { timeout: KILL_MS }).status).toBe(0);
 }
 
 /** A unix socket at `p`, left by a process that has exited. Bound by a relative name: a socket's path is short. */
