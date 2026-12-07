@@ -515,6 +515,28 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
       + keepEvery);
   });
 
+  // #305 F128: a list holding anything but true is no list, as a side of a
+  // conflict too. An export file as one side merged into the flags `$reverie`
+  // and `confirm`, every flag inside it was lost, and `j` then ran unasked.
+  it.each([
+    ['a `data export confirm` file', JSON.stringify({ $reverie: { version: 1 }, confirm: { a: true, j: true } }, null, 2)],
+    ['a list with a false', '{\n  "a": true,\n  "j": false\n}'],
+  ])('a confirmation list with %s as one side is not merged', (_what, feat) => {
+    merge(
+      () => { put('j', 'echo j', T0); putRaw('_confirm.json', '{\n  "a": true\n}'); },
+      () => putRaw('_confirm.json', feat),
+      () => putRaw('_confirm.json', '{\n  "a": true,\n  "c": true\n}'),
+    );
+    const before = read('_confirm.json');
+    const refused = json(['resolve', '_confirm']);
+    expect(refused.error!.code).toBe('STORE_UNREADABLE');
+    expect(refused.error!.message).toStartWith('Cannot rebuild both sides of .reverie/_confirm.json: git\'s stages for it are not two valid store files. No flag either side has may be dropped: edit the file by hand');
+    expect(read('_confirm.json')).toBe(before);
+    // Still conflicted, so the run asks.
+    const run = json(['run', 'j']);
+    expect(run.error!.code).toBe('REQUIRES_CONFIRMATION');
+  });
+
   it('in a work tree where git does not answer for the store, nothing is rebuilt from the markers', () => {
     merge(
       () => put('arch.store', 'base value', T0),
@@ -1126,7 +1148,8 @@ describe('the global store', () => {
 // `--git-dir` setup) is no work tree rvr can see, so the sides are read from
 // the markers, which the merged side's own lines can imitate. resolve shows
 // them, never writes an entry or an alias map from them; a confirmation list
-// keeps every flag line in the file.
+// keeps every flag line in the file, and one with a side that is no list is
+// left as it is (#305 F128).
 describe('a store git tracks through --git-dir (#305 F53)', () => {
   it('a forged entry and a forged alias map are shown or refused, never written; a forged confirmation list drops no flag', () => {
     fs.rmSync(path.join(proj, '.git'), { recursive: true, force: true });
@@ -1179,10 +1202,16 @@ describe('a store git tracks through --git-dir (#305 F53)', () => {
     expect(x.status).not.toBe(0);
     expect(x.stdout.split('\n')).not.toContain('evil');
 
-    // The confirmation list is merged from every flag line in the file: none dropped.
-    const merged = json(['resolve', '_confirm']);
-    expect(merged.ok).toBe(true);
-    expect(merged.result!.merged).toEqual(expect.arrayContaining(['safe', 'evil', 'ship']));
+    // The forged side holds a value that is not true (`"__x": {`), so it is
+    // no list and nothing is merged (#305 F128): the file stays, with every
+    // flag line in it, and every run asks.
+    const confirmBefore = read('_confirm.json');
+    const refused = json(['resolve', '_confirm']);
+    expect({ ok: refused.ok, code: refused.error?.code }).toEqual({ ok: false, code: 'STORE_UNREADABLE' });
+    expect(refused.error!.message).toContain('its conflict markers do not give two valid store files');
+    expect(refused.error!.message).toContain('edit the file by hand, keeping every `"<key>": true` line in it');
+    expect(read('_confirm.json')).toBe(confirmBefore);
+    for (const flag of ['safe', 'evil', 'ship']) expect(confirmBefore).toContain(`"${flag}"`);
     const asked = rvr(['run', 'ship']);
     expect(asked.status).not.toBe(0);
     expect(asked.stdout.split('\n')).not.toContain('ship');

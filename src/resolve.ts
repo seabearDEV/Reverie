@@ -165,6 +165,13 @@ function asEntrySide(raw: string | undefined): EntrySide | undefined {
   return side;
 }
 
+/**
+ * One side of a conflicted sidecar, or undefined when it is not a valid one:
+ * what the store would not read as that file, `resolve` does not merge
+ * either. For a confirmation list that is any value but `true` (#305 F128):
+ * a side that is a `data export confirm` file gave the flags `$reverie` and
+ * `confirm`, lost every flag inside it, and the merge said it kept them all.
+ */
 function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
   if (!raw.trim()) return {};
@@ -173,6 +180,7 @@ function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Re
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     const map = parsed as Record<string, unknown>;
     if (kind === 'aliases' && !Object.values(map).every(t => typeof t === 'string')) return undefined;
+    if (kind === 'confirm' && !Object.values(map).every(flag => flag === true)) return undefined;
     return kind === 'aliases' ? map as Record<string, string> : Object.fromEntries(Object.keys(map).map(k => [k, 'true']));
   } catch {
     return undefined;
