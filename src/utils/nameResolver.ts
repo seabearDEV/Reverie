@@ -238,6 +238,19 @@ export function resolveName(view: NameView, ctx: NameContext, written: string, o
   };
 }
 
+/**
+ * #341: what a name typed with `--exact` means: the key itself. No alias map
+ * is read for it and no trailing colon is dropped, so it means the same
+ * entry whatever the maps hold or come to hold. A hint that names a command
+ * for one key prints it so (#305 F126, F127): read as any other typed name,
+ * the key of the hint could be an alias of another entry by the time the
+ * command ran, and `confirm remove`, `rm` or `set` then acted on that one.
+ * Its gate name is the key: nothing stood in for it.
+ */
+export function exactName(scope: NameScope | undefined, written: string): Resolution {
+  return { name: written, key: written, scope: scope ?? 'auto', gateNames: [written] };
+}
+
 // ── Alias commands ───────────────────────────────────────────────────────
 
 /**

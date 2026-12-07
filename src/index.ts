@@ -103,10 +103,17 @@ reverie.hook('preAction', (_thisCommand, actionCommand) => {
  * default scope a project alias still applies, as a lookup by key does; a
  * write there lands in the project store, or (rename) copies a global entry
  * into it, so it cannot reach a global entry through one.
+ *
+ * #341: with `--exact` the name is the key itself: no alias is looked up and
+ * no trailing colon dropped. The hints print it for `set`, `rm` and `confirm
+ * remove`, whose printed key must stay the entry the hint was about.
  */
-function resolveTyped(name: string, scope: 'global' | undefined): string {
-  return resolveTypedName(name, scope).key;
+function resolveTyped(name: string, scope: 'global' | undefined, exact = false): string {
+  return resolveTypedName(name, scope, exact).key;
 }
+
+/** `--exact`, as `--help` describes it on each command that takes it (#341). */
+const EXACT_HELP = 'The name is the key itself: no alias is looked up, no trailing colon dropped';
 
 // Set command
 reverie
@@ -124,8 +131,9 @@ reverie
   .option('--password-file <path>', 'Read encryption password from the first line of a file (chmod 600)')
   .option('--fold', "Delete the entry's replies: the new value takes them in")
   .option('--single', 'Set one entry: the first argument is the whole key, even one holding =')
+  .option('--exact', EXACT_HELP)
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean, single?: boolean }) => {
+  .action(async (key: string, valueArray: string[], options: { force?: boolean, encrypt?: boolean, alias?: string, prompt?: boolean, show?: boolean, clear?: boolean, confirm?: boolean, global?: boolean, passwordFile?: string, fold?: boolean, single?: boolean, exact?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
     // Batch mode: `set a=1 b=2 c=3`. With --single the key may hold `=`
     // (#305 F116, owner decision 2026-12-06): one MCP, an import or a clone stored.
@@ -179,7 +187,7 @@ reverie
           process.exitCode = 1;
           return;
         }
-        const rk = resolveTyped(k, scope);
+        const rk = resolveTyped(k, scope, options.exact);
         // JSON mode: one envelope for the batch, written by the last pair, so
         // a pair refused after the first still shows in `ok` and `error`. A
         // malformed pair returns above and leaves it to the finalize step.
@@ -263,7 +271,7 @@ reverie
     } else {
       value = shownValue = valueArray.join(' ');
     }
-    const resolvedKey = resolveTyped(key, scope);
+    const resolvedKey = resolveTyped(key, scope, options.exact);
     await withCliInstrumentation(
       { tool: 'reverie_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, writeValue: value, params: { key: resolvedKey, value: value ?? '', ...(options.fold && { fold: true }), ...(options.encrypt && { encrypt: true }) } },
       async () => {
@@ -421,12 +429,20 @@ reverie
   .description('Remove an entry')
   .addOption(new Option('-a, --alias', 'Remove the alias only (keep the entry) — use `alias remove` instead').hideHelp())
   .option('-f, --force', 'Skip confirmation prompt')
+  .option('--exact', EXACT_HELP)
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, options: { alias?: boolean, force?: boolean, global?: boolean }) => {
+  .action(async (key: string, options: { alias?: boolean, force?: boolean, global?: boolean, exact?: boolean }) => {
+    // #341: --exact names an entry's key, -a an alias: one command cannot mean
+    // both, and dropping either flag without a word would remove the other thing.
+    if (options.alias && options.exact) {
+      printError('--exact names an entry by its key, and -a removes an alias: use one. `alias remove <name>` takes an alias by its exact name.', 'INVALID_INPUT');
+      process.exitCode = 1;
+      return;
+    }
     if (options.alias) console.error(color.yellow('Deprecation: use `alias remove <name>` instead of `remove -a`.'));
     const tool = options.alias ? 'reverie_alias_remove' : 'reverie_remove';
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedKey = options.alias ? key : resolveTyped(key, scope);
+    const resolvedKey = options.alias ? key : resolveTyped(key, scope, options.exact);
     await withCliInstrumentation(
       { tool, key: resolvedKey, rawKey: key, keyResolved: !options.alias, scope, params: { key: resolvedKey } },
       async () => {
@@ -622,10 +638,11 @@ confirmCommand
 confirmCommand
   .command('remove <key>')
   .description('Remove confirmation requirement')
+  .option('--exact', EXACT_HELP)
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, options: { global?: boolean }) => {
+  .action(async (key: string, options: { global?: boolean, exact?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedKey = resolveTyped(key, scope);
+    const resolvedKey = resolveTyped(key, scope, options.exact);
     await withCliInstrumentation(
       { tool: 'reverie_confirm_remove', key: resolvedKey, rawKey: key, keyResolved: true, scope, params: { key: resolvedKey } },
       () => {

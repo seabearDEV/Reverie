@@ -56,6 +56,7 @@ Set an entry, or batch set with key=val pairs. Short form: `s`.
 | `--password-file <path>` | Read encryption password from the first line of a file (chmod 600) |
 | `--fold` | Delete the entry's replies: the new value takes them in |
 | `--single` | Set one entry: the first argument is the whole key, even one holding = |
+| `--exact` | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `-G, --global` | Target global data store |
 
 ## get
@@ -169,6 +170,7 @@ Remove an entry. Short form: `rm`.
 | Option | Description |
 |---|---|
 | `-f, --force` | Skip confirmation prompt |
+| `--exact` | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `-G, --global` | Target global data store |
 
 ## reply
@@ -285,6 +287,7 @@ Remove confirmation requirement.
 
 | Option | Description |
 |---|---|
+| `--exact` | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `-G, --global` | Target global data store |
 
 ### confirm list
