@@ -230,12 +230,15 @@ export function resolutionHint(f: UnreadableFile): string {
  * #305 F122 (owner decision 2026-12-06, in place of L17's for this file): the
  * way out of a confirmation list the store cannot read names no command or
  * delete that empties it, since every entry it flags would then run unasked.
+ * F128: a list that parses but holds a value that is not `true` is reported
+ * as invalid too, so the hint says what a list holds.
  */
 function confirmListHint(reason: 'parse' | 'read', it: string): string {
   return reason === 'read'
     ? `Replace ${it} with a regular file that holds every flag of the list, from version control or a backup copy of it, not a \`data export\` file `
       + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.'
-    : `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: read as a list, it flags nothing), or ${byHandWayOut('confirm', undefined, false)}.`;
+    : `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: that is no list, and the store refuses it too), or ${byHandWayOut('confirm', undefined, false)}.`
+    + ' A list holds `"<key>": true` lines and nothing else: a line with any other value makes the file invalid.';
 }
 
 /**

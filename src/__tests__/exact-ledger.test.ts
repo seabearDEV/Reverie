@@ -413,3 +413,72 @@ describe('#305 F127: the rm and set a hint names act on the key they name', () =
     expect(keyed(text)).toEqual([`${BIN} rm --exact Dxp`]);
   });
 });
+
+describe('#305 F128: a confirmation list holding anything but true is not read as a list, and every run asks', () => {
+  const marker = () => path.join(root, 'ran');
+  const asks = (args: string[]) => {
+    const r = rvr(['run', ...args]);
+    expect(r.status, r.all).toBe(1);
+    expect(r.all).toContain('requires confirmation');
+    expect(fs.existsSync(marker())).toBe(false);
+  };
+
+  it.each(SCOPES)('a `data export confirm` file in the place of the %s list: the entry it flagged still asks', where => {
+    const dir = dirOf(where);
+    ok(['set', ...G(where), 'k', `touch ${marker()}`]);
+    ok(['confirm', 'set', ...G(where), 'k']);
+    const file = path.join(root, 'exported.json');
+    ok(['data', 'export', 'confirm', ...G(where), '-o', file]);
+    fs.copyFileSync(file, path.join(dir, '_confirm.json'));
+    asks([...G(where), 'k']);
+    const read = rvr(['get', ...G(where), 'k']);
+    expect(read.stderr).toContain('_confirm.json is not a valid store file');
+    expect(read.stderr).toContain('every entry is treated as requiring confirmation');
+    expect(rvr(['lint', ...G(where)]).status).toBe(1);
+  });
+
+  it.each([[false], ['yes'], [1], [null], ['true'], [{ on: true }], [[true]]])('a value %j beside a flag: every run asks, and no command rewrites the list', v => {
+    ok(['set', 'k', `touch ${marker()}`]);
+    ok(['set', 'u', `touch ${marker()}`]);
+    const list = path.join(store(), '_confirm.json');
+    const bytes = JSON.stringify({ k: true, off: v });
+    fs.writeFileSync(list, bytes);
+    asks(['k']);
+    asks(['u']);
+    for (const args of [['confirm', 'set', 'u'], ['confirm', 'remove', 'k'], ['set', 'k', '--no-confirm'], ['set', 'n', 'v', '--confirm']]) {
+      const r = JSON.parse(rvr(['--json', ...args]).stdout) as { ok: boolean; error?: { code: string } };
+      expect(r.ok, args.join(' ')).toBe(false);
+      expect(r.error?.code, args.join(' ')).toBe('STORE_UNREADABLE');
+    }
+    expect(fs.readFileSync(list, 'utf8')).toBe(bytes);
+  });
+
+  it('the global list read in a project: a value that is not true there makes the project\'s runs ask too', () => {
+    ok(['set', 'u', `touch ${marker()}`]);
+    ok(['set', '-G', 'g', 'echo g']);
+    fs.writeFileSync(path.join(globalStore(), '_confirm.json'), JSON.stringify({ g: 'yes' }));
+    asks(['u']);
+  });
+
+  it('a list of true values, and an empty one, read as before', () => {
+    ok(['set', 'k', 'echo k']);
+    ok(['set', 'u', 'echo u']);
+    const list = path.join(store(), '_confirm.json');
+    fs.writeFileSync(list, JSON.stringify({ k: true }));
+    expect(ok(['run', 'u']).stdout).toContain('u');
+    expect(rvr(['run', 'k']).status).toBe(1);
+    fs.writeFileSync(list, '{}');
+    ok(['run', 'k']);
+    ok(['confirm', 'set', 'u']);
+    expect(flags(store())).toEqual({ u: true });
+  });
+
+  it('over MCP: reverie_run asks for every entry, and the front page names the file', async () => {
+    ok(['set', 'u', `touch ${marker()}`]);
+    fs.writeFileSync(path.join(store(), '_confirm.json'), JSON.stringify({ off: false }));
+    const run = (await mcp('reverie_run', { key: 'u' })).join('\n');
+    expect(run).toContain('confirm_token');
+    expect(fs.existsSync(marker())).toBe(false);
+    expect((await mcp('reverie_context')).join('\n')).toContain('_confirm.json is not a valid store file');
+  });
+});

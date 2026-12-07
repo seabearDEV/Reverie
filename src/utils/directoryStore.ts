@@ -424,6 +424,14 @@ function readStoreFile(filePath: string): string {
  * An alias map with a target that is not a string is not a valid store file
  * either (#303): every reader of a target takes it for a key, and `get` and
  * `run` crashed on one.
+ * Nor is a confirmation list holding anything but `true` (#305 F128, owner
+ * decision 2026-12-06): the store writes no other value, so the file is not
+ * one of its lists. A `data export confirm` file copied into its place (its
+ * values are the export's header and payload) read as a list that flags
+ * nothing, and every entry the real list flagged ran unasked, without a
+ * warning. Unreadable, it makes every run ask until it is repaired. This
+ * replaces #241's reading of such a value as "no flag" for the whole file:
+ * a `false` written by hand to switch a flag off is refused as well.
  */
 function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: T; unreadable?: UnreadableFile } {
   let raw: string;
@@ -438,7 +446,8 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      && (kind !== 'aliases' || Object.values(parsed).every(target => typeof target === 'string'))) {
+      && (kind !== 'aliases' || Object.values(parsed).every(target => typeof target === 'string'))
+      && (kind !== 'confirm' || Object.values(parsed).every(flag => flag === true))) {
       dropControlCharacterNames(parsed as Record<string, unknown>);
       return { data: parsed as T };
     }
