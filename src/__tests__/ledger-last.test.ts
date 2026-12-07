@@ -462,7 +462,8 @@ describe('#305 F121: a front page that fits is left whole', () => {
   }, 60_000);
 
   it('MCP: sizeOnly counts the header line when it says whether a page is trimmed', async () => {
-    // Merge warnings are in the whole page's size and not in the trim's, so only the trim's count answers here.
+    // Merge warnings were in the whole page's size and not in the trim's, so only the trim's count answered below it.
+    // #305 F130 counts them in both: the page is whole at its own size alone, and sizeOnly agrees at every budget.
     const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`arch.k${i % 6}${i > 5 ? 'x' : ''}`, 'project.p']));
     fs.writeFileSync(path.join(store(), '_aliases.json'), JSON.stringify(many));
     const [whole] = await mcp('reverie_context');
