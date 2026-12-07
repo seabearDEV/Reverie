@@ -2,7 +2,7 @@
 // build before it:
 //   bun scripts/scope-differential/diff.mjs --against <main dist> --expect scripts/scope-differential/expect-305-last.mjs
 //
-// Both are F122's (owner decision 2026-12-06): no way out of a confirmation
+// Two are F122's (owner decision 2026-12-06): no way out of a confirmation
 // list the store cannot read empties it.
 //   README   the _README.md a store is born with no longer names `data reset
 //            confirm`. Every store a world's command creates gets the new
@@ -12,6 +12,13 @@
 //            (the worlds with an unreadable alias map) names `data reset
 //            aliases` for the alias map, and no longer `confirm` for the
 //            list. Its rows change only by responseSize, by that many bytes.
+// One is F126's:
+//   confirm  `confirm remove` of a key still flagged elsewhere, in a world
+//            whose alias map cannot be read, says to repair that map and run
+//            it again where main named a `confirm remove`, which reads its
+//            name through that map. It removes nothing, as before. Its rows
+//            change only by responseSize, by the message's change in bytes
+//            (a path under <ROOT> is longer there than in the record).
 // Nothing else may differ: no other output, store file, alias, flag, audit or
 // telemetry row. The module rebuilds main's record (`b`) into the one the
 // change predicts, and expects the difference only when that is the record
@@ -55,5 +62,24 @@ export default function expect305last(inv, a, b) {
     }
   }
 
-  return rules.length > 0 && compareRecords(a, pred).length === 0 ? `F122: ${rules.join(', ')}` : null;
+  if (inv.surface === 'cli' && /^confirm remove\b/.test(pred.result?.stdout?.command ?? '')) {
+    const { error, warnings } = pred.result.stdout;
+    const map = /^(\S+\/_aliases\.json) is not a valid store file/.exec(warnings?.[0]?.message ?? '')?.[1];
+    const named = /( A flag is removed only under the name and in the list it is in): `index\.js confirm remove(?: -G)? \S+`\.$/;
+    if (map !== undefined && warnings.length === 1 && named.test(error?.message ?? '')) {
+      const before = Buffer.byteLength(error.message);
+      error.message = error.message.replace(named, (_, lead) => `${lead}. But \`confirm remove\` reads its name through the aliases, and ${map} cannot be read: first repair it, then run this again.`);
+      const delta = Buffer.byteLength(error.message) - before;
+      const size = rows => JSON.parse(rows[0] ?? '{}').responseSize;
+      const grew = size(a.audit) - size(pred.audit);
+      if (map.startsWith('<ROOT>') ? grew <= delta : grew !== delta) return null;
+      const resize = row => { const o = JSON.parse(row); return JSON.stringify({ ...o, responseSize: o.responseSize + grew }); };
+      pred.audit = pred.audit.map(resize);
+      pred.telemetry = pred.telemetry.map(resize);
+      rules.push('confirm');
+    }
+  }
+
+  if (rules.length === 0 || compareRecords(a, pred).length > 0) return null;
+  return `${rules.includes('confirm') ? 'F126' : 'F122'}: ${rules.join(', ')}`;
 }
