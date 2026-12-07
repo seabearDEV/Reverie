@@ -432,8 +432,13 @@ describe('#305 F115: a value line holding a terminal control is spelled on every
       const page = rvr(['context', ...tier]).stdout;
       const ctlBytes = page.split(/\n(?=\S)/).filter(block => block.startsWith('ctl.'))
         .reduce((sum, block) => sum + Buffer.byteLength(`${block}\n`, 'utf8'), 0);
-      const report = JSON.parse(rvr(['context', ...tier, '--size-only', '--json']).stdout) as { result: { namespaces: { ns: string; bytes: number }[] } };
-      expect(report.result.namespaces.find(n => n.ns === 'ctl')?.bytes, tier.join(' ')).toBe(ctlBytes);
+      // #305 F130: the report is of the page the same flags give. The table is the text page's;
+      // with --json it is the page --json budgets, values as stored, which is the one -p prints.
+      const table = rvr(['context', ...tier, '--size-only']).stdout;
+      expect(Number(/^ {2}ctl +\d+ \w+ +(\d+)B/m.exec(table)?.[1]), tier.join(' ')).toBe(ctlBytes);
+      const report = JSON.parse(rvr(['context', ...tier, '--size-only', '--json']).stdout) as { result: { namespaces: { ns: string; bytes: number }[]; totalBytes: number; overheadBytes: number } };
+      expect(report.result.namespaces.find(n => n.ns === 'ctl')?.bytes, tier.join(' ')).toBeLessThan(ctlBytes);
+      expect(report.result.totalBytes + report.result.overheadBytes, tier.join(' ')).toBe(Buffer.byteLength(rvr(['context', ...tier, '-p']).stdout, 'utf8'));
     }
   }, SLOW_TEST_MS);
 });

@@ -1,7 +1,9 @@
 // #305 F130: the front page budget, where F121 stops. Through the built CLI
 // and MCP server: (1) a page the budget trims counts the warnings a merge
 // left, as a page it leaves whole does; (2) `--size-only -p` sizes the plain
-// page; (3) `--size-only` counts the open questions the page lists.
+// page; (3) `--size-only` counts the open questions the page lists. And two
+// of the same kind: the pinned list's warning is counted on a trimmed page
+// too, and `--size-only --json` sizes the page `context --json` budgets.
 //
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME and RVR_DATA_DIR, each spawn with a timeout.
@@ -58,6 +60,16 @@ const context = (max: number, args: string[] = []) => rvr(['context', ...args], 
 /** What `context --size-only` reports under that budget. */
 const size = (max: number, args: string[] = []) =>
   (JSON.parse(rvr(['context', '--size-only', '--json', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(max) }).stdout) as { result: SizeReport }).result;
+
+/** The same report as the table `context --size-only` prints without --json: its total, its overhead and its verdict. */
+function table(max: number, args: string[] = []): { totalBytes: number; overheadBytes: number; fitsBudget: boolean } {
+  const out = rvr(['context', '--size-only', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(max) }).stdout;
+  const total = /\n {2}total +\d+ \w+ +(\d+)B\n/.exec(out);
+  const overhead = /entries \+ ~(\d+)B overhead( fit| EXCEED|$)/m.exec(out);
+  expect(total, out).not.toBeNull();
+  expect(overhead, out).not.toBeNull();
+  return { totalBytes: Number(total![1]), overheadBytes: Number(overhead![1]), fitsBudget: overhead![2] !== ' EXCEED' };
+}
 
 /** reverie_context from a server of its own, under a budget of `max` bytes. */
 async function mcpContext(max: number, args: Record<string, unknown> = {}): Promise<string> {
@@ -173,10 +185,11 @@ describe('#305 F130 (2): --size-only -p sizes the plain page', () => {
       expect(rvr(['context', '--size-only', '-p', ...tier], { RVR_BOOTSTRAP_MAX_BYTES: String(n) }).stdout).toContain(`B overhead fit`);
     }
 
-    // Without -p it sizes the text page, as before.
-    const textAt = size(bytes(text), tier);
+    // Without -p the table sizes the text page, as before.
+    const textAt = table(bytes(text), tier);
     expect(textAt.fitsBudget).toBe(true);
     expect(textAt.totalBytes + textAt.overheadBytes).toBe(bytes(text));
+    if (!tier.includes('full')) expect(table(bytes(text) - 1, tier).fitsBudget).toBe(false);
   });
 
   it('the table without --json counts the plain page too', () => {
@@ -237,4 +250,117 @@ describe('#305 F130 (3): --size-only counts the open questions the page lists', 
     expect(at.questions).toBe(1);
     expect(at.totalBytes + at.overheadBytes).toBe(bytes(page));
   });
+});
+
+describe('#305 F130: a page the budget trims counts the pinned list\'s warning', () => {
+  const UNDER = [1, 200, 500, 700, 1500];
+  const WARNING = 'system.bootstrap.pinned is not a comma-separated namespace list';
+
+  beforeEach(() => {
+    put({
+      ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`files.f${i}`, `file ${i} ${'y'.repeat(60)}`])),
+      'project.p': 'pinned',
+    });
+    // A list that is none, and long: its warning is some 1 KB.
+    ok(['set', 'system.bootstrap.pinned', `not a list! ${'z'.repeat(900)}`]);
+  });
+
+  it('MCP: a trimmed page fits its budget, and sizeOnly says it is trimmed', async () => {
+    const whole = await mcpContext(BIG);
+    expect(whole).toContain(`\n[warning: ${WARNING}`);
+    const n = bytes(whole);
+    expect(await mcpContext(n)).toBe(whole);
+    expect((await session!.call('reverie_context', { sizeOnly: true })).content[0].text).toContain('overhead fit');
+    for (const under of UNDER) {
+      const page = await mcpContext(n - under);
+      expect(page, String(under)).not.toBe(whole);
+      expect(bytes(page), String(under)).toBeLessThanOrEqual(n - under);
+      expect(page, String(under)).toContain(`\n[warning: ${WARNING}`);
+      expect((await session!.call('reverie_context', { sizeOnly: true })).content[0].text, String(under)).toContain('EXCEED the budget');
+    }
+  }, 60_000);
+
+  it.each([[[] as string[]], [['--plain']]])('CLI %j: a trimmed page and its warning on stderr fit the budget, and --size-only says it is trimmed', args => {
+    const whole = rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(BIG) });
+    expect(whole.stderr).toContain(`warning: ${WARNING}`);
+    // The page and the warning beside it, which reaches an agent in the same result.
+    const n = bytes(whole.stdout) + bytes(whole.stderr);
+    for (const under of UNDER) {
+      const max = String(n - under);
+      const page = rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: max });
+      expect(page.stdout, max).not.toBe(whole.stdout);
+      expect(page.stderr, max).toBe(whole.stderr);
+      expect(bytes(page.stdout) + bytes(page.stderr), max).toBeLessThanOrEqual(n - under);
+      expect(size(n - under, args).fitsBudget, max).toBe(false);
+    }
+    // Whole where --size-only says it fits, at the size it reports.
+    const fit = size(BIG, args);
+    const at = fit.totalBytes + fit.overheadBytes;
+    expect(rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(at) }).stdout).toBe(whole.stdout);
+    expect(size(at, args).fitsBudget).toBe(true);
+    expect(size(at - 1, args).fitsBudget).toBe(false);
+    expect(rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(at - 1) }).stdout).not.toBe(whole.stdout);
+  }, 60_000);
+});
+
+describe('#305 F130: --size-only --json sizes the page context --json budgets', () => {
+  const CR = String.fromCharCode(13);
+  const ESC = String.fromCharCode(27);
+  /** Did `context --json` under a budget of `max` bytes change the page's shape? */
+  const degraded = (max: number, args: string[] = [], extra: Record<string, string> = {}) =>
+    (JSON.parse(rvr(['context', ...args], { RVR_BOOTSTRAP_MAX_BYTES: String(max), ...extra }).stdout) as { result: { degraded?: boolean } }).result.degraded === true;
+
+  beforeEach(() => {
+    // Values a text page prints in more bytes than they are stored in: --json and -p give them as stored.
+    put({
+      'project.p': 'line one\nline two\nline three',
+      'arch.a': `red ${ESC}[31m gist${CR}over\nsecond line of it`,
+      'arch.b': 'plain gist',
+      'context.next_session': `handoff one${CR}handoff two\nhandoff ${ESC}[1m three`,
+    });
+  });
+
+  it.each([[[] as string[]], [['--tier', 'essential']]])('%j: fitsBudget is what context --json does at every budget between the two pages', tier => {
+    const plain = bytes(context(BIG, ['--plain', ...tier]));
+    const text = bytes(context(BIG, tier));
+    expect(text).toBeGreaterThan(plain);
+    // The page --json budgets is the plain one: values as stored.
+    const at = size(plain, tier);
+    expect(at.fitsBudget).toBe(true);
+    expect(at.totalBytes + at.overheadBytes).toBe(plain);
+    for (const max of [plain - 1, plain, plain + 1, text - 1, text]) {
+      expect(size(max, tier).fitsBudget, String(max)).toBe(!degraded(max, ['--json', ...tier]));
+      expect(degraded(max, ['--json', ...tier]), String(max)).toBe(max < plain);
+    }
+  });
+
+  it('RVR_OUTPUT=json is --json: the same report', () => {
+    const plain = bytes(context(BIG, ['--plain']));
+    const env = { RVR_OUTPUT: 'json', RVR_BOOTSTRAP_MAX_BYTES: String(plain) };
+    const report = (JSON.parse(rvr(['context', '--size-only'], env).stdout) as { result: SizeReport }).result;
+    expect(report.fitsBudget).toBe(true);
+    expect(report.totalBytes + report.overheadBytes).toBe(plain);
+    expect(degraded(plain, [], { RVR_OUTPUT: 'json' })).toBe(false);
+    expect(report).toEqual(size(plain));
+    expect(report).toEqual(size(plain, ['--plain']));
+  });
+
+  it('--tier full: the entries as stored', () => {
+    const plain = bytes(context(BIG, ['--plain', '--tier', 'full']));
+    const at = size(BIG, ['--tier', 'full']);
+    expect(at.totalBytes + at.overheadBytes).toBe(plain);
+  });
+
+  it('MCP: sizeOnly sizes the text page reverie_context prints, at every budget between the two pages', async () => {
+    const whole = await mcpContext(BIG);
+    const n = bytes(whole);
+    // The text page: further lines indented, a line holding a control spelled.
+    expect(whole).toContain('project.p: line one\n  line two\n  line three\n');
+    expect(whole).toContain("$'red \\x1b[31m gist'");
+    for (const max of [n - 40, n - 1, n, n + 1]) {
+      const page = await mcpContext(max);
+      expect((await session!.call('reverie_context', { sizeOnly: true })).content[0].text.includes('overhead fit'), String(max)).toBe(page === whole);
+      expect(page === whole, String(max)).toBe(max >= n);
+    }
+  }, 60_000);
 });

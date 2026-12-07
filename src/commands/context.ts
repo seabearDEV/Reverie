@@ -225,23 +225,15 @@ function lineBlockBytes(lines: readonly string[]): number {
 }
 
 /**
- * The bytes of what a merge left (the messages of storeProblemWarnings), as
- * the page prints them after the banner. #305 F130: a page the budget trims
- * counts them too. Only the whole page did, so a trimmed one printed over its
- * budget by as much as they took.
- */
-function problemBlockBytes(problems: readonly string[]): number {
-  return lineBlockBytes(problems.map(p => `warning: ${p}`));
-}
-
-/**
  * #305 F121: the bytes of what a page prints beside all that, whatever the
  * budget does: the unreadable-file block, what a merge left (`problems`) and
  * the pinned list's warning (the CLI prints that one on stderr, which reaches
- * an agent in the same result).
+ * an agent in the same result). #305 F130: a page the budget trims counts
+ * all three, as a page it leaves whole does. It counted the first alone, so
+ * a trimmed page printed over its budget by as much as the other two took.
  */
 function standingWarningBytes(unreadableLines: readonly string[], problems: readonly string[], pinnedWarning: string | undefined): number {
-  return lineBlockBytes(unreadableLines) + problemBlockBytes(problems) + lineBlockBytes(pinnedWarning !== undefined ? [`[warning: ${pinnedWarning}]`] : []);
+  return lineBlockBytes(unreadableLines) + lineBlockBytes(problems.map(p => `warning: ${p}`)) + lineBlockBytes(pinnedWarning !== undefined ? [`[warning: ${pinnedWarning}]`] : []);
 }
 
 export function estimateBootstrapOverheadBytes(
@@ -553,9 +545,8 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   if (handoff?.showsPost) delete entries[postKey];
 
   const unreadable = opts.unreadable ?? [];
-  const unreadableLines = bootstrapUnreadableLines(unreadable);
   // The block leads the output on both surfaces; a blank line follows it.
-  const unreadableBytes = lineBlockBytes(unreadableLines);
+  const unreadableLines = bootstrapUnreadableLines(unreadable);
 
   const pinned = resolvePinnedNamespaces(entries);
   const { full: fullRaw, rest } = partitionByTier(entries, opts.tier, pinned.prefixes);
@@ -613,13 +604,15 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       if (Object.hasOwn(full, k)) display[k] = shown(full[k]);
       else if (Object.hasOwn(index, k)) display[k] = indexText(index[k]);
     }
+    // What the page prints whatever the budget does, counted whole (#305 F121) or trimmed (F130).
+    const standing = (opts.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, opts.problems ?? [], pinned.warning);
     // #305 F121: a page that fits as it is, with no notice, is left so.
-    const whole = (opts.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, opts.problems ?? [], pinned.warning)
+    const whole = standing
       + wholePageOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(full).length, Object.keys(index).length, questionLines.length > 0, opts.hints)
       + Object.entries(display).reduce((n, [k, v]) => n + entryRenderBytes(k, v, ageTag(k)), 0);
     const fits = (): boolean => whole + questionSectionBytes(questionLines) <= opts.budgetBytes;
 
-    const baseOverhead = (opts.extraOverheadBytes ?? 0) + unreadableBytes + problemBlockBytes(opts.problems ?? [])
+    const baseOverhead = standing
       + estimateBootstrapOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(display).length, opts.hints);
     let overhead = baseOverhead + questionSectionBytes(questionLines);
 
@@ -917,8 +910,8 @@ export function computeContextSizes(
  * (mirroring the post's drop in composeContext), and `fitsBudget`
  * answers "would a bootstrap at this tier demote, shorten gists, or shed?" — the same
  * checks the budget step runs: the whole page as it is (`page`: what this
- * surface prints beside it, and `textPage: false` for the page `-p` prints,
- * #305 F130), then `entries + fixed overhead <= budget`. At
+ * surface prints beside it, and `textPage: false` for the page `-p` or
+ * `--json` gives, #305 F130), then `entries + fixed overhead <= budget`. At
  * `full`, which bypasses the budget, the overhead is still the banner, the
  * aliases and every question (#305 F57), and `fitsBudget` is true.
  */
@@ -931,7 +924,7 @@ export function computeContextSizeReport(
 ): ContextSizeReport {
   const meta = scope === undefined || scope === 'auto' ? loadMetaMerged() : loadMeta(scope);
   const postKey = handoffPostKey(flat);
-  // #305 F130: the banner and the lines of the page asked about, the text one unless `-p`'s.
+  // #305 F130: the banner and the lines of the page asked about, the text one unless `-p`'s or `--json`'s.
   const textPage = page.textPage !== false;
   const handoff = handoffBannerOf(flat, meta, handoffNotes(scope), resolveGistChars(), handoffGetHint(hints, scope), postKey, textPage);
   const aliases = loadAliases(scope);
@@ -949,10 +942,11 @@ export function computeContextSizeReport(
   const threads = threadLookup(scope);
   const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(flat), threads);
   const questionBytes = questionSectionBytes(tier === 'full' ? questionSectionLines(questions, questions.length) : questionSectionLines(questions));
-  const unreadableLines = bootstrapUnreadableLines(listUnreadableFiles());
-  // Below `full`, with the header, the unreadable-file block (#305 F121) and what a merge left (F130), as composeContext's budget step counts them.
-  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints) + questionBytes
-    + (tier === 'full' ? 0 : (page.extraOverheadBytes ?? 0) + lineBlockBytes(unreadableLines) + problemBlockBytes(page.problems ?? []));
+  // The header and the warnings the page prints whatever the budget does: the
+  // unreadable-file block (#305 F121), what a merge left and the pinned list's
+  // warning (F130). Counted below `full`, as composeContext's budget step counts them.
+  const standing = (page.extraOverheadBytes ?? 0) + standingWarningBytes(bootstrapUnreadableLines(listUnreadableFiles()), page.problems ?? [], pinned.warning);
+  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints) + questionBytes + (tier === 'full' ? 0 : standing);
   // #305 F108: each line with the tags it prints, the age tag and the reply
   // tag, at every tier, as composeContext sizes and prints them.
   const tagOf = (k: string): string => {
@@ -961,7 +955,7 @@ export function computeContextSizeReport(
   };
   const estimated = computeContextSizes(entries, tier, overhead, resolveGistChars(), tagOf, textPage);
   // #305 F121: a page that fits as it is, as composeContext asks it, has its own overhead, not the estimate's.
-  const whole = (page.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, page.problems ?? [], pinned.warning)
+  const whole = standing
     + wholePageOverheadBytes(handoff?.lines, aliases, tier, Object.keys(full).length, Object.keys(rest).length, questions.length > 0, hints) + questionBytes;
   const report = tier !== 'full' && estimated.totalBytes + whole <= estimated.budgetBytes ? { ...estimated, overheadBytes: whole, fitsBudget: true } : estimated;
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
@@ -1094,12 +1088,14 @@ export function showContext(options: ContextOptions = {}): void {
   const tier: ContextTier = requestedTier;
 
   const flat = getEntriesFlat(scope);
+  // #305 F54: a text page; `-p` and `--json` (RVR_OUTPUT=json too) give values as stored, and are budgeted so.
+  const textPage = !options.plain && !isJsonMode();
 
   // Size projection (#127): report what a bootstrap would cost instead of
   // paying it. Estimates handoff/alias/footer overhead without rendering.
   if (options.sizeOnly) {
-    // #305 F130: `-p` asks about the plain page, as `context -p` prints and sizes it.
-    const report = computeContextSizeReport(flat, tier, scope, cliHints(), { problems: storeProblemWarnings(scope).map(p => p.message), textPage: !options.plain });
+    // #305 F130: the size of the page `context` with the same flags prints and budgets.
+    const report = computeContextSizeReport(flat, tier, scope, cliHints(), { problems: storeProblemWarnings(scope).map(p => p.message), textPage });
     if (isJsonMode()) {
       setResult(report);
     } else {
@@ -1120,7 +1116,7 @@ export function showContext(options: ContextOptions = {}): void {
     budgetBytes: resolveBootstrapBudget(),
     gistChars: resolveGistChars(),
     hints,
-    textPage: !options.plain && !isJsonMode(),
+    textPage,
     // The loads above scanned the store(s); this reports what they found.
     unreadable: listUnreadableFiles(),
     problems: problems.map(p => p.message),
