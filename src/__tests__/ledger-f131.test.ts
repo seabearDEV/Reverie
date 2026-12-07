@@ -375,3 +375,34 @@ describe('#305 F131: a refusal that repeats a name it was given prints no termin
     }
   }, SLOW_TEST_MS);
 });
+
+describe('#305 F131: a refusal that quotes a name as JSON escapes DEL and C1', () => {
+  /** NAME as jsonName quotes it: what JSON escapes, and C1 and DEL. */
+  const NAME_JSON = `"n${BS}u001b[2J${BS}u009b${BS}u007f${BS}u0007"`;
+  const refusals: [string, string[], string][] = [
+    ['set, a key', ['set', NAME, 'v'], `Invalid store key: ${NAME_JSON}`],
+    ['alias set, a name', ['alias', 'set', NAME, 'k.v'], `Invalid alias name: ${NAME_JSON}`],
+    ['resolve, a name', ['resolve', NAME], `Invalid key: ${NAME_JSON}.`],
+    ['resolve --keep', ['resolve', 'k.v', '--keep', NAME], `--keep takes ours or theirs, not ${NAME_JSON}.`],
+  ];
+
+  it.each(refusals)('%s', (_name, args, says) => {
+    const r = rvr(args);
+    expect(r.status, args.join(' ')).toBe(1);
+    clean(r.all, [says], args.join(' '));
+  }, SLOW_TEST_MS);
+
+  it('a key an import file holds is quoted escaped, C1 and DEL too: data import and reverie_import', async () => {
+    const file = path.join(root, 'keys.json');
+    fs.writeFileSync(file, JSON.stringify({ [NAME]: 'v' }));
+    const r = rvr(['data', 'import', 'entries', file, '--merge', '--force']);
+    expect(r.status).toBe(1);
+    clean(r.all, [`Import contains invalid entry keys: ${NAME_JSON}`], 'data import entries');
+    const al = path.join(root, 'aliases.json');
+    fs.writeFileSync(al, JSON.stringify({ [NAME]: 'k.v', fine: NAME }));
+    const a = rvr(['data', 'import', 'aliases', al, '--merge', '--force']);
+    expect(a.status).toBe(1);
+    clean(a.all, [`invalid alias names: ${NAME_JSON}; invalid alias targets: ${NAME_JSON}`], 'data import aliases');
+    clean(await mcp('reverie_import', { data: JSON.stringify({ [NAME]: 'v' }), type: 'entries', merge: true }), [`Import contains invalid entry keys: ${NAME_JSON}`], 'reverie_import');
+  }, SLOW_TEST_MS);
+});
