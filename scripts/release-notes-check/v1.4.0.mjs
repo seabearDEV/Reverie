@@ -206,7 +206,7 @@ console.log(`scratch:        ${ROOT}${APFS ? ' (case-insensitive APFS)' : ''}\n`
 
 // ── Upgrading ────────────────────────────────────────────────────────────
 
-await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID_INPUT until rm <key>', () => {
+await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID_INPUT until rm --exact <key>', () => {
   const b = box('mixed-rm');
   const p = b.proj();
   b.r(['set', 'arch.api', 'v1'], { cwd: p });
@@ -218,8 +218,8 @@ await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID
   expect(replies(p).some((f) => f.startsWith('arch.api@')) && replies(p).some((f) => f.startsWith('arch.db@')), `threads not left: ${replies(p)}`);
   const lint = b.r(['--json', 'lint'], { cwd: p });
   expect(lint.code === 1 && lint.ecode === 'INVALID_INPUT', `lint: ${show(lint)}`);
-  b.r(['rm', 'arch.api', '-f'], { cwd: p });
-  b.r(['rm', 'arch.db', '-f'], { cwd: p });
+  b.r(['rm', '--exact', 'arch.api', '-f'], { cwd: p });
+  b.r(['rm', '--exact', 'arch.db', '-f'], { cwd: p });
   expect(replies(p).length === 0, `threads left after rm: ${replies(p)}`);
   const again = b.r(['lint'], { cwd: p });
   expect(again.code === 0, `lint after rm: ${show(again)}`);
@@ -268,7 +268,7 @@ await check('Upgrading: _epoch.json — .gitignore added on the next write; trac
   expect(!git(p, 'status', '--porcelain').includes('_epoch'), `epoch still in status: ${git(p, 'status', '--porcelain')}`);
 });
 
-await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid one (rm)', () => {
+await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid one (rm --exact)', () => {
   const b = box('lint-unreadable');
   const p = b.proj();
   b.r(['set', 'c.one', '1'], { cwd: p });
@@ -276,7 +276,7 @@ await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid
   fs.writeFileSync(store(p, 'c.one.json'), MARKERS);
   fs.writeFileSync(store(p, 'c.two.json'), '{"value": "tru');
   const lint = b.r(['lint'], { cwd: p });
-  expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
+  expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm --exact c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
   const j = b.r(['--json', 'lint'], { cwd: p });
   expect(j.ecode === 'STORE_UNREADABLE', `lint --json: ${show(j)}`);
   if (OLD) expect(b.o(['lint'], { cwd: p }).code === 0, '1.3.0 lint did not pass');
@@ -1348,6 +1348,47 @@ await check('Runs (#241, #303, #215): a project false cannot unflag; unreadable 
   expect(b.r(['--json', 'run', 'pk.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION', 'unreadable confirmation list: run did not ask');
 });
 
+await check('Runs (#305 F128): a _confirm.json holding anything but true is refused: every run asks, lint fails, no command rewrites it', () => {
+  const b = box('gate-list-values');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f128');
+  b.r(['set', 'fl.cmd', `touch ${mark}`, '--confirm'], { cwd: p });
+  b.r(['set', 'pl.cmd', `touch ${mark}`], { cwd: p });
+  // A `data export confirm` file in the list's place.
+  const exported = path.join(b.dir, 'confirm-export.json');
+  expect(b.r(['data', 'export', 'confirm', '-o', exported], { cwd: p }).code === 0, 'data export confirm');
+  fs.copyFileSync(exported, store(p, '_confirm.json'));
+  if (OLD) {
+    expect(b.o(['run', 'fl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), '1.3.0 did not read the export file as a list that flags nothing');
+    fs.rmSync(mark);
+  }
+  for (const key of ['fl.cmd', 'pl.cmd']) {
+    expect(b.r(['--json', 'run', key], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `an export file as the list: run ${key} did not ask`);
+  }
+  const named = b.r(['get', 'pl.cmd'], { cwd: p });
+  expect(/_confirm\.json is not a valid store file/.test(named.err), `get did not name the file: ${show(named)}`);
+  const lint = b.r(['lint'], { cwd: p });
+  expect(lint.code === 1 && /_confirm\.json is not a valid store file/.test(lint.out + lint.err), `lint: ${show(lint)}`);
+  // A false beside a flag.
+  const list = JSON.stringify({ 'fl.cmd': true, 'pl.cmd': false });
+  fs.writeFileSync(store(p, '_confirm.json'), list);
+  if (OLD) {
+    expect(b.o(['run', 'pl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), '1.3.0 did not read a false as no flag');
+    fs.rmSync(mark);
+  }
+  expect(b.r(['--json', 'run', 'pl.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), 'a false in the list: run did not ask');
+  for (const args of [['confirm', 'remove', 'pl.cmd'], ['confirm', 'set', 'pl.cmd'], ['set', 'pl.cmd', '--no-confirm']]) {
+    const w = b.r(['--json', ...args], { cwd: p });
+    expect(w.ecode === 'STORE_UNREADABLE' && read(store(p, '_confirm.json')) === list, `${args.join(' ')}: ${show(w)}`);
+  }
+  // The repair is by hand: the line deleted.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+  expect(b.r(['run', 'pl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), 'after the repair, the unflagged entry did not run');
+  fs.rmSync(mark);
+  expect(b.r(['--json', 'run', 'fl.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), 'after the repair, the flagged entry did not ask');
+  expect(b.r(['confirm', 'remove', 'fl.cmd'], { cwd: p }).code === 0, 'after the repair, confirm remove');
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
@@ -1892,6 +1933,35 @@ await check('New: 21 MCP tools, reverie_reply and reverie_config_unset among the
   b.r(['reply', 'context.next_session', 'first'], { cwd: p });
   b.r(['reply', 'context.next_session', 'second'], { cwd: p });
   expect(replies(p).filter((f) => f.startsWith('context.next_session@')).length === 1, 'an older handoff note of the same writer stayed');
+});
+
+await check('New (#341): --exact on set, rm and confirm remove names the key itself, and the printed fixes carry it', () => {
+  const b = box('exact');
+  const p = b.proj();
+  const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
+  b.r(['set', 'ex.oth', 'keep me', '--confirm'], { cwd: p });
+  b.r(['set', 'ex.bad', 'v'], { cwd: p });
+  // An entry file that is not valid, and an alias of its name: a clone or a merge can bring both in.
+  fs.writeFileSync(store(p, 'ex.bad.json'), '{"value": "tru');
+  fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.bad': 'ex.oth', 'ex.al': 'ex.oth' }));
+  const lint = b.r(['lint'], { cwd: p });
+  expect(/ rm --exact /.test(lint.out + lint.err), `lint's fix names no rm --exact: ${show(lint)}`);
+  const rm = b.r(['rm', '--exact', 'ex.bad', '-f'], { cwd: p });
+  expect(rm.code === 0 && !fs.existsSync(store(p, 'ex.bad.json')) && value('ex.oth') === 'keep me', `rm --exact: ${show(rm)}`);
+  // No trailing colon dropped: `ex.oth:` is not the entry ex.oth.
+  b.r(['rm', '--exact', 'ex.oth:', '-f'], { cwd: p });
+  expect(fs.existsSync(store(p, 'ex.oth.json')), 'rm --exact ex.oth: removed ex.oth');
+  // set --exact: a new key is written; under an alias's name nothing is, and the alias's entry is left alone.
+  const set = b.r(['set', '--exact', 'ex.new', 'v'], { cwd: p });
+  expect(set.code === 0 && value('ex.new') === 'v', `set --exact: ${show(set)}`);
+  const under = b.r(['--json', 'set', '--exact', 'ex.al', 'other'], { cwd: p });
+  expect(under.json?.ok === false && /alias/.test(under.json?.error?.message ?? '') && value('ex.oth') === 'keep me' && !fs.existsSync(store(p, 'ex.al.json')), `set --exact under an alias's name: ${show(under)}`);
+  // confirm remove --exact: the flag of that name, not the one of the alias's entry.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'ex.al': true, 'ex.oth': true }));
+  const cr = b.r(['confirm', 'remove', '--exact', 'ex.al'], { cwd: p });
+  const flags = JSON.parse(read(store(p, '_confirm.json')));
+  expect(cr.code === 0 && flags['ex.oth'] === true && !('ex.al' in flags), `confirm remove --exact: ${show(cr)} ${JSON.stringify(flags)}`);
+  expect(b.r(['--json', 'run', 'ex.oth'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION', 'ex.oth no longer asks');
 });
 
 await check('New (#305): outside a git work tree, resolve shows both sides marked untrusted and keeps neither; _aliases refuses, _confirm merges', () => {
