@@ -1419,6 +1419,40 @@ await check('Runs (#305 F134): data export confirm and all refuse a confirmation
   expect(ok.code === 0 && JSON.parse(read(out)).confirm['fl.cmd'] === true, `after the repair: ${show(ok)}`);
 });
 
+await check('Runs (#305 F129): a legacy store whose confirm.json cannot be read is not migrated without its flags', () => {
+  const b = box('legacy-list');
+  const mark = path.join(b.dir, 'ran-f129');
+  const FILES = ['entries.json', 'aliases.json', 'confirm.json'];
+  /** A data directory from before the store directory, its confirmation list truncated. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'entries.json'), JSON.stringify({ lg: { cmd: `touch ${mark}` } }));
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), '{"lg.cmd": ');
+    return d;
+  };
+  if (OLD) {
+    const old = b.o(['run', '-G', 'lg.cmd'], { env: { RVR_DATA_DIR: legacy('old-data') } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not migrate the entry without its flag and run it: ${show(old)}`);
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  const before = FILES.map(f => read(path.join(d, f)));
+  for (const args of [['run', '-G', 'lg.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { env });
+    expect(r.ecode === 'IO' && /confirm\.json is not valid JSON/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy files');
+  expect(FILES.every((f, i) => read(path.join(d, f)) === before[i]), 'a legacy file changed');
+  // Repaired: the whole store is migrated, the flag included.
+  fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'lg.cmd': true }));
+  const asked = b.r(['--json', 'run', '-G', 'lg.cmd'], { env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the repair, the migrated entry did not ask: ${show(asked)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
