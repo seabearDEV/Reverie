@@ -71,6 +71,7 @@ const FLAG_DESCRIPTIONS: Record<string, string> = {
   '--no-confirm': 'Remove confirmation requirement',
   '--fold': "Delete the entry's replies",
   '--single': 'Set one entry, even if its key holds =',
+  '--exact': 'The name is the key itself, never an alias',
   '--values': 'Include values in output',
   '-v': 'Include values in output',
   '--depth': 'Limit key depth',
@@ -95,7 +96,7 @@ const GLOBAL_FLAGS: Record<string, string> = {
 
 // Define each command once, then reference for shortcuts
 const setDef: CommandDef = {
-  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--encrypt': FLAG_DESCRIPTIONS['--encrypt'], '-e': FLAG_DESCRIPTIONS['-e'], '--alias': FLAG_DESCRIPTIONS['--alias'], '--clear': FLAG_DESCRIPTIONS['--clear'], '-c': FLAG_DESCRIPTIONS['--clear'], '--confirm': FLAG_DESCRIPTIONS['--confirm'], '--no-confirm': FLAG_DESCRIPTIONS['--no-confirm'], '--fold': FLAG_DESCRIPTIONS['--fold'], '--single': FLAG_DESCRIPTIONS['--single'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
+  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--encrypt': FLAG_DESCRIPTIONS['--encrypt'], '-e': FLAG_DESCRIPTIONS['-e'], '--alias': FLAG_DESCRIPTIONS['--alias'], '--clear': FLAG_DESCRIPTIONS['--clear'], '-c': FLAG_DESCRIPTIONS['--clear'], '--confirm': FLAG_DESCRIPTIONS['--confirm'], '--no-confirm': FLAG_DESCRIPTIONS['--no-confirm'], '--fold': FLAG_DESCRIPTIONS['--fold'], '--single': FLAG_DESCRIPTIONS['--single'], '--exact': FLAG_DESCRIPTIONS['--exact'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
   argType: 'dataKeyPrefix',
   description: 'Set an entry',
 };
@@ -159,7 +160,7 @@ const renameDef: CommandDef = {
   description: 'Rename an entry key or alias',
 };
 const removeDef: CommandDef = {
-  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--alias': FLAG_DESCRIPTIONS['--alias'], '-a': 'Remove alias only', '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
+  flags: { '--force': FLAG_DESCRIPTIONS['--force'], '-f': FLAG_DESCRIPTIONS['-f'], '--alias': FLAG_DESCRIPTIONS['--alias'], '-a': 'Remove alias only', '--exact': FLAG_DESCRIPTIONS['--exact'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] },
   argType: 'dataKey',
   description: 'Remove an entry',
 };
@@ -233,7 +234,7 @@ const CLI_TREE: Record<string, CommandDef> = {
     description: 'Manage run confirmations',
     subcommands: {
       set: { flags: { '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Require confirmation' },
-      remove: { flags: { '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Remove confirmation' },
+      remove: { flags: { '--exact': FLAG_DESCRIPTIONS['--exact'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Remove confirmation' },
       list: { flags: { '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: null, description: 'List confirmed keys' },
     },
   },
