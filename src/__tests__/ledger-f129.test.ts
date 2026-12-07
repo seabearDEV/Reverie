@@ -163,9 +163,12 @@ function expectMigrated(names: string[]): void {
 
 /** What a command that reaches the global store answers while a legacy file stops the migration and there is no store. */
 const refusal = (name: string, why = 'is not a regular file') =>
-  `The global store is not available: the legacy store file ${at(name)} ${why}, so nothing was migrated, renamed or overwritten. ${name === 'confirm.json'
-    ? 'Repair it, or put a confirm.json that holds every confirmation flag in its place. It is not skipped: migrated without its flags, every entry it flags would run unasked.'
-    : 'Repair it, or move it away and the legacy store is migrated without it.'}`;
+  `The global store is not available: the legacy store file ${at(name)} ${why}, so nothing was migrated, renamed or overwritten. ${WAY_OUT[name] ?? 'Repair it, or move it away and the legacy store is migrated without it.'}`;
+/** A file that holds the confirmation flags is never skipped: "move it away" is no way out for it (#342's review). */
+const WAY_OUT: Record<string, string> = {
+  'confirm.json': 'Repair it, or put a confirm.json that holds every confirmation flag in its place. It is not skipped: migrated without its flags, every entry it flags would run unasked.',
+  'data.json': 'Repair it, or put a data.json that holds the store in its place. It is not skipped: it holds the confirmation flags, and without them every entry they flag would run unasked.',
+};
 /** What a process warns, once, when the file is beside a store directory. */
 const warning = (name: string, why = 'is not a regular file') =>
   `[Reverie] Warning: the legacy store file ${at(name)} ${why}. The store in ${globalStore()} is read as it is: nothing is migrated into a store that exists, and no legacy file was renamed or overwritten. Move the file away to end this warning.`;
@@ -760,4 +763,181 @@ describe('#305 F129: each of the five paths, command by command', () => {
     expect(server.initialized).toBe(true);
     expect(server.replies[0]).toBeDefined();
   }, 120_000);
+});
+
+describe('#305 F138: a legacy migration that does not finish leaves the global store unavailable', () => {
+  /** What every command that reaches the global store answers, up to the reason. */
+  const notMigrated = () => `The global store is not available: the legacy store in ${dataDir} was not migrated, and nothing reads or writes an empty store in its place. Run the command again: another command may have been migrating it. What stopped it: `;
+  const lock = () => at('store.lock');
+  /** The store lock, as a command that is migrating holds it: fresh for the whole test. */
+  const holdLock = (): void => {
+    fs.writeFileSync(lock(), '');
+    const later = new Date(Date.now() + 120_000);
+    fs.utimesSync(lock(), later, later);
+  };
+  /** The same lock, left by a process that died longer ago than a lock stays fresh. */
+  const ageLock = (): void => {
+    const before = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock(), before, before);
+  };
+  /** The unified file of a store whose first stage is done, as a killed migration leaves it. */
+  const unified = (): string => JSON.stringify({ entries: { a: { b: `touch ${ran()}` } }, aliases: { al: 'a.b' }, confirm: { 'a.b': true, 'k.v': true } });
+  const refused = (r: ReturnType<typeof rvr>, what: string): void => {
+    expect(r.status, `${what}: ${r.all}`).toBe(1);
+    expect(r.stderr, what).toStartWith(`✗ ${notMigrated()}`);
+  };
+
+  it('the store lock held by another command: nothing runs, nothing is exported, and no store directory is made', () => {
+    legacyStore('data.json');
+    holdLock();
+    const out = path.join(root, 'out-confirm.json');
+    for (const args of [['run', '-G', 'a.b'], ['run', '-G', 'a.b', '-y'], ['run', 'al', '-y'], ['set', '-G', 'x', '1'], ['get', '-G'], ['data', 'export', 'confirm', '-G', '-o', out]]) {
+      const r = finishes(args);
+      refused(r, args.join(' '));
+      expect(r.stderr, args.join(' ')).toContain('Unable to acquire lock');
+    }
+    const json = JSON.parse(finishes(['--json', 'run', '-G', 'a.b']).stdout) as { ok: boolean; error: { code: string } };
+    expect(json.ok).toBe(false);
+    expect(json.error.code).toBe('IO');
+    expect(fs.existsSync(ran()), 'the flagged entry did not run').toBe(false);
+    expect(fs.existsSync(out), 'no export was written').toBe(false);
+    expectNoStore();
+
+    // Released: the next command migrates the whole store, its flag included.
+    fs.rmSync(lock());
+    expect(ok(['get', '-G', 'a.b']).stdout).toContain('touch');
+    expectMigrated(['data.json']);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('a project entry that only the legacy list flags does not run while that store is not migrated, in any output mode', () => {
+    // Written before the legacy store is there: the write would migrate it.
+    ok(['set', 'k.v', `touch ${ran()}`]);
+    expect(fs.existsSync(globalStore())).toBe(false);
+    fs.writeFileSync(at('data.json'), unified());
+    holdLock();
+    for (const args of [['run', 'k.v'], ['--json', 'run', 'k.v'], ['run', 'k.v', '--json']]) {
+      const r = finishes(args);
+      expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+      expect(r.all, args.join(' ')).toContain('was not migrated');
+    }
+    const byEnv = spawnSync('bun', [CLI, 'run', 'k.v'], { cwd: proj, env: { ...env(), RVR_OUTPUT: 'json' }, input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+    expect(byEnv.status).toBe(1);
+    expect((JSON.parse(byEnv.stdout.toString()) as { error: { code: string } }).error.code).toBe('IO');
+    const server = mcp([['reverie_run', { key: 'k.v' }], ['reverie_run', { key: 'k.v', scope: 'project' }]]);
+    expect(server.status, server.stderr).toBe(0);
+    expect(server.errors).toEqual([true, true]);
+    expect(fs.existsSync(ran()), 'the flagged entry did not run').toBe(false);
+    expectNoStore();
+
+    fs.rmSync(lock());
+    const asked = finishes(['run', 'k.v']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('a migration killed part-way: a write makes no store directory beside the legacy file, and the store migrates whole once the lock is stale', () => {
+    // As the kill leaves it: the unified file, a half-written store.tmp, and the lock.
+    fs.writeFileSync(at('data.json'), unified());
+    fs.mkdirSync(at('store.tmp'));
+    fs.writeFileSync(path.join(at('store.tmp'), 'a.b.json'), '{"value": "tou');
+    holdLock();
+    refused(finishes(['set', '-G', 'x', '1']), 'set -G x 1');
+    refused(finishes(['get', '-G', 'a.b']), 'get -G a.b');
+    expectNoStore();
+    expect(fs.readFileSync(at('data.json'), 'utf8')).toBe(unified());
+
+    ageLock();
+    expect(ok(['get', '-G', 'a.b']).stdout).toContain('touch');
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_aliases.json'), 'utf8'))).toEqual({ al: 'a.b' });
+    expect(fs.existsSync(at('data.json.backup'))).toBe(true);
+    expect(fs.existsSync(at('store.tmp'))).toBe(false);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('one MCP session: refused while the lock is held, and the next call after it is released migrates', async () => {
+    legacyStore('data.json');
+    holdLock();
+    const session = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      for (const [tool, args] of [['reverie_get', { key: 'a.b', scope: 'global' }], ['reverie_run', { key: 'a.b', scope: 'global', force: true }], ['reverie_set', { key: 'x', value: '1', scope: 'global' }]] as [string, Record<string, unknown>][]) {
+        const r = await session.call(tool, args);
+        expect(r.isError, tool).toBe(true);
+        expect(r.content.map(c => c.text).join('\n'), tool).toStartWith(notMigrated());
+      }
+      expect(fs.existsSync(ran())).toBe(false);
+      expectNoStore();
+
+      fs.rmSync(lock());
+      const read = await session.call('reverie_get', { key: 'a.b', scope: 'global' });
+      expect(read.isError).not.toBe(true);
+      expect(read.content[0].text).toContain('touch');
+      expectMigrated(['data.json']);
+      const run = await session.call('reverie_run', { key: 'a.b', scope: 'global' });
+      expect(run.content[0].text).toContain('requires confirmation');
+      expect(fs.existsSync(ran())).toBe(false);
+    } finally {
+      session.close();
+    }
+  }, 60_000);
+
+  // Root writes a directory whatever its mode.
+  it.skipIf(process.getuid?.() === 0)('a data directory that takes no write: the legacy store is not read as an empty one', () => {
+    legacyStore('data.json');
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      for (const args of [['run', '-G', 'a.b'], ['run', '-G', 'a.b', '-y'], ['get', '-G']]) {
+        const r = finishes(args);
+        expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+        // After the standing warning that the directory is not writable.
+        expect(r.stderr, args.join(' ')).toContain(`✗ ${notMigrated()}`);
+      }
+      expect(fs.existsSync(ran()), 'the flagged entry did not run').toBe(false);
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+    expectNoStore();
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)('with no legacy file, a data directory that takes no write is still an empty global store, as before', () => {
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      const r = finishes(['get', '-G']);
+      expect(r.status, r.all).toBe(0);
+      expect(r.all).not.toContain('The global store is not available');
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+  }, 60_000);
+
+  it('the refusal is IO under --json for an import and its preview too, not the import file\'s fault', () => {
+    legacyStore('data.json');
+    fs.writeFileSync(at('confirm.json'), '{"a.b": ');
+    const file = path.join(root, 'imp-all.json');
+    fs.writeFileSync(file, JSON.stringify({ entries: { i: { x: '1' } }, aliases: {}, confirm: {} }));
+    for (const args of [['data', 'import', 'all', file, '-p', '-G'], ['data', 'import', 'all', file, '-G', '--force'], ['data', 'import', 'all', file, '--merge', '-G', '--force']]) {
+      const r = finishes(['--json', ...args]);
+      const json = JSON.parse(r.stdout) as { ok: boolean; error: { code: string; message: string } };
+      expect(json.ok, args.join(' ')).toBe(false);
+      expect(json.error.code, args.join(' ')).toBe('IO');
+      expect(json.error.message, args.join(' ')).toBe(refusal('confirm.json', 'is not valid JSON'));
+    }
+    expectNoStore();
+  }, 60_000);
+
+  it('a data.json that cannot be read: the refusal does not offer to move the file that holds the flags away', () => {
+    fs.writeFileSync(at('data.json'), unified().slice(0, -2));
+    const r = finishes(['run', '-G', 'a.b']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toBe(`✗ ${refusal('data.json', 'is not valid JSON')}\n`);
+    expect(r.stderr).not.toContain('move it away');
+  }, 60_000);
 });

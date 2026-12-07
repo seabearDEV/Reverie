@@ -383,6 +383,8 @@ export async function importData(type: string, file: string, options: ImportOpti
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
         replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed, includesEncrypted);
       } catch (err) {
+        // #305 F129: but not a global store that cannot be opened, which is IO as everywhere.
+        if (err instanceof LegacyMigrationRefusal) throw err;
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
         return;
@@ -403,6 +405,7 @@ export async function importData(type: string, file: string, options: ImportOpti
           if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
           previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         } catch (err) {
+          if (err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: IO, not the file's fault
           printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
           return;
         }

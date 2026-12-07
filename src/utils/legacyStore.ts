@@ -27,22 +27,55 @@ export interface UnreadableLegacyFile {
   why: string;
 }
 
+/** A migration that was tried and did not finish: the data directory, and what stopped it. */
+export interface FailedLegacyMigration {
+  dataDir: string;
+  failure: unknown;
+}
+
 /**
- * The global store cannot be opened: a legacy file cannot be migrated and
- * there is no store directory yet. Its message is the whole story, with the
- * code IO on every surface (isStoreIoError). It carries no `code` of its
- * own: callers take an `E…` code for a write the filesystem refused, and
- * let another store stand in.
+ * The global store cannot be opened: the legacy store cannot be migrated, or
+ * was not (#305 F138), and there is no store directory yet. Its message is
+ * the whole story, with the code IO on every surface (isStoreIoError). It
+ * carries no `code` of its own: callers take an `E…` code for a write the
+ * filesystem refused, and let another store stand in.
  */
 export class LegacyMigrationRefusal extends Error {
-  constructor(file: UnreadableLegacyFile) {
-    // The confirmation list is never skipped, so "move it away" is no way out for it.
-    const wayOut = path.basename(file.path) === 'confirm.json'
-      ? 'Repair it, or put a confirm.json that holds every confirmation flag in its place. It is not skipped: migrated without its flags, every entry it flags would run unasked.'
-      : 'Repair it, or move it away and the legacy store is migrated without it.';
-    super(`The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}`);
+  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration) {
+    super('failure' in cause ? notMigratedMessage(cause) : unreadableMessage(cause));
     this.name = 'LegacyMigrationRefusal';
   }
+}
+
+function unreadableMessage(file: UnreadableLegacyFile): string {
+  // A file that holds the confirmation flags is never skipped, so "move it
+  // away" is no way out for it: the list, and a `data.json`, which holds the
+  // list of a unified store (and cannot say which layout it is when it does
+  // not parse).
+  const name = path.basename(file.path);
+  const wayOut = name === 'confirm.json'
+    ? 'Repair it, or put a confirm.json that holds every confirmation flag in its place. It is not skipped: migrated without its flags, every entry it flags would run unasked.'
+    : name === 'data.json'
+      ? 'Repair it, or put a data.json that holds the store in its place. It is not skipped: it holds the confirmation flags, and without them every entry they flag would run unasked.'
+      : 'Repair it, or move it away and the legacy store is migrated without it.';
+  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}`;
+}
+
+function notMigratedMessage(failed: FailedLegacyMigration): string {
+  const reason = failed.failure instanceof Error ? failed.failure.message : String(failed.failure);
+  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. Run the command again: another command may have been migrating it. What stopped it: ${reason}`;
+}
+
+/** Is one of the legacy files there, whatever it is: a file, a directory, a link to nothing? */
+export function hasLegacyFile(dataDir: string): boolean {
+  return LEGACY_FILES.some(name => {
+    try {
+      fs.lstatSync(path.join(dataDir, name));
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**

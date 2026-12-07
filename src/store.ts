@@ -23,7 +23,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
-import { LegacyMigrationRefusal, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -165,6 +165,11 @@ export interface ScopedStore {
 
 let globalStore: ScopedStore | null = null;
 let migrationDone = false;
+// #305 F138: a global migration that was tried and did not finish, not tried
+// again within this command or MCP call (cleared by rescanStores and
+// clearStoreCaches, as the project store's is, L50). Each try waits the store
+// lock out, and one call reaches the global store several times.
+let globalMigrationRefusal: LegacyMigrationRefusal | null = null;
 
 /** Ensure the v1.10.0 global store directory exists. */
 function ensureGlobalStoreDirExists(): void {
@@ -178,6 +183,7 @@ function ensureGlobalStoreDirExists(): void {
 function getGlobalStore(): ScopedStore {
   if (!globalStore) {
     if (!migrationDone) {
+      if (globalMigrationRefusal) throw globalMigrationRefusal;
       // Two-stage migration chain:
       //   1. Legacy → unified: handles pre-v1.0 data (entries.json + aliases.json + confirm.json)
       //      and the pre-rename data.json format. Produces a unified data.json in the data dir.
@@ -206,23 +212,41 @@ function getGlobalStore(): ScopedStore {
       // the next call looks again, so a long-lived process migrates as soon
       // as the file is dealt with.
       const refused = refusesLegacyMigration();
+      let failure: unknown;
+      let warning: string | undefined;
       try {
         if (!refused) migrateToUnifiedFile();
       } catch (err) {
         debug(`Legacy→unified migration error: ${String(err)}`);
+        failure = err;
       }
       try {
         if (!refused) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
       } catch (err) {
         debug(`Unified→directory migration error (global): ${String(err)}`);
-        // If migration failed and the store directory doesn't exist, the user's
-        // existing data.json would be invisible to the directory store. Warn so
-        // the failure is actionable rather than silently presenting an empty store.
-        if (!fs.existsSync(getGlobalStoreDirPath())) {
+        failure = err;
+        warning = String(err);
+      }
+      if (failure !== undefined && !fs.existsSync(getGlobalStoreDirPath())) {
+        // #305 F138: a migration that did not finish, for any reason (the
+        // lock another command's migration holds, a directory that takes no
+        // write, a process killed part-way), leaves the legacy store as the
+        // user's store. This went on with an empty one: an entry the legacy
+        // list flagged ran unasked, and the first write made a store
+        // directory, beside which the next command renamed the legacy files
+        // aside unmigrated. It throws as the refusal above does, with
+        // nothing latched, so the next call tries the migration again.
+        if (hasLegacyFile(getDataDirectory())) {
+          globalMigrationRefusal = new LegacyMigrationRefusal({ dataDir: getDataDirectory(), failure });
+          throw globalMigrationRefusal;
+        }
+        // With no legacy file there is nothing to lose (a new install whose
+        // data directory takes no write): the store is empty, and says why.
+        if (warning !== undefined) {
           console.warn(
             `[Reverie] Warning: store migration failed and no store directory was created. ` +
             `Your existing data may be inaccessible until migration succeeds. ` +
-            `Error: ${String(err)}`
+            `Error: ${warning}`
           );
         }
       }
@@ -771,6 +795,7 @@ export function clearStoreCaches(): void {
   projectStore = null;
   projectStoreDirPath = null;
   legacyMigrationFailed = null;
+  globalMigrationRefusal = null;
   migrationDone = false;
   clearProjectFileCache();
 }
@@ -791,6 +816,7 @@ export function clearStoreCaches(): void {
  */
 export function rescanStores(): void {
   legacyMigrationFailed = null;   // #305 L50: one try per call
+  globalMigrationRefusal = null;  // #305 F138: and one of the global store's
   for (const store of [globalStore, projectStore]) {
     if (!store) continue;
     store.clear();
