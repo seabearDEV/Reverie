@@ -17,6 +17,8 @@ export interface GetOptions {
   passwordFile?: string | undefined;
   /** The name as typed, when the caller resolved its alias already (#305 L42). */
   typedName?: string | undefined;
+  /** `--exact` (#341): the name was read as the key itself, through no alias. */
+  exact?: boolean | undefined;
 }
 
 export interface SearchOptions {

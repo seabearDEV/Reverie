@@ -209,7 +209,7 @@ describe('an entry both branches wrote', () => {
     const t = rvr(['resolve', 'arch.store', '--keep', 'ours']);
     expect(t.status).toBe(0);
     expect(t.stdout).toBe(`✓ Kept ours (HEAD) of 'arch.store' in the project store. The other side, theirs (feat), is a note in its thread: `
-      + `\`${BIN} get arch.store\` shows it. Mark the file resolved: \`git add .reverie/arch.store.json .reverie/_replies\`.\n`);
+      + `\`${BIN} get --exact arch.store\` shows it. Mark the file resolved: \`git add .reverie/arch.store.json .reverie/_replies\`.\n`);
     expect(read('arch.store.json')).toBe(serializeEntryWrapper({ value: 'main value\nsecond line', meta: { created: T0, updated: T0 + 2 * HOUR } }));
   });
 
@@ -805,7 +805,7 @@ describe('the commands the hints print run as printed', () => {
     // The resolve the hint names, with --keep, then the git add its success line names.
     const kept = sh(`${commands(hint)[0]} --keep ours`, proj);
     expect(kept.status).toBe(0);
-    expect(kept.stdout).toContain(`\`${BIN} get 'a b;echo x.c'\` shows it`);
+    expect(kept.stdout).toContain(`\`${BIN} get --exact 'a b;echo x.c'\` shows it`);
     const add = commands(kept.stdout).find(c => c.startsWith('git add'))!;
     expect(add).toBe("git add '.reverie/a b;echo x.c.json' .reverie/_replies");
     const added = sh(add, proj);
@@ -841,7 +841,7 @@ describe('the commands the hints print run as printed', () => {
       const kept = inShell(shells[shells.length - 1], keep);
       expect(kept.status, kept.stderr).toBe(0);
       const get = commands(kept.stdout).find(c => c.startsWith(`${BIN} get`))!;
-      expect(get).toBe(`${BIN} get ${word}`);
+      expect(get).toBe(`${BIN} get --exact ${word}`);
       runs(get);
     }
     // An invalid file's removal.
@@ -1134,7 +1134,7 @@ describe('the global store', () => {
     const t = rvr(['resolve', '-G', 'gk', '--keep', 'theirs']);
     expect(t.status).toBe(0);
     // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
-    expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G gk\` shows it. `
+    expect(t.stdout).toBe(`✓ Kept theirs (feat) of 'gk' in the global store. The other side, ours (HEAD), is a note in its thread: \`${BIN} get -G --exact gk\` shows it. `
       + `Mark the file resolved: \`git -C ${g} add ./gk.json ./_replies\`.\n`);
     expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(serializeEntryWrapper({ value: 'b', meta: { created: T0, updated: T0 + HOUR } }));
     // The bootstrap's `git -C` runs as printed, the file named in it.

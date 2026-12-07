@@ -17,7 +17,7 @@ import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
 import {
-  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, keyCommand, rmCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
+  StoreFileChangedError, StoreUnreadableError, displayPath, getCommand, gitCommand, keyCommand, rmCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
 } from '../utils/unreadable';
 
 export interface ResolveOptions {
@@ -172,7 +172,7 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
     if (written !== undefined) {
       const other: Side = side === 'ours' ? 'theirs' : 'ours';
       warn(`${sideName(c, side)} of '${c.key}' was written before the error below${written.note !== undefined
-        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it` : ''}. `
+        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${getCommand(scopeFlag(c), c.key)}\` shows it` : ''}. `
         + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? gitAddWithNote(c) : gitAdd(c)}.`);
     }
     throw replyWriteError(err, c);
@@ -182,7 +182,7 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
   const result: Record<string, unknown> = { key: outcome.key, store: outcome.store, kept: side };
   if (outcome.note) result.note = { file: outcome.note.file, by: outcome.note.by, created: new Date(outcome.note.created).toISOString() };
   const said = outcome.note
-    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it.`
+    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${getCommand(scopeFlag(c), c.key)}\` shows it.`
     : 'Both sides held the same value, so no note was needed.';
   // The note is a new file under `_replies/`: committed with the post, or it stays on this clone.
   const add = outcome.note ? gitAddWithNote(c) : gitAdd(c);

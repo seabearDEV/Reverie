@@ -105,8 +105,9 @@ reverie.hook('preAction', (_thisCommand, actionCommand) => {
  * into it, so it cannot reach a global entry through one.
  *
  * #341: with `--exact` the name is the key itself: no alias is looked up and
- * no trailing colon dropped. The hints print it for `set`, `rm` and `confirm
- * remove`, whose printed key must stay the entry the hint was about.
+ * no trailing colon dropped. The hints print it for `set`, `rm`, `confirm
+ * remove`, `confirm set` and `get`, whose printed key must stay the entry the
+ * hint was about.
  */
 function resolveTyped(name: string, scope: 'global' | undefined, exact = false): string {
   return resolveTypedName(name, scope, exact).key;
@@ -314,10 +315,17 @@ reverie
   .option('-j, --json', 'Output as JSON (for scripting)')
   .option('-G, --global', 'Target global data store')
   .option('-A, --all', 'Show entries from all scopes (project + global)')
-  .action(async (key: string | undefined, options: { tree?: boolean, plain?: boolean, source?: boolean, decrypt?: boolean, copy?: boolean, aliases?: boolean, values?: boolean, depth?: number, json?: boolean, global?: boolean, all?: boolean, passwordFile?: string }) => {
+  .option('--exact', EXACT_HELP)
+  .action(async (key: string | undefined, options: { tree?: boolean, plain?: boolean, source?: boolean, decrypt?: boolean, copy?: boolean, aliases?: boolean, values?: boolean, depth?: number, json?: boolean, global?: boolean, all?: boolean, passwordFile?: string, exact?: boolean }) => {
+    // #341: --exact says how a name is read, and a listing has none.
+    if (options.exact && !key) {
+      printError('--exact names an entry by its key: give the key.', 'INVALID_INPUT');
+      process.exitCode = 1;
+      return;
+    }
     if (options.aliases) console.error(color.yellow('Deprecation: use `alias list` instead of `get -a`.'));
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedKey = key ? resolveTyped(key, scope) : undefined;
+    const resolvedKey = key ? resolveTyped(key, scope, options.exact) : undefined;
     await withCliInstrumentation(
       { tool: 'reverie_get', key: resolvedKey, rawKey: key, scope, params: { key: key ?? '' } },
       () => withPager(() => commands.getEntry(resolvedKey ?? key, { ...options, typedName: key }))
@@ -615,10 +623,11 @@ const confirmCommand = reverie
 confirmCommand
   .command('set <key>')
   .description('Require confirmation before running this key')
+  .option('--exact', EXACT_HELP)
   .option('-G, --global', 'Target global data store')
-  .action(async (key: string, options: { global?: boolean }) => {
+  .action(async (key: string, options: { global?: boolean, exact?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedKey = resolveTyped(key, scope);
+    const resolvedKey = resolveTyped(key, scope, options.exact);
     await withCliInstrumentation(
       { tool: 'reverie_confirm_set', key: resolvedKey, rawKey: key, keyResolved: true, scope, params: { key: resolvedKey } },
       () => {

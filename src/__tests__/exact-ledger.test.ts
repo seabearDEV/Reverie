@@ -226,8 +226,57 @@ describe('#341: --exact reads the name as the key itself', () => {
     expect(fs.existsSync(entry(dir, 'a'))).toBe(false);
   });
 
-  it('--help names it on set, rm and confirm remove', () => {
-    for (const args of [['set'], ['rm'], ['confirm', 'remove']]) expect(ok([...args, '--help']).stdout, args.join(' ')).toContain('--exact');
+  // #305 F133: the two other commands a hint names for a key.
+  it.each(SCOPES)('get, in the %s store: shows the entry of that name, never an alias\'s target', where => {
+    const dir = dirOf(where);
+    ok(['set', ...G(where), 'oth', 'OTH value']);
+    ok(['set', ...G(where), 'Dxp', 'DXP value']);
+    aliases(dir, { Dxp: 'oth' });
+    // As any typed name it is the alias, and get says the entry cannot be reached by it.
+    const typed = ok(['get', ...G(where), 'Dxp']);
+    expect(typed.stdout).toContain('OTH value');
+    expect(typed.all).toContain('An alias is looked up before an entry');
+    const exact = ok(['get', ...G(where), '--exact', 'Dxp']);
+    expect(exact.stdout).toContain('DXP value');
+    expect(exact.all).not.toContain('OTH value');
+    // No alias stood in front of the name, so nothing is said of one.
+    expect(exact.all).not.toContain('alias');
+    const json = JSON.parse(ok(['--json', 'get', ...G(where), '--exact', 'Dxp']).stdout) as { result: unknown; warnings?: unknown[] };
+    expect(json.result).toEqual({ Dxp: 'DXP value' });
+    expect(json.warnings ?? []).toEqual([]);
+  });
+
+  it.each(SCOPES)('confirm set, in the %s list: flags the entry of that name, never an alias\'s target', where => {
+    const dir = dirOf(where);
+    ok(['set', ...G(where), 'oth', 'echo oth']);
+    ok(['set', ...G(where), 'Dxp', 'echo dxp']);
+    aliases(dir, { Dxp: 'oth' });
+    ok(['confirm', 'set', ...G(where), '--exact', 'Dxp']);
+    expect(flags(dir)).toEqual({ Dxp: true });
+    // Without it the name is the alias, as before.
+    ok(['confirm', 'set', ...G(where), 'Dxp']);
+    expect(flags(dir)).toEqual({ Dxp: true, oth: true });
+  });
+
+  it('get and confirm set: a trailing colon is part of the key', () => {
+    const dir = store();
+    ok(['set', 'xk', 'echo plain']);
+    fs.writeFileSync(entry(dir, 'xk:'), '{"value": "echo colon"}');
+    expect(ok(['get', '--exact', 'xk:']).stdout).toContain('echo colon');
+    expect(ok(['get', 'xk:']).stdout).toContain('echo plain');
+    ok(['confirm', 'set', '--exact', 'xk:']);
+    expect(flags(dir)).toEqual({ 'xk:': true });
+  });
+
+  it('get --exact with no key is refused: a listing reads no name', () => {
+    ok(['set', 'k', 'v']);
+    const r = rvr(['--json', 'get', '--exact']);
+    expect(r.status).toBe(1);
+    expect((JSON.parse(r.stdout) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
+  });
+
+  it('--help names it on set, rm, confirm remove, confirm set and get', () => {
+    for (const args of [['set'], ['rm'], ['confirm', 'remove'], ['confirm', 'set'], ['get']]) expect(ok([...args, '--help']).stdout, args.join(' ')).toContain('--exact');
   });
 });
 
@@ -452,32 +501,33 @@ describe('#305 F127: the rm and set a hint names act on the key they name', () =
     expect(snapshot(dir, 'oth')).toEqual(oth);
   }, 30_000);
 
-  // The recipe `stale` prints reads a key with `get`, which has no --exact,
-  // so its `set` has none either: both steps name one entry. With --exact on
-  // the set alone, an alias of a listed key's name made `get` show the
-  // alias's entry while the set rewrote the listed one and folded replies
-  // the reader never saw.
-  it('stale\'s recipe reads and rewrites one entry, also where an alias has a listed key\'s name', () => {
+  // The recipe `stale` prints reads a listed key and rewrites it: both steps
+  // carry --exact (#305 F133), so both name that entry. With --exact on the
+  // set alone, an alias of a listed key's name made `get` show the alias's
+  // entry while the set rewrote the listed one and folded replies the reader
+  // never saw; with it on neither, both steps acted on the alias's entry.
+  it('stale\'s recipe reads and rewrites the listed entry, also where an alias has its name', () => {
     const dir = store();
     ok(['set', 'arch.k', 'K value']);
     for (let i = 0; i < 5; i++) ok(['reply', 'arch.k', `k reply ${i}`]);
     ok(['set', 'arch.oth', 'OTH value']);
     ok(['reply', 'arch.oth', 'oth reply']);
     aliases(dir, { 'arch.k': 'arch.oth' });
-    const listed = { file: fs.readFileSync(entry(dir, 'arch.k'), 'utf8'), thread: thread(dir, 'arch.k') };
+    const oth = { file: fs.readFileSync(entry(dir, 'arch.oth'), 'utf8'), thread: thread(dir, 'arch.oth') };
     const recipe = commands(rvr(['stale']).all);
-    expect(recipe).toEqual([`${BIN} get <key>`, `${BIN} set <key> <value> --fold`]);
+    expect(recipe).toEqual([`${BIN} get --exact <key>`, `${BIN} set --exact <key> <value> --fold`]);
     const [get, set] = recipe.map(c => sh(c.replace('<key>', 'arch.k').replace('<value>', 'NEW')));
-    // What `get` showed is what the set rewrote and folded.
-    expect(get.all).toContain('OTH value');
-    expect(get.all).toContain('oth reply');
-    expect(get.all).not.toContain('k reply');
+    // What `get` showed is the listed entry, and it is what the set rewrote and folded.
+    expect(get.all).toContain('K value');
+    expect(get.all).toContain('k reply 4');
+    expect(get.all).not.toContain('OTH value');
+    expect(get.all).not.toContain('oth reply');
     expect(set.status, set.all).toBe(0);
-    expect(value(dir, 'arch.oth')).toBe('NEW');
-    expect(thread(dir, 'arch.oth')).toHaveLength(0);
-    // The listed entry and its five replies are as they were.
-    expect(fs.readFileSync(entry(dir, 'arch.k'), 'utf8')).toBe(listed.file);
-    expect(thread(dir, 'arch.k')).toEqual(listed.thread);
+    expect(value(dir, 'arch.k')).toBe('NEW');
+    expect(thread(dir, 'arch.k')).toHaveLength(0);
+    // The alias's entry and its reply are as they were.
+    expect(fs.readFileSync(entry(dir, 'arch.oth'), 'utf8')).toBe(oth.file);
+    expect(thread(dir, 'arch.oth')).toEqual(oth.thread);
   }, 30_000);
 
   it('the fold note `get` prints names the entry it showed, reached through an alias or not', () => {
@@ -500,6 +550,59 @@ describe('#305 F127: the rm and set a hint names act on the key they name', () =
     const text = (await mcp('reverie_get', { key: 'Dxp' })).join('\n');
     expect(keyed(text)).toEqual([`${BIN} rm --exact Dxp`]);
   });
+});
+
+describe('#305 F133: the confirm set and get a hint names act on the key they name', () => {
+  /** The `confirm set` and `get` among the commands `text` names. */
+  const named = (text: string, verb: string) => [...new Set(commands(text).filter(c => c.startsWith(`${BIN} ${verb} `)))];
+
+  it.each(WHEN)('a flag kept in the project\'s list while the global list cannot be read, an alias of its name %s the hint', when => {
+    const dir = globalStore();
+    const list = path.join(dir, '_confirm.json');
+    // Stored only in the global store, so its flag belongs in the global list (#256).
+    ok(['set', '-G', 'Dxp', 'echo dxp']);
+    ok(['set', '-G', 'oth', 'echo oth']);
+    fs.writeFileSync(list, '{"x": ');
+    if (when === 'before') aliases(dir, { Dxp: 'oth' });
+    const kept = ok(['confirm', 'set', '--exact', 'Dxp']);
+    expect(flags(store())).toEqual({ Dxp: true });
+    const cmds = named(kept.all, 'confirm set');
+    expect(cmds).toEqual([`${BIN} confirm set -G --exact Dxp`]);
+    // The list is repaired, and the command run as printed.
+    fs.writeFileSync(list, '{}');
+    if (when === 'after') aliases(dir, { Dxp: 'oth' });
+    const [set] = runAll(cmds);
+    expect(set.status, set.all).toBe(0);
+    // The key the note was about is listed there, and the alias's entry is not flagged in its place.
+    expect(flags(dir)).toEqual({ Dxp: true });
+  }, 30_000);
+
+  it.each(WHEN)('resolve --keep: the get it names shows the entry it kept and the note beside it, an alias of its name %s the hint', when => {
+    const dir = store();
+    const git = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: proj, env: env() });
+    ok(['set', 'oth', 'OTH value']);
+    ok(['set', 'Dxp', 'base']);
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'theirs');
+    ok(['set', '-f', 'Dxp', 'THEIR value']);
+    git('commit', '-qam', 'theirs');
+    git('checkout', '-q', 'main');
+    ok(['set', '-f', 'Dxp', 'OUR value']);
+    git('commit', '-qam', 'ours');
+    expect(git('merge', 'theirs').status).toBe(1);
+    if (when === 'before') aliases(dir, { Dxp: 'oth' });
+    const kept = ok(['resolve', 'Dxp', '--keep', 'ours']);
+    const cmds = named(kept.all, 'get');
+    expect(cmds).toEqual([`${BIN} get --exact Dxp`]);
+    if (when === 'after') aliases(dir, { Dxp: 'oth' });
+    const [get] = runAll(cmds);
+    expect(get.status, get.all).toBe(0);
+    expect(get.all).toContain('OUR value');
+    expect(get.all).toContain('THEIR value');
+    expect(get.all).not.toContain('OTH value');
+  }, 30_000);
 });
 
 describe('#305 F128: a confirmation list holding anything but true is not read as a list, and every run asks', () => {

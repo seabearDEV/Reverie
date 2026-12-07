@@ -346,7 +346,7 @@ describe('only the conflict that was read is replaced', () => {
     // The store is a repository of its own, the cwd outside it: `git -C` (#305 F51).
     const p = file('k.json');
     expect(said[0]).toBe(`warning: ours (HEAD) of 'k' was written before the error below, and the other side, theirs (feat), stays a note in its thread: `
-      + `\`${getBinaryName()} get -G k\` shows it. Once the error is dealt with, mark the file resolved: \`git -C ${path.dirname(p)} add ./k.json ./_replies\`.`);
+      + `\`${getBinaryName()} get -G --exact k\` shows it. Once the error is dealt with, mark the file resolved: \`git -C ${path.dirname(p)} add ./k.json ./_replies\`.`);
     expect(said.slice(1).join('\n')).toMatch(/_epoch\.json.*ENOSPC/);
     expect(process.exitCode).toBe(1);
   });

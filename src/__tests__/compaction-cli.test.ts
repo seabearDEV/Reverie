@@ -205,7 +205,7 @@ describe('a thread in the global store names the global scope (review of #331, R
     expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
     await globalReplies('tools.git', 5);
     expect(rvr(['get', 'tools.git'], '', outside).stdout).toMatch(/ set -G --exact tools\.git <value> --fold`\.\n$/);
-    expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G <key>`.* set -G <key> <value> --fold`\.\n/);
+    expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G --exact <key>`.* set -G --exact <key> <value> --fold`\.\n/);
 
     const s = await (session = await openMcpSession({ cwd: outside, env: env() }));
     expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);

@@ -80,6 +80,7 @@ List keys or retrieve entries (-v for values). Short form: `g`.
 | `-j, --json` | Output as JSON (for scripting) |
 | `-G, --global` | Target global data store |
 | `-A, --all` | Show entries from all scopes (project + global) |
+| `--exact` | The name is the key itself: no alias is looked up, no trailing colon dropped |
 
 ## run
 
@@ -275,6 +276,7 @@ Require confirmation before running this key.
 
 | Option | Description |
 |---|---|
+| `--exact` | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `-G, --global` | Target global data store |
 
 ### confirm remove

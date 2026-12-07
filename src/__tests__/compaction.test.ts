@@ -280,9 +280,9 @@ describe('a store on disk', () => {
       const proj = [d('a', 'project')];
       const glob = [d('a', 'global'), d('b', 'global')];
       const mixed = [d('a', 'project'), d('b', 'global')];
-      expect(dueFoldHint(proj, 'cli')).toMatch(/get <key>`.* set <key> <value> --fold`\.$/);
-      expect(dueFoldHint(glob, 'cli')).toMatch(/get -G <key>`.* set -G <key> <value> --fold`\.$/);
-      expect(dueFoldHint(mixed, 'cli')).toMatch(/ set <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
+      expect(dueFoldHint(proj, 'cli')).toMatch(/get --exact <key>`.* set --exact <key> <value> --fold`\.$/);
+      expect(dueFoldHint(glob, 'cli')).toMatch(/get -G --exact <key>`.* set -G --exact <key> <value> --fold`\.$/);
+      expect(dueFoldHint(mixed, 'cli')).toMatch(/ set --exact <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
       expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.');
       expect(dueFoldHint(glob, 'mcp')).toContain('reverie_get it with scope "global"');
       expect(dueFoldHint(glob, 'mcp')).toEndWith('reverie_set it with fold: true and scope "global".');

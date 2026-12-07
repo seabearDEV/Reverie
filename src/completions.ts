@@ -113,6 +113,7 @@ const getDef: CommandDef = {
     '--json': FLAG_DESCRIPTIONS['--json'], '-j': FLAG_DESCRIPTIONS['-j'],
     '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'],
     '--all': FLAG_DESCRIPTIONS['--all'], '-A': FLAG_DESCRIPTIONS['-A'],
+    '--exact': FLAG_DESCRIPTIONS['--exact'],
   },
   argType: 'dataKeyWithNamespaces',
   description: 'List keys or retrieve entries',
@@ -233,7 +234,7 @@ const CLI_TREE: Record<string, CommandDef> = {
     argType: null,
     description: 'Manage run confirmations',
     subcommands: {
-      set: { flags: { '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Require confirmation' },
+      set: { flags: { '--exact': FLAG_DESCRIPTIONS['--exact'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Require confirmation' },
       remove: { flags: { '--exact': FLAG_DESCRIPTIONS['--exact'], '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: 'dataKey', description: 'Remove confirmation' },
       list: { flags: { '--global': FLAG_DESCRIPTIONS['--global'], '-G': FLAG_DESCRIPTIONS['-G'] }, argType: null, description: 'List confirmed keys' },
     },

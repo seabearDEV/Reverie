@@ -95,13 +95,13 @@ export function keyCommand(cmd: string, key: string, opts = '', rest = ''): stri
 }
 
 /**
- * #341 (#305 F126, F127): the flag a hint's `set`, `rm` and `confirm remove`
- * carry. The key such a command names came from the store (a file's name, a
- * list's key). Read as any typed name it goes through the aliases, and loses
+ * #341 (#305 F126, F127, F133): the flag a hint's `set`, `rm`, `confirm
+ * remove`, `confirm set` and `get` carry. The key such a command names came
+ * from the store (a file's name, a list's key). Read as any typed name it goes through the aliases, and loses
  * one trailing colon: with an alias of that name, there when the hint was
  * printed or brought in since by a merge or a repaired map, the command
- * deleted, overwrote or ungated the alias's target. With `--exact` the name
- * is the key itself.
+ * deleted, overwrote, ungated, flagged or showed the alias's target. With
+ * `--exact` the name is the key itself.
  */
 const EXACT = ' --exact';
 
@@ -117,12 +117,25 @@ export function setCommand(scope: string, key: string, opts = ''): string {
 
 /**
  * setCommand for any one of `keys`, `<key>` standing for it: with --single
- * when one of them holds `=` (#305 F116). `exact: false` for a recipe whose
- * other step reads the key with a command that has no `--exact`: both steps
- * have to name one entry (dueFoldHint).
+ * when one of them holds `=` (#305 F116).
  */
-export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = '', exact = true): string {
-  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''}${exact ? EXACT : ''} <key> <value>${opts}`;
+export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = ''): string {
+  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''}${EXACT} <key> <value>${opts}`;
+}
+
+/** `<bin> get<scope> --exact <key>` as a command that runs, and shows that key (#341, #305 F133). `scope` is ` -G` or ''. */
+export function getCommand(scope: string, key: string): string {
+  return keyCommand(`${getBinaryName()} get${scope}${EXACT}`, key);
+}
+
+/** getCommand for a key the reader fills in. */
+export function getAnyCommand(scope: string): string {
+  return `${getBinaryName()} get${scope}${EXACT} <key>`;
+}
+
+/** `<bin> confirm set<scope> --exact <key>` as a command that runs, and flags the entry of that key (#341, #305 F133). */
+export function confirmSetCommand(scope: string, key: string): string {
+  return keyCommand(`${getBinaryName()} confirm set${scope}${EXACT}`, key);
 }
 
 /** `<bin> rm<scope> --exact <key>` as a command that runs, and removes that key (#341). `scope` is ` -G` or ''. */

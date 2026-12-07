@@ -19,7 +19,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, confirmSetCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -660,7 +660,7 @@ export function flagEntry(key: string, scope?: Scope): { message: string; warnin
       : undefined;
   const warning = why === undefined ? undefined
     : `${why}, so the flag is in this project's list: it applies only in this project, and a global rename run from another project will not carry it. `
-      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${keyCommand(`${getBinaryName()} confirm set -G`, set.key)}\` lists it there.`;
+      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${confirmSetCommand(' -G', set.key)}\` lists it there.`;
   return {
     message: `${named} now requires confirmation to run.${where}${alsoListed}`,
     ...(warning ? { warning } : {}),
@@ -1209,7 +1209,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     const found = getValueWithStore(key, lookupScope);
     const val = found?.value;
     // #305 L42: said also when the alias's target is missing, while the entry it hides is there.
-    warnAliasOverEntry(options.typedName ?? key, lookupScope);
+    // Not with --exact (#341): the name was read as the key, and no alias stood in front of it.
+    if (!options.exact) warnAliasOverEntry(options.typedName ?? key, lookupScope);
     if (found === undefined || val === undefined) {
       // #305 L13: the name may be an alias in a map that cannot be read.
       const maps = unreadableAliasMapsFor(lookupScope);
@@ -1280,7 +1281,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
   const found = getValueWithStore(key, lookupScope);
   const value = found?.value;
   // #305 L42, as above.
-  warnAliasOverEntry(options.typedName ?? key, lookupScope);
+  if (!options.exact) warnAliasOverEntry(options.typedName ?? key, lookupScope);
 
   if (found === undefined || value === undefined) {
     // #305 L13, as above.
