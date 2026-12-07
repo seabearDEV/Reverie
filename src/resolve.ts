@@ -714,12 +714,18 @@ function flagLines(raw: string): Record<string, string> {
   return flags;
 }
 
-/** One line per clash, for the refusal and the listing. */
+/**
+ * One line per clash, for the refusal and the listing. #305 F131: a side's
+ * alias names and targets are whatever its file gave, so one holding a
+ * control character is spelled `$'…'` in text (quotedName); JSON output
+ * names it as it is.
+ */
 export function describeClash(c: AliasClash): string {
-  const at = (t: string | undefined): string => (t === undefined ? 'removed it' : `points at '${t}'`);
+  const at = (t: string | undefined): string => (t === undefined ? 'removed it' : `points at ${quotedName(t)}`);
+  const names = (list: string[]): string => list.map(n => quotedName(n)).join(', ');
   return c.kind === 'name'
-    ? `alias '${c.name}': ours ${at(c.ours)}, theirs ${at(c.theirs)}`
-    : `entry '${c.target}': ours calls it ${c.ours.map(n => `'${n}'`).join(', ')}, theirs ${c.theirs.map(n => `'${n}'`).join(', ')}`;
+    ? `alias ${quotedName(c.name)}: ours ${at(c.ours)}, theirs ${at(c.theirs)}`
+    : `entry ${quotedName(c.target)}: ours calls it ${names(c.ours)}, theirs ${names(c.theirs)}`;
 }
 
 function clashMessage(conflict: SidecarConflict): string {

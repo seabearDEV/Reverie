@@ -20,6 +20,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession, type McpSession } from './helpers/mcpSession';
+import { serializeEntryWrapper } from '../utils/directoryStore';
 
 const CLI = path.resolve('dist/index.js');
 const SLOW_TEST_MS = 60_000;
@@ -234,5 +235,84 @@ describe('#305 F131: the audit log prints no terminal control', () => {
     clean(await mcp('reverie_audit', { include_test: true, detailed: true }), [...shows, `alias->${K_NAME_SH}`], 'reverie_audit, detailed');
     clean(await mcp('reverie_audit', { include_test: true, key: 'k.v', writes_only: true }), [`  - first\n${VALUE_LINE2}\n`], 'reverie_audit, a key');
     clean(await mcpInJsonMode('reverie_audit', { include_test: true, detailed: true }), [...shows, `alias->${K_NAME_SH}`], 'reverie_audit, a server in JSON mode');
+  }, SLOW_TEST_MS);
+});
+
+describe('#305 F131: resolve prints no terminal control', () => {
+  /** 2026-08-28 23:30:07.123 UTC. */
+  const T0 = Date.UTC(2026, 7, 28, 23, 30, 7, 123);
+  const entry = (value: string, updated: number) => `${serializeEntryWrapper({ value, meta: { created: T0, updated } }).trimEnd()}\n`;
+  const put = (key: string, value: string, updated: number) => { fs.writeFileSync(path.join(store(), `${key}.json`), entry(value, updated)); };
+  const aliases = (map: Record<string, string>) => { fs.writeFileSync(path.join(store(), '_aliases.json'), `${JSON.stringify(map, null, 2)}\n`); };
+  const git = (args: string[], allowFail = false): void => {
+    const r = spawnSync('git', ['-c', 'user.email=git@example.com', '-c', 'user.name=Git', ...args], { cwd: proj, env: env() });
+    if (r.status !== 0 && !allowFail) throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`);
+  };
+
+  /** `main` merging `feat`, each having changed what `base` wrote: git leaves the conflicts. */
+  function merge(base: () => void, feat: () => void, main: () => void): void {
+    git(['init', '-q', '-b', 'main']);
+    base();
+    git(['add', '-A']);
+    git(['commit', '-qm', 'base']);
+    git(['checkout', '-qb', 'feat']);
+    feat();
+    git(['add', '-A']);
+    git(['commit', '-qm', 'feat']);
+    git(['checkout', '-q', 'main']);
+    main();
+    git(['add', '-A']);
+    git(['commit', '-qm', 'main']);
+    git(['merge', 'feat'], true);
+  }
+
+  const entryWorld = () => merge(
+    () => put('arch.store', 'base value', T0),
+    () => put('arch.store', `theirs ${VALUE}`, T0 + 1000),
+    () => put('arch.store', `ours ${VALUE}`, T0 + 2000),
+  );
+
+  it('both sides of an entry are shown spelled; --json gives each value exactly', () => {
+    entryWorld();
+    const shown = ok(['resolve', 'arch.store']);
+    clean(shown.all, [`  ours (HEAD), updated 2026-08-28 23:30Z:\n    ours first\n    ${VALUE_LINE2}\n`, `    theirs first\n    ${VALUE_LINE2}\n`], 'resolve arch.store');
+    const sides = (json(['resolve', 'arch.store']).result as { sides: Record<'ours' | 'theirs', { value: string }> }).sides;
+    expect(sides.ours.value).toBe(`ours ${VALUE}`);
+    expect(sides.theirs.value).toBe(`theirs ${VALUE}`);
+  }, SLOW_TEST_MS);
+
+  it('--keep: the side not kept is a note that get shows spelled, get --json exactly, and the log spells the kept side', () => {
+    entryWorld();
+    clean(ok(['resolve', 'arch.store', '--keep', 'ours']).all, ["Kept ours (HEAD) of 'arch.store'"], 'resolve --keep');
+    clean(ok(['get', 'arch.store']).all, [`arch.store:\n  ours first\n  ${VALUE_LINE2}\n`, `(note): theirs first\n  ${VALUE_LINE2}\n  [the side`], 'get, after resolve');
+    const got = json(['get', 'arch.store']).result as { 'arch.store': string; _replies: { text: string }[] };
+    expect(got['arch.store']).toBe(`ours ${VALUE}`);
+    expect(got._replies[0].text.startsWith(`theirs ${VALUE}\n[the side `)).toBe(true);
+    clean(ok(['audit', 'arch.store', '--include-test']).all, [`+ ours first\n${VALUE_LINE2}\n`], 'audit, after resolve');
+  }, SLOW_TEST_MS);
+
+  it('outside a git work tree a side\'s label is the file\'s text: spelled, and in --json as it is', () => {
+    fs.writeFileSync(path.join(store(), 'm.k.json'), `<<<<<<< ${NAME}\n${entry(`ours ${VALUE}`, T0)}=======\n${entry(`theirs ${VALUE}`, T0 + 1000)}>>>>>>> ${NAME}\n`);
+    clean(ok(['resolve', 'm.k']).all, [`  ours (${NAME_SH}), updated 2026-08-28 23:30Z:\n    ours first\n    ${VALUE_LINE2}\n`, `  theirs (${NAME_SH}), updated`], 'resolve m.k');
+    const sides = (json(['resolve', 'm.k']).result as { sides: Record<'ours' | 'theirs', { label: string; value: string }> }).sides;
+    expect(sides.ours).toMatchObject({ label: NAME, value: `ours ${VALUE}` });
+    expect(sides.theirs).toMatchObject({ label: NAME, value: `theirs ${VALUE}` });
+  }, SLOW_TEST_MS);
+
+  it('an alias map: a clash and the merge name a side\'s aliases and targets spelled; --json as they are', () => {
+    merge(
+      () => aliases({ a1: 'x.one' }),
+      () => aliases({ a1: `x.${NAME}`, [`t${NAME}`]: 'x.two' }),
+      () => aliases({ a1: `y.${NAME}`, [`o${NAME}`]: 'x.two' }),
+    );
+    const spelled = (lead: string) => `$'${lead}${NAME_SH.slice(2)}`;
+    const refused = rvr(['resolve', '_aliases']);
+    expect(refused.status).toBe(1);
+    clean(refused.all, [
+      `alias 'a1': ours points at ${spelled('y.')}, theirs points at ${spelled('x.')}`,
+      `entry 'x.two': ours calls it ${spelled('o')}, theirs ${spelled('t')}`,
+    ], 'resolve _aliases');
+    expect(json(['resolve', '_aliases']).error?.message).toContain(`alias 'a1': ours points at 'y.${NAME}', theirs points at 'x.${NAME}'; entry 'x.two': ours calls it 'o${NAME}', theirs 't${NAME}'`);
+    clean(ok(['resolve', '_aliases', '--keep', 'theirs']).all, [`left out of ours (HEAD): 'a1', ${spelled('o')}.`], 'resolve _aliases --keep');
   }, SLOW_TEST_MS);
 });
