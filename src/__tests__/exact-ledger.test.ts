@@ -205,6 +205,27 @@ describe('#341: --exact reads the name as the key itself', () => {
     expect(JSON.parse(fs.readFileSync(path.join(store(), '_aliases.json'), 'utf8'))).toEqual({ al: 'oth' });
   });
 
+  // #341's points to settle: set --exact beside set's other ways to name a key.
+  it('set --exact with -a, a batch of pairs and --single: each key is the key itself', () => {
+    const dir = store();
+    ok(['set', 'oth', 'v']);
+    aliases(dir, { al: 'oth' });
+    // -a: the key is exact, and the alias is made for it as without the flag.
+    ok(['set', '--exact', 'new', 'v', '-a', 'nw']);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, '_aliases.json'), 'utf8'))).toEqual({ al: 'oth', nw: 'new' });
+    // A batch: no pair goes through an alias. The one under an alias's name is refused, the rest are written.
+    const batch = rvr(['set', '--exact', 'al=ONE', 'x1=TWO']);
+    expect(batch.status).toBe(1);
+    expect(batch.all).toContain('Refusing to write \'al\'');
+    expect(value(dir, 'oth')).toBe('v');
+    expect(fs.existsSync(entry(dir, 'al'))).toBe(false);
+    expect(value(dir, 'x1')).toBe('TWO');
+    // --single: the whole first argument, `=` and a trailing colon included.
+    ok(['set', '--single', '--exact', 'a=b:', 'THREE']);
+    expect(value(dir, 'a=b:')).toBe('THREE');
+    expect(fs.existsSync(entry(dir, 'a'))).toBe(false);
+  });
+
   it('--help names it on set, rm and confirm remove', () => {
     for (const args of [['set'], ['rm'], ['confirm', 'remove']]) expect(ok([...args, '--help']).stdout, args.join(' ')).toContain('--exact');
   });
