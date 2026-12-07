@@ -104,3 +104,17 @@ describe('#305 F119: a command that names a key or an alias runs as printed', ()
     expect(sh(said[0]).status, said[0]).toBe(0);
   });
 });
+
+describe('#305 F120: find prints no terminal control from its search term', () => {
+  it('a hit and a miss spell the term; a plain one is quoted as before', () => {
+    const term = 'p\x1b[2Jq';
+    ok(['set', 'other', 'v']);
+    expect(ok(['find', term]).stdout).toBe("No matches found for $'p\\x1b[2Jq'.\n");
+    ok(['set', 'f.x', term]);
+    const hit = ok(['find', term]).stdout;
+    expect(hit).toStartWith("Found 1 match for $'p\\x1b[2Jq':\n");
+    expect(hit).not.toContain('\x1b');
+    expect(ok(['find', 'p']).stdout).toStartWith("Found 1 match for 'p':\n");
+    expect(ok(['find', 'nope']).stdout).toBe("No matches found for 'nope'.\n");
+  });
+});
