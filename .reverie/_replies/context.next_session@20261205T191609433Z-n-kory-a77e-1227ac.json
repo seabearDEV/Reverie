@@ -1,0 +1,9 @@
+{
+  "reply": "2026-12-05, PR #339 (fix/305-final, v1.4.0's final PR) pushed at 78b5887: the rebuilt fix round (the other machine's wip branches were never needed) plus a second fix round the owner approved after the confirmation pass. In that round, F110 was narrowed to outside a git work tree with the front page naming only listed files (1abb720); F113 now refuses a directory or link before the backup, while a mode-000 file still fails the backup (da5573f); F111's keptAside is honored on notes only (531aacf); F115 got a budget test (a7f0b06); docs in 78b5887. The PR body is rebuilt with every item, the confirmation results and the calls made without the decisions file. CodeQL #32 dismissed as test-only (owner).\nVERIFIED on 78b5887: suite 3735/3735 under umask 077 and 022; differential vs 63e8438 12,844 invocations, 0 unexpected; write-then-run 0 differ; lint and tsc clean; release-notes check 86 pass, 2 skip (case-sensitive image not run); docs generate --check and docs check clean. Second confirmation pass: all four confirmed.\nNEXT: wait for CI green; the owner merges. Then add F116-F122 to #305's Found after freeze: the text is in /private/tmp/claude-501/s/580382147931/scratchpad/ledger-F116-F122.md, and the issue-body edit was blocked for this session. F118 loses data: a key starting with ':' makes the printed 'git checkout --ours -- :x.json' overwrite x.json from inside the store dir; the fix is the './' prefix R2 gives '-'; owner to decide if it goes in this PR. F122 (data reset confirm empties flags, ruled by L17) is for the owner to reconsider.",
+  "type": "note",
+  "meta": {
+    "created": 1796498169433,
+    "by": "kory-a77e",
+    "agent": "fable"
+  }
+}
