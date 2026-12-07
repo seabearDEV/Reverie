@@ -222,8 +222,13 @@ export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): 
   if (surface === 'cli') {
     const bin = getBinaryName();
     const g = allGlobal ? ' -G' : '';
+    // No --exact on this set (#341): the recipe reads the key with `get`,
+    // which has none, and both have to name one entry. With an alias of a
+    // listed key's name, `get` shows the alias's entry; a `set --exact`
+    // would then rewrite the listed one and fold replies the reader never
+    // saw. The note `get` prints for the entry it shows names it exactly.
     return `To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
-      + `then \`${setAnyCommand(g, due.map(d => d.key), ' --fold')}\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
+      + `then \`${setAnyCommand(g, due.map(d => d.key), ' --fold', false)}\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
   }
   return allGlobal
     ? 'To fold one: reverie_get it with scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and scope "global".'

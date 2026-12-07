@@ -353,7 +353,7 @@ describe('#305 F116: set --single takes a key that holds =', () => {
       ok(['set', '--single', k, 'v']);
       for (let i = 0; i < 5; i++) ok(['reply', k, `note ${i}`]);
     }
-    expect(ok(['stale']).stdout).toContain(`\`${BIN} set --single --exact <key> <value> --fold\``);
+    expect(ok(['stale']).stdout).toContain(`\`${BIN} set --single <key> <value> --fold\``);
     for (const k of ['a=b', 'm.n']) fs.rmSync(path.join(store(), `${k}.json`));
     expect(rvr(['lint']).all).toContain(`\`${BIN} set --single --exact <key> <value>\``);
     expect(ok(['get', 'a', '-p']).stdout.trim()).toBe('KEEP');

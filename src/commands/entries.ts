@@ -19,7 +19,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -1588,7 +1588,14 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   for (const left of replies?.left ?? []) printWarning(replyLeftNote(left));
   const kept = flagsListedUnder(key, scope);
   if (kept.length > 0) {
-    printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
+    // #305 F126: the command, with the name and --exact. Named without the
+    // key, it was completed with it, and read through an alias made since
+    // (`alias set k oth` is accepted once `k` is gone) it cleared the flag
+    // of the alias's entry, which then ran unasked.
+    const g = scope === 'global' ? ' -G' : '';
+    const clear = kept.length === 1 ? confirmRemoveCommand(g, kept[0]) : confirmRemoveAnyCommand(g);
+    printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. `
+      + `Clear ${kept.length === 1 ? 'it' : 'each'} with \`${clear}\` once nothing uses it.`);
   }
   // #305 L32: a global alias of what was removed from the project is left; say so.
   const removeGlobalAlias = (alias: string) => `\`${keyCommand(`${getBinaryName()} alias remove -G`, alias)}\``;

@@ -115,9 +115,14 @@ export function setCommand(scope: string, key: string, opts = ''): string {
   return keyCommand(`${getBinaryName()} set${scope}${key.includes('=') ? ' --single' : ''}${EXACT}`, key, opts, ' <value>');
 }
 
-/** setCommand for any one of `keys`, `<key>` standing for it: with --single when one of them holds `=` (#305 F116). */
-export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = ''): string {
-  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''}${EXACT} <key> <value>${opts}`;
+/**
+ * setCommand for any one of `keys`, `<key>` standing for it: with --single
+ * when one of them holds `=` (#305 F116). `exact: false` for a recipe whose
+ * other step reads the key with a command that has no `--exact`: both steps
+ * have to name one entry (dueFoldHint).
+ */
+export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = '', exact = true): string {
+  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''}${exact ? EXACT : ''} <key> <value>${opts}`;
 }
 
 /** `<bin> rm<scope> --exact <key>` as a command that runs, and removes that key (#341). `scope` is ` -G` or ''. */
@@ -133,6 +138,11 @@ export function rmAnyCommand(scope: string, placeholder = '<key>'): string {
 /** `<bin> confirm remove<scope> --exact <key>` as a command that runs, and removes the flag listed under that name (#341). */
 export function confirmRemoveCommand(scope: string, key: string): string {
   return keyCommand(`${getBinaryName()} confirm remove${scope}${EXACT}`, key);
+}
+
+/** confirmRemoveCommand for a flag the reader fills in, `placeholder` standing for its name. */
+export function confirmRemoveAnyCommand(scope: string, placeholder = '<name>'): string {
+  return `${getBinaryName()} confirm remove${scope}${EXACT} ${placeholder}`;
 }
 
 /**

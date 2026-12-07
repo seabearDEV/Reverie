@@ -284,6 +284,38 @@ describe('#305 F126: the fix for a flag under another spelling clears that flag,
   });
 });
 
+describe('#305 F126: the flag a removal leaves is cleared under its own name', () => {
+  // `rm` leaves the flag (#244) and says how to clear it. The command had no
+  // key, and completed with the key it went through the aliases: with an
+  // alias of that name made since, which `alias set` accepts once the entry
+  // is gone, it cleared the flag of the alias's entry.
+  it.each(SCOPES)('rm in the %s store names a confirm remove for that flag, and it clears no other', where => {
+    const dir = dirOf(where);
+    const oth = other(where);
+    ok(['set', ...G(where), 'k', 'echo k']);
+    ok(['confirm', 'set', ...G(where), 'k']);
+    const named = keyed(ok(['rm', '-f', ...G(where), 'k']).all);
+    expect(named).toEqual([`${BIN} confirm remove${g(where)} --exact k`]);
+    ok(['alias', 'set', ...G(where), 'k', 'oth']);
+    const [clear] = runAll(named);
+    expect(clear.status, clear.all).toBe(0);
+    expect(flags(dir)).toEqual({ oth: true });
+    expect(snapshot(dir, 'oth')).toEqual(oth);
+    const run = rvr(['run', ...G(where), 'oth']);
+    expect(run.status, run.all).not.toBe(0);
+    expect(run.all).toContain('requires confirmation');
+  });
+
+  it('several flags left by the removal of a namespace: the command is named once, with --exact', () => {
+    for (const k of ['ns.a', 'ns.b']) { ok(['set', k, 'echo x']); ok(['confirm', 'set', k]); }
+    const out = ok(['rm', '-f', 'ns']).all;
+    expect(out).toContain('listed under \'ns.a\', \'ns.b\' stay');
+    expect(commands(out)).toEqual([`${BIN} confirm remove --exact <name>`]);
+    ok(['confirm', 'remove', '--exact', 'ns.a']);
+    expect(flags(store())).toEqual({ 'ns.b': true });
+  });
+});
+
 describe('#305 F127: the rm and set a hint names act on the key they name', () => {
   it.each(CASES)('an entry file that is not valid, %s store, an alias of its name %s the hint', (where, when) => {
     const dir = dirOf(where);
@@ -420,6 +452,41 @@ describe('#305 F127: the rm and set a hint names act on the key they name', () =
     expect(snapshot(dir, 'oth')).toEqual(oth);
   }, 30_000);
 
+  // The recipe `stale` prints reads a key with `get`, which has no --exact,
+  // so its `set` has none either: both steps name one entry. With --exact on
+  // the set alone, an alias of a listed key's name made `get` show the
+  // alias's entry while the set rewrote the listed one and folded replies
+  // the reader never saw.
+  it('stale\'s recipe reads and rewrites one entry, also where an alias has a listed key\'s name', () => {
+    const dir = store();
+    ok(['set', 'arch.k', 'K value']);
+    for (let i = 0; i < 5; i++) ok(['reply', 'arch.k', `k reply ${i}`]);
+    ok(['set', 'arch.oth', 'OTH value']);
+    ok(['reply', 'arch.oth', 'oth reply']);
+    aliases(dir, { 'arch.k': 'arch.oth' });
+    const listed = { file: fs.readFileSync(entry(dir, 'arch.k'), 'utf8'), thread: thread(dir, 'arch.k') };
+    const recipe = commands(rvr(['stale']).all);
+    expect(recipe).toEqual([`${BIN} get <key>`, `${BIN} set <key> <value> --fold`]);
+    const [get, set] = recipe.map(c => sh(c.replace('<key>', 'arch.k').replace('<value>', 'NEW')));
+    // What `get` showed is what the set rewrote and folded.
+    expect(get.all).toContain('OTH value');
+    expect(get.all).toContain('oth reply');
+    expect(get.all).not.toContain('k reply');
+    expect(set.status, set.all).toBe(0);
+    expect(value(dir, 'arch.oth')).toBe('NEW');
+    expect(thread(dir, 'arch.oth')).toHaveLength(0);
+    // The listed entry and its five replies are as they were.
+    expect(fs.readFileSync(entry(dir, 'arch.k'), 'utf8')).toBe(listed.file);
+    expect(thread(dir, 'arch.k')).toEqual(listed.thread);
+  }, 30_000);
+
+  it('the fold note `get` prints names the entry it showed, reached through an alias or not', () => {
+    ok(['set', 'e.due', 'v']);
+    for (let i = 0; i < 5; i++) ok(['reply', 'e.due', `reply ${i}`]);
+    aliases(store(), { al: 'e.due' });
+    for (const name of ['al', 'e.due']) expect(keyed(rvr(['get', name]).all), name).toEqual([`${BIN} set --exact e.due <value> --fold`]);
+  }, 30_000);
+
   it('a new store\'s _README.md names rm with --exact for a file that is not valid', () => {
     ok(['set', 'k', 'v']);   // the store's first write puts it there
     const readme = fs.readFileSync(path.join(store(), '_README.md'), 'utf8');
@@ -458,7 +525,7 @@ describe('#305 F128: a confirmation list holding anything but true is not read a
     expect(rvr(['lint', ...G(where)]).status).toBe(1);
   });
 
-  it.each([[false], ['yes'], [1], [null], ['true'], [{ on: true }], [[true]]])('a value %j beside a flag: every run asks, and no command rewrites the list', v => {
+  it.each([[false], ['yes'], [1], [null], ['true'], [{ on: true }], [[true]]])('a value %j beside a flag: every run asks, and no command that sets or clears a flag rewrites the list', v => {
     ok(['set', 'k', `touch ${marker()}`]);
     ok(['set', 'u', `touch ${marker()}`]);
     const list = path.join(store(), '_confirm.json');
