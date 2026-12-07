@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-07: #340 READY (ed12997): owner merges. #342 READY on it (fix/305-exact, 70d4b11): --exact on 5 cmds (#341), F126-F134, F136, F138; 2 reviews, CI green. After #340 merges: git rebase --onto main ed12997 fix/305-exact, retarget to main. Owner may veto: F136/F138 refusal (unmigrated legacy global store stops project cmds too); F138 fix unreviewed. Open in #305: F135, F137, empty store/ beside legacy files. Then: security audit (Leg B), gate fuzz long. After #342: F128 rule into context.confirmGate, context.gateFuzz. project.inFlight is stale. Owner: npm run install-local (F101).",
+  "value": "2026-12-07 eve: #340 READY (ed12997); #342 READY on it (fix/305-exact 861e591: --exact #341, F126-F134, F136, F138; CI green). FIRST the owner answers: (1) merge #340? then git rebase --onto main ed12997 fix/305-exact, retarget #342 to main; (2) review #342 fix round (F138 fix unreviewed)? (3) F135, F137, F138 rest (empty store/ beside legacy files: flagged entry runs unasked): fix, or Known issues in the notes? (4) #305 was closed by #339: reopen? Then: security audit (Leg B), gate fuzz long. State: project.inFlight. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796680236638
+    "updated": 1796681926120
   }
 }
