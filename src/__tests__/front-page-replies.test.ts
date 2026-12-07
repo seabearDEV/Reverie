@@ -12,7 +12,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {
-  composeContext, contextJsonResult, contextLines, estimateBootstrapOverheadBytes, threadLookup,
+  composeContext, contextJsonResult, contextLines, estimateBootstrapOverheadBytes, formatContextFooter, threadLookup,
   MCP_HINTS, type ComposeOptions, type ContextPayload,
 } from '../commands/context';
 import { clearStoreCaches } from '../store';
@@ -102,8 +102,9 @@ describe('composeContext with reply threads', () => {
   it('the budget counts the tag: a store that fits exactly without its threads sheds with them', () => {
     const flat = { 'project.a': 'alpha', 'arch.b': 'beta' };
     const meta = { 'project.a': now, 'arch.b': now };
-    const budgetBytes = estimateBootstrapOverheadBytes(undefined, {}, 'standard', 2, MCP_HINTS)
-      + bytesOf(['project.a: alpha', 'arch.b: beta']);
+    // #305 F121: the page as it is, its own footer included.
+    const footer = formatContextFooter(composeContext(flat, opts({ meta })), MCP_HINTS)!;
+    const budgetBytes = bytesOf(['project.a: alpha', 'arch.b: beta', '', footer]);
     const fits = composeContext(flat, opts({ meta, budgetBytes }));
     expect(fits.degraded).toBe(false);
 

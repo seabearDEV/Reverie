@@ -124,10 +124,14 @@ describe('rvr context', () => {
   });
 
   it('a budget too short for the list collapses it to one line', () => {
-    const r = spawnSync('bun', [CLI, 'context', '--plain'], { cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: '900' }, input: '' });
-    const out = r.stdout.toString();
+    const page = (max: number) => spawnSync('bun', [CLI, 'context', '--plain'], { cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: String(max) }, input: '' }).stdout.toString();
+    const whole = page(100_000);
+    expect(page(Buffer.byteLength(whole))).toBe(whole);
+    const out = page(Buffer.byteLength(whole) - 1);
     expect(out).toContain('\nOpen questions: 3, unlisted to fit the size budget (use --tier full to list them)\n');
     expect(out).not.toContain('missed in 2 sessions');
+    // #305 F121: the page fits with the list collapsed, so nothing else gives way.
+    expect(out).toBe(whole.replace(/\nOpen questions:\n(?: {2}.*\n)+/, '\nOpen questions: 3, unlisted to fit the size budget (use --tier full to list them)\n'));
   });
 });
 

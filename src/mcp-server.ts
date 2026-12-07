@@ -2176,7 +2176,9 @@ server.tool(
         // it cannot read must still say so (reverie_context is exempt from
         // the wrapper's generic warning block because the bootstrap shows it).
         const unreadableBlock = bootstrapUnreadableLines(listUnreadableFiles());
-        const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS));
+        const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS, {
+          extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'), problems: storeProblemWarnings(scopeParam).map(p => p.message),
+        }));
         return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), report].join('\n'));
       }
 
@@ -2187,6 +2189,9 @@ server.tool(
       // entries, demote then shed to fit the budget. The CLI renders the
       // same payload; only the header line and hint wording differ.
       const threads = threadLookup(effectiveScope);
+      // #305 L42/L44: in the view a name typed with this call's scope reads
+      // (both stores when it is omitted), not only the store the listing shows.
+      const problems = storeProblemWarnings(scopeParam);
       const payload = composeContext(flat, {
         tier: effectiveTier,
         meta,
@@ -2198,6 +2203,7 @@ server.tool(
         extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
+        problems: problems.map(p => p.message),
         threads,
         handoffNotes: handoffNotes(effectiveScope),
         handoffGetHint: handoffGetHint(MCP_HINTS, effectiveScope),
@@ -2232,10 +2238,7 @@ server.tool(
         }
       }
 
-      // #305 L42/L44: what a merge left, after the banner (#212) and before
-      // the entries — in the view a name typed with this call's scope reads
-      // (both stores when it is omitted), not only the store the listing shows.
-      const problems = storeProblemWarnings(scopeParam);
+      // #305 L42/L44: what a merge left, after the banner (#212) and before the entries.
       if (problems.length > 0) {
         lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }

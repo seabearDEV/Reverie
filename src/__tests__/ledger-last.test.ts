@@ -322,3 +322,65 @@ describe('#305 F116: set --single takes a key that holds =', () => {
     expect(commands(ok(['get', 'k.v']).all)).toEqual([`${BIN} set k.v <value> --fold`]);
   });
 });
+
+describe('#305 F121: a front page that fits is left whole', () => {
+  const bytes = (text: string) => Buffer.byteLength(text, 'utf8');
+  const context = (max: number, args: string[] = []) => rvr(['context', ...args], proj, { RVR_BOOTSTRAP_MAX_BYTES: String(max) });
+  const sizeFits = (max: number, args: string[] = []) => (JSON.parse(rvr(['context', '--size-only', '--json', ...args], proj, { RVR_BOOTSTRAP_MAX_BYTES: String(max) }).stdout) as { result: { fitsBudget: boolean; totalBytes: number; overheadBytes: number } }).result;
+
+  beforeEach(() => {
+    for (let i = 0; i < 6; i++) ok(['set', `arch.k${i}`, `value ${i} ${'x'.repeat(40)}`]);
+    ok(['set', 'project.p', 'pinned']);
+    ok(['set', 'context.next_session', 'the handoff']);
+    ok(['alias', 'set', 'k0', 'arch.k0']);
+  });
+
+  it.each([[[]], [['--plain']], [['--tier', 'essential']]])('CLI %j: whole at its own size, trimmed a byte under it, and --size-only says the same', args => {
+    const whole = context(1_000_000, args).stdout;
+    const n = bytes(whole);
+    expect(context(n, args).stdout).toBe(whole);
+    const under = context(n - 1, args);
+    expect(under.stdout).not.toBe(whole);
+    const tier = args.filter(a => a !== '--plain');
+    const at = sizeFits(n, tier);
+    expect(at.fitsBudget).toBe(true);
+    expect(at.totalBytes + at.overheadBytes).toBe(n);
+    expect(sizeFits(n - 1, tier).fitsBudget).toBe(false);
+  });
+
+  it('a page it does trim still fits, its notices included', () => {
+    const file = path.join(root, 'many.json');
+    fs.writeFileSync(file, JSON.stringify(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`files.f${i}`, `file ${i} ${'y'.repeat(60)}`]))));
+    ok(['data', 'import', 'entries', file, '--merge', '-f']);
+    const n = bytes(context(1_000_000).stdout);
+    for (const under of [1, 40, 200, 700, 1500]) {
+      const page = context(n - under).stdout;
+      expect(bytes(page), String(under)).toBeLessThanOrEqual(n - under);
+      expect(page).toMatch(/gists cut to|keys only|\[trimmed:/);
+    }
+  });
+
+  it('a warning the page always prints counts: what a merge left', () => {
+    // An alias in front of an entry, as a merge leaves one.
+    fs.writeFileSync(path.join(store(), '_aliases.json'), JSON.stringify({ k0: 'arch.k0', 'arch.k1': 'arch.k2' }));
+    const whole = context(1_000_000).stdout;
+    expect(whole).toContain('warning: ');
+    expect(context(bytes(whole)).stdout).toBe(whole);
+    expect(context(bytes(whole) - 1).stdout).not.toBe(whole);
+    expect(sizeFits(bytes(whole)).fitsBudget).toBe(true);
+    expect(sizeFits(bytes(whole) - 1).fitsBudget).toBe(false);
+  });
+
+  it('MCP: whole at its own size, and sizeOnly agrees', async () => {
+    const [whole] = await mcp('reverie_context');
+    session!.close();
+    // The page has no final newline over MCP, so the count is one over.
+    for (const [max, fits] of [[bytes(whole) + 1, true], [bytes(whole), false]] as const) {
+      session = await openMcpSession({ cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: String(max) } });
+      expect((await mcp('reverie_context'))[0] === whole, String(max)).toBe(fits);
+      expect((await mcp('reverie_context', { sizeOnly: true }))[0].includes('overhead fit')).toBe(fits);
+      session.close();
+    }
+    session = undefined;
+  });
+});
