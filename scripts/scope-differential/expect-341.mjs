@@ -23,6 +23,15 @@
 // F128 (a confirmation list holding anything but `true` is unreadable) makes
 // no difference here: no world holds such a list. The gate fuzzer checks it.
 //
+// Nor do the later items of the same pull request: with them in, the run
+// reports the same differences and nothing unexpected. Each changes output
+// only where a world would have to export a list it cannot read (F134), print
+// a hint that names `get` or `confirm set` (F133), trim a front page that
+// carries a merge or pinned-list warning (F130), hold a control character in
+// a value or a name (F131), or keep a legacy file or a FIFO in its data
+// directory (F129, F136). Their own tests and the release-notes check hold
+// those.
+//
 // Nothing else may differ: no other output, store file, alias, flag, audit or
 // telemetry row. The module rebuilds the base's record (`b`) into the one the
 // change predicts, and expects the difference only when that is the record
