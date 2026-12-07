@@ -511,6 +511,22 @@ describe('#305 F129: a legacy file that cannot be read as a JSON object stops th
     expect(fs.existsSync(at('data.json.backup'))).toBe(true);
   }, 60_000);
 
+  // As before the fix: only the file's own members are sections. What `entries` holds is entries, whatever their names.
+  it('a unified data.json whose entries are named confirm, aliases and entries still migrates', () => {
+    const entries = { a: { b: `touch ${ran()}` }, confirm: 'a note', aliases: { x: 'another' }, entries: { y: 'a third' } };
+    fs.writeFileSync(at('data.json'), unifiedFile({ entries }));
+    const read = ok(['get', '-G', 'confirm']);
+    expect(read.stdout).toContain('a note');
+    expect(read.stderr).toBe('');
+    expect(ok(['get', '-G', 'aliases.x']).stdout).toContain('another');
+    expect(ok(['get', '-G', 'entries.y']).stdout).toContain('a third');
+    expectMigrated(['data.json']);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
   // As before the fix: with no `entries` object the whole file is the entries, and has no sections.
   it('a data.json from before the rename, with entries named confirm and aliases, still migrates: they are entries', () => {
     fs.writeFileSync(at('data.json'), JSON.stringify({ a: { b: `touch ${ran()}` }, confirm: 'a note', aliases: 'another' }));
@@ -536,14 +552,19 @@ describe('#305 F129: a legacy file that cannot be read as a JSON object stops th
     expect(fs.existsSync(at('confirm.json.backup'))).toBe(true);
   }, 60_000);
 
-  it('a confirm.json that parses, with a value that is not true, still migrates as it is: the store refuses that list, and every entry asks', () => {
+  // As before the fix: the list is migrated as it is, the store reads no list that holds anything but `true`, and so every entry asks.
+  it.each([['false', false], ['1', 1], ['"yes"', 'yes']])('a confirm.json that parses, with the value %s, still migrates as it is: the store refuses that list, and the entry asks', (_, value) => {
     legacyStore('confirm.json');
-    fs.writeFileSync(at('confirm.json'), '{"a.b": "yes"}');
+    fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': value }));
     const read = ok(['get', '-G', 'a.b']);
     expect(read.stderr).not.toContain('legacy store file');
-    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': 'yes' });
-    expect(finishes(['run', '-G', 'a.b']).status).toBe(1);
-    expect(fs.existsSync(ran())).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': value });
+    expect(fs.existsSync(at('confirm.json.backup'))).toBe(true);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('✗ Entry requires confirmation.');
+    expect(asked.stderr).toContain(`${path.join(globalStore(), '_confirm.json')} is not a valid store file — every entry is treated as requiring confirmation to run.`);
+    expect(fs.existsSync(ran()), 'the entry did not run unasked').toBe(false);
   }, 60_000);
 
   it.each(['data.json', 'confirm.json'] as const)('a truncated %s beside a global store: a warning, the store is read, and nothing is renamed or overwritten', name => {
