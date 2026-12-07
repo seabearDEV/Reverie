@@ -5,7 +5,7 @@ import { parsePeriodDays } from '../utils';
 import { color } from '../formatting';
 import { isJsonMode, setResult, emitEnvelope } from '../utils/output';
 import { printableName } from '../utils/keyCollision';
-import { shownValueLines } from '../utils/wordWrap';
+import { shownLogValue } from '../utils/wordWrap';
 
 export interface AuditCommandOptions {
   period?: string;
@@ -70,15 +70,17 @@ function metricsLine(entry: AuditEntry): string {
 
 /**
  * A logged value or error as the log prints it, cut to `maxLen`. #305 F131:
- * a line that holds a terminal control is spelled `$'…'` (shownValueLines),
+ * a line that holds a terminal control is spelled `$'…'` (shownLogValue),
  * as a value's line is on the other text surfaces. Printed raw, a value a
  * cloned store shipped, logged when it was replaced or removed, cleared the
  * screen, retitled the window or wrote the clipboard. The `…` of a cut goes
- * after the quotes, as an index gist's does. `--json` gives the row as logged.
+ * after the quotes, as an index gist's does. A carriage return on its own
+ * breaks the line: raw, what followed it overprinted the row. `--json` gives
+ * the row as logged.
  */
 function truncate(str: string, maxLen: number): string {
-  if (maxLen <= 0 || str.length <= maxLen) return shownValueLines(str);
-  return shownValueLines(str.slice(0, maxLen - 1)) + '\u2026';
+  if (maxLen <= 0 || str.length <= maxLen) return shownLogValue(str);
+  return shownLogValue(str.slice(0, maxLen - 1)) + '\u2026';
 }
 
 // ── Shared formatting ──────────────────────────────────────────────

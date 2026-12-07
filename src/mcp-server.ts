@@ -73,7 +73,7 @@ import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationP
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
-import { indentValue, shownValueLines } from "./utils/wordWrap";
+import { indentValue, shownLogValue } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
 import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
@@ -2414,9 +2414,9 @@ server.tool(
         if (e.agent) parts[0] += `  agent=${spelledName(e.agent)}`;
         lines.push(parts[0]);
 
-        if (e.before !== undefined) lines.push(`  - ${shownValueLines(e.before)}`);
-        if (e.after !== undefined) lines.push(`  + ${shownValueLines(e.after)}`);
-        if (e.error) lines.push(`  error: ${shownValueLines(e.error)}`);
+        if (e.before !== undefined) lines.push(`  - ${shownLogValue(e.before)}`);
+        if (e.after !== undefined) lines.push(`  + ${shownLogValue(e.after)}`);
+        if (e.error) lines.push(`  error: ${shownLogValue(e.error)}`);
 
         // Metrics tags (detailed only)
         if (detailed) {

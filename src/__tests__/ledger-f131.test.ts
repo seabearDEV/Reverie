@@ -182,6 +182,28 @@ describe('#305 F131: the audit log prints no terminal control', () => {
     clean(ok(['audit', 'k.long', '--include-test']).all, [`- $'${BS}x1b[2J${'x'.repeat(59)}'${ELLIPSIS}\n`], 'audit k.long');
   }, SLOW_TEST_MS);
 
+  // #342's review: no fixture held a carriage return, and the log printed one raw.
+  it('a carriage return on its own breaks the line, in audit, --follow and reverie_audit: what follows it overprints no row', async () => {
+    const CR = c(13);
+    const FORGED = `x${CR}       12:00  reverie_set  deploy  cli  OK`;
+    ok(['set', 'k.cr', FORGED]);
+    ok(['set', 'k.cr', 'plain']);
+    const lines = 'x\n       12:00  reverie_set  deploy  cli  OK\n';
+    clean(ok(['audit', 'k.cr', '--include-test']).all, [`- ${lines}`, `+ ${lines}`], 'audit, a lone CR');
+    // The newest row is the last, and its last line ends the text.
+    clean(await mcp('reverie_audit', { include_test: true, key: 'k.cr' }), [`  - ${lines}`, `  + ${lines.trimEnd()}`], 'reverie_audit, a lone CR');
+    const text = await follow(['audit', '--follow', '--include-test'], () => { ok(['set', 'f.cr', FORGED]); }, 'deploy  cli  OK');
+    clean(text, ['reverie_set  f.cr  cli  OK', `+ ${lines}`], 'audit --follow, a lone CR');
+    // The row as logged, for a script.
+    const rows = json(['audit', 'k.cr', '--include-test']).result as { before?: string; after?: string }[];
+    expect(rows.some(r => r.after === FORGED)).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('a CRLF in a logged value prints as it is', () => {
+    ok(['set', 'k.crlf', `a${c(13)}\nb`]);
+    expect(ok(['audit', 'k.crlf', '--include-test']).all).toContain(`+ a${c(13)}\nb\n`);
+  }, SLOW_TEST_MS);
+
   it('CLI: --json gives the rows as logged', () => {
     const rows = json(['audit', '--include-test', '-n', '500']).result as { tool: string; key?: string; before?: string; after?: string; error?: string; agent?: string; aliasResolved?: string }[];
     expect(rows.find(r => r.tool === 'reverie_set' && r.after === 'plain')?.before).toBe(VALUE);
