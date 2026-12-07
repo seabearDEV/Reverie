@@ -17,6 +17,7 @@ import { getBinaryName } from './utils/binaryName';
 import fs from 'fs';
 import { DEFAULT_LLM_INSTRUCTIONS, CLI_LLM_INSTRUCTIONS, getEffectiveInstructions } from './llm-instructions';
 import { withCliInstrumentation, thrownErrorCode } from './utils/instrumentation';
+import { LegacyMigrationRefusal } from './utils/legacyStore';
 import { readStdin, readStdinWithin, stdinFirstByteWaitMs } from './utils/stdin';
 import { configureOutput, resolveJsonMode, isJsonMode, emitEnvelope, alreadyEmitted, setResult, recordErrorCode, addWarning, failJson } from './utils/output';
 import { enterSourceOutput } from './utils/sourceOutput';
@@ -1244,8 +1245,15 @@ void (async () => {
       // looked up on a store that cannot be listed), or in a command that
       // has none (info). JSON mode still answers one envelope, with the code
       // the wrapper gives such a throw. Text mode keeps the stack trace.
-      if (!isJsonMode() || alreadyEmitted()) throw err;
-      failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
+      //
+      // #305 F129: but not for a global store that cannot be opened. Every
+      // command that reaches the store meets that refusal, most of them
+      // here (a typed name is looked up among the global aliases first), and
+      // its message is what the user has to act on: one line, as the wrapper
+      // prints it.
+      if (err instanceof LegacyMigrationRefusal && !alreadyEmitted()) printError(err.message, 'IO');
+      else if (!isJsonMode() || alreadyEmitted()) throw err;
+      else failJson(thrownErrorCode(err), err instanceof Error ? err.message : String(err));
     }
     if (isJsonMode() && !alreadyEmitted()) {
       emitEnvelope();

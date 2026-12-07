@@ -13,6 +13,7 @@ import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '..
 import { isEncrypted, maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
+import { LegacyMigrationRefusal } from '../utils/legacyStore';
 import { resetSections, type ResetSection } from '../utils/resetSections';
 import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
 import {
@@ -457,7 +458,7 @@ export async function importData(type: string, file: string, options: ImportOpti
       try {
         createAutoBackup('pre-import', scope);
       } catch (err) {
-        if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
+        if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #296, #305 F129: a refusal, not a failed backup
         printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
         return;
       }
@@ -597,7 +598,7 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
     try {
       createAutoBackup('pre-reset', target);
     } catch (err) {
-      if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
+      if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #296, #305 F129: a refusal, not a failed backup
       printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`);
       return;
     }

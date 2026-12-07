@@ -31,6 +31,7 @@ import {
   saveAll, updateUnderBothLocks, assertProjectScope,
 } from '../store';
 import { ProjectResolutionError } from '../projectResolution';
+import { LegacyMigrationRefusal } from '../utils/legacyStore';
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-store-'));
@@ -273,14 +274,24 @@ describe('mtime caching', () => {
 // ── Error recovery ───────────────────────────────────────────────────
 
 describe('error recovery', () => {
-  it('returns empty data for corrupt JSON', () => {
+  // #305 F129: a `data.json` that does not parse read as an empty store, and
+  // the migration wrote an empty one over it before renaming it aside. It
+  // stops the migration now: no store is opened, and the file is as it was.
+  it('refuses a corrupt data.json: no empty store, and the file is left as it was', () => {
     fs.writeFileSync(dataPath, '{ not valid json !!!');
     clearStoreCaches();
 
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const entries = loadEntries('global');
-    expect(entries).toEqual({});
+    expect(() => loadEntries('global')).toThrow(LegacyMigrationRefusal);
+    expect(() => loadEntries('global')).toThrow(`the legacy store file ${dataPath} is not valid JSON, so nothing was migrated, renamed or overwritten.`);
+    expect(fs.readFileSync(dataPath, 'utf8')).toBe('{ not valid json !!!');
+    expect(fs.readdirSync(tmpDir)).toEqual(['data.json']);
     consoleSpy.mockRestore();
+
+    // Repaired, the same process migrates it: the refusal is not latched.
+    fs.writeFileSync(dataPath, JSON.stringify({ entries: { foo: 'bar' }, aliases: {}, confirm: {} }));
+    expect(loadEntries('global')).toEqual({ foo: 'bar' });
+    expect(fs.existsSync(`${dataPath}.backup`)).toBe(true);
   });
 
   it('returns empty data for empty file', () => {
@@ -299,15 +310,17 @@ describe('error recovery', () => {
     expect(entries).toEqual({});
   });
 
-  it('returns empty data for truncated JSON without logging to console', () => {
+  it('refuses a truncated data.json without logging to console', () => {
     fs.writeFileSync(dataPath, '{"entries":');
     clearStoreCaches();
 
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    loadEntries('global');
-    // SyntaxError with "Unexpected end" should not log
+    expect(() => loadEntries('global')).toThrow(LegacyMigrationRefusal);
+    // The refusal is the command's error to print: nothing is logged on the way.
     expect(consoleSpy).not.toHaveBeenCalled();
     consoleSpy.mockRestore();
+    expect(fs.readFileSync(dataPath, 'utf8')).toBe('{"entries":');
+    expect(fs.readdirSync(tmpDir)).toEqual(['data.json']);
   });
 
   it('treats file without entries key as legacy and migrates it', () => {

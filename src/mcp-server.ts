@@ -63,6 +63,7 @@ import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, ret
 // #305 F110: for its warnings, `resolve` registers what it says of a file it cannot rebuild (registerRebuildRefusal).
 import "./resolve";
 import { createAutoBackup } from "./utils/autoBackup";
+import { LegacyMigrationRefusal } from "./utils/legacyStore";
 import { hasConfirm, loadConfirmKeys, flagsListedUnder, assertConfirmListsExportable } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
@@ -1994,7 +1995,7 @@ server.tool(
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {
-          if (err instanceof ProjectResolutionError) throw err;
+          if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: a refusal, not a failed backup
           return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
         }
       }
@@ -2105,7 +2106,7 @@ server.tool(
       try {
         createAutoBackup('pre-reset', target);
       } catch (err) {
-        if (err instanceof ProjectResolutionError) throw err;
+        if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: a refusal, not a failed backup
         return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
       }
       const { kept, replies, repliesLeft } = resetSections(type, target);

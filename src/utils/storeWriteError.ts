@@ -15,6 +15,7 @@
  * wrapper and the MCP server render it.
  */
 import { LockTimeoutError } from './fileLock';
+import { LegacyMigrationRefusal } from './legacyStore';
 import { displayPath } from './unreadable';
 
 /** Why, in words, for the codes a store write meets. Others use the system's own words. */
@@ -84,7 +85,11 @@ export function toStoreWriteError(err: unknown, nothingWritten: boolean): unknow
   return new StoreWriteError(err, nothingWritten);
 }
 
-/** A store write that failed for a reason outside the command: IO on every surface. */
-export function isStoreIoError(err: unknown): err is LockTimeoutError | StoreWriteError {
-  return err instanceof LockTimeoutError || err instanceof StoreWriteError;
+/**
+ * A store write that failed for a reason outside the command: IO on every
+ * surface. So is a global store that cannot be opened, a read's included
+ * (#305 F129): a legacy file cannot be migrated and there is no store yet.
+ */
+export function isStoreIoError(err: unknown): err is LockTimeoutError | StoreWriteError | LegacyMigrationRefusal {
+  return err instanceof LockTimeoutError || err instanceof StoreWriteError || err instanceof LegacyMigrationRefusal;
 }

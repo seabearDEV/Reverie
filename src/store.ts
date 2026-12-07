@@ -23,6 +23,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
+import { LegacyMigrationRefusal, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -197,11 +198,14 @@ function getGlobalStore(): ScopedStore {
       } catch (err) {
         debug(`Failed to ensure global data directory before migration: ${String(err)}`);
       }
-      // #305 F129: neither stage runs past a legacy file that is not a
-      // regular file. The first read it, and waited on a FIFO; the second
-      // migrates a `data.json` on its own, and with a store directory in
-      // place renames one aside.
-      const refused = refusesLegacyFile();
+      // #305 F129: neither stage runs past a legacy file that cannot be read
+      // as a JSON object. The first read it, waited on a FIFO, and took any
+      // other failure for an empty file; the second migrates a `data.json`
+      // on its own, and with a store directory in place renames one aside.
+      // With no store directory this throws, and nothing above is latched:
+      // the next call looks again, so a long-lived process migrates as soon
+      // as the file is dealt with.
+      const refused = refusesLegacyMigration();
       try {
         if (!refused) migrateToUnifiedFile();
       } catch (err) {
@@ -837,33 +841,24 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
 // ── Migration ──────────────────────────────────────────────────────────
 
 /**
- * #305 F129: is a legacy file in the data directory there and not a regular
- * file (a FIFO, a socket, a directory)? Then the migration refuses, and says
- * so once per process, whether or not there is a store directory. It read
- * each file as it came: a FIFO's read waits for a writer, so every command
- * that reaches the global store hung, and a directory read as an empty file.
- * Neither is an absent file: migrated without its `confirm.json`, a store
- * holds no confirmation flag, and every entry that file flagged runs
- * unasked. A symbolic link is followed, as before (the data directory is the
- * user's own), and one to nothing is still no file.
+ * #305 F129: does the legacy migration refuse (utils/legacyStore.ts)? All or
+ * nothing: one legacy file that cannot be read as a JSON object stops it.
+ *
+ * With no store directory the global store is not available, and this
+ * throws: the legacy store is the user's store, and a write that made an
+ * empty one beside it left the legacy files to be renamed aside, unmigrated,
+ * by the first command after the file was repaired.
+ *
+ * Beside a store directory it warns, once per process: that store is read as
+ * it is. Nothing is migrated into a store that exists (the files are renamed
+ * aside), so none of it is missed, and here the files stay as they are.
  */
-function refusesLegacyFile(): boolean {
-  const dataDir = getDataDirectory();
-  const notRegular = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'].map(name => path.join(dataDir, name)).find(p => {
-    try {
-      return !fs.statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  });
-  if (notRegular === undefined) return false;
-  const wayOut = path.basename(notRegular) === 'confirm.json'
-    ? 'Put a regular file that holds every confirmation flag in its place: migrated without them, every flagged entry would run unasked.'
-    : 'Move it away, or put a regular file in its place.';
-  console.warn(
-    `[Reverie] Warning: Refusing to read a legacy store file that is not a regular file: ${notRegular}. ` +
-    `No legacy file was migrated or renamed aside. ${wayOut}`
-  );
+function refusesLegacyMigration(): boolean {
+  const file = unreadableLegacyFile(getDataDirectory());
+  if (file === undefined) return false;
+  const storeDir = getGlobalStoreDirPath();
+  if (!fs.existsSync(storeDir)) throw new LegacyMigrationRefusal(file);
+  console.warn(`[Reverie] Warning: ${legacyFileWarning(file, storeDir)}`);
   return true;
 }
 
