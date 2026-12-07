@@ -159,7 +159,7 @@ describe('one name resolver', () => {
   it('every `.aliases` read is one of these', () => {
     expect(aliasesReads(files)).toEqual([
       'alias.ts: current.aliases ×2',                         // the alias commands' writes, under the store lock
-      'commands/context.ts: opts.aliases ×3',                 // the bootstrap's alias block, handed in
+      'commands/context.ts: opts.aliases ×4',                 // the bootstrap's alias block, handed in (sized once more before a shed, #305 F130)
       'commands/context.ts: payload.aliases ×2',              // the same, rendered
       'commands/context.ts: result.aliases',                  // the --json result
       'commands/data-management.ts: changes.aliases ×4',      // import: the preview's change list for the file's alias section (#305 F27), no lookup
