@@ -130,10 +130,21 @@ function configMtime(configPath: string): number | null {
 
 interface StoredConfig { raw: RawConfig; text: string }
 
-/** config.json as stored, or null when there is none. Throws when it does not hold a JSON object. */
+/**
+ * config.json as stored, or null when there is none. Throws when it does not hold a JSON object.
+ *
+ * #305 F129: and when it is a FIFO, a socket or a device. A FIFO's read waits
+ * for a writer, so every command hung on one here. It is refused as a
+ * directory's read fails: the caller reports it and uses the defaults, and a
+ * write refuses. A directory still fails at its read, and a symbolic link is
+ * still followed (one to nothing is no file): the data directory is the
+ * user's own.
+ */
 function readStoredConfig(configPath: string): StoredConfig | null {
   let text: string;
   try {
+    const st = fs.statSync(configPath);
+    if (!st.isFile() && !st.isDirectory()) throw new Error(`Refusing to read a config file that is not a regular file: ${configPath}`);
     text = fs.readFileSync(configPath, 'utf8');
   } catch (err) {
     if (isEnoent(err)) return null;
