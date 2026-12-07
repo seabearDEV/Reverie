@@ -131,6 +131,64 @@ describe('#305 F119: names -h and --help', () => {
   });
 });
 
+describe('#305 F126: the fix for a flag under another spelling never clears another entry\'s flag', () => {
+  const flags = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, '_confirm.json'), 'utf8')) as Record<string, true>;
+  const gated = (args: string[]) => {
+    const r = rvr(['run', ...args]);
+    expect(r.status, r.all).not.toBe(0);
+    expect(r.all).toContain('requires confirmation');
+  };
+
+  it.each([
+    ['project', [] as string[], ['confirm', 'remove', 'dep']],
+    ['project', [], ['set', 'dep', '--no-confirm']],
+    ['global', ['-G'], ['confirm', 'remove', '-G', 'dep']],
+  ])('%s list, an alias with the flag\'s name: %j %j', (which, g, clear) => {
+    const dir = which === 'global' ? globalStore() : store();
+    ok(['set', ...g, 'dep', 'echo dep']);
+    ok(['set', ...g, 'oth', 'echo oth']);
+    // As a clone can ship them: the flag spelled in another case, and an alias of that name.
+    fs.writeFileSync(path.join(dir, '_confirm.json'), JSON.stringify({ Dep: true, oth: true }));
+    fs.writeFileSync(path.join(dir, '_aliases.json'), JSON.stringify({ Dep: 'oth' }));
+
+    const first = rvr(clear);
+    const named = commands(first.all);
+    expect(named.some(c => c.includes('confirm remove')), first.all).toBe(false);
+    expect(named.some(c => c.includes('alias remove')), first.all).toBe(true);
+    // Every command it names, run as printed: the other entry still asks.
+    for (const c of named.filter(n => !n.includes('<'))) sh(c);
+    expect(flags(dir)).toEqual({ Dep: true, oth: true });
+    gated([...g, 'oth']);
+
+    // Then again, as it says: the flag's own name, and the same for what that names.
+    for (const c of commands(rvr(clear).all)) sh(c);
+    expect(flags(dir)).toEqual({ oth: true });
+    gated([...g, 'oth']);
+  });
+
+  it('a flag whose name ends in a colon is named so that it, and no other, is removed', () => {
+    ok(['set', 'dep', 'echo dep']);
+    fs.writeFileSync(path.join(store(), 'dep:.json'), '{"value": "echo colon"}');
+    fs.writeFileSync(path.join(store(), '_confirm.json'), JSON.stringify({ 'Dep:': true, dep: true }));
+    const named = commands(rvr(['confirm', 'remove', 'dep::']).all);
+    expect(named).toHaveLength(1);
+    sh(named[0]);
+    expect(flags(store())).toEqual({ dep: true });
+  });
+
+  it('a project flag whose name is an alias in both maps names both', () => {
+    ok(['set', 'dep', 'echo dep']);
+    ok(['set', 'oth', 'echo oth']);
+    fs.mkdirSync(globalStore(), { recursive: true });
+    fs.writeFileSync(path.join(store(), '_confirm.json'), JSON.stringify({ Dep: true, oth: true }));
+    for (const dir of [store(), globalStore()]) fs.writeFileSync(path.join(dir, '_aliases.json'), JSON.stringify({ Dep: 'oth' }));
+    const named = commands(rvr(['confirm', 'remove', 'dep']).all).filter(n => !n.includes('<'));
+    for (const c of named) sh(c);
+    for (const c of commands(rvr(['confirm', 'remove', 'dep']).all)) sh(c);
+    expect(flags(store())).toEqual({ oth: true });
+  });
+});
+
 describe('#305 F120: find prints no terminal control from its search term', () => {
   it('a hit and a miss spell the term; a plain one is quoted as before', () => {
     const term = 'p\x1b[2Jq';

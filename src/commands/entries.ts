@@ -14,7 +14,7 @@ import { color } from '../formatting';
 import { indentValue } from '../utils/wordWrap';
 import { execSync, spawnSync } from 'child_process';
 import { ensureDataDirectoryExists } from '../utils/paths';
-import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, unreadableAliasMapsFor, assertAliasMapsReadable, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
+import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView, resolveNameNow, resolveTypedName, aliasTargetListed, unreadableAliasMapsFor, assertAliasMapsReadable, unreadableGlobalAliasesFor, unreadableGlobalAliasesReason, globalAliasesLeftByRemoval, removalNotes, assertNoAliasHidesNow, aliasOverEntryFor } from '../alias';
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
@@ -489,11 +489,26 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
   const said: string[] = [];
   if (held.length > 0) {
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
-    const fix = held.map(h => `\`${keyCommand(`${bin} confirm remove${h.scope === 'global' ? ' -G' : ''}`, h.key)}\``).join(', ');
+    // #305 F126: `confirm remove` reads its name through the aliases, so one
+    // with the flag's name would take another entry's flag. Then the alias is
+    // the first thing to fix, and the command is not named until it is.
+    // A name ending in `:` is typed with one more: the resolver drops one.
+    const read = held.map(h => {
+      const typed = h.key.endsWith(':') ? `${h.key}:` : h.key;
+      return { ...h, typed, means: resolveTypedName(typed, h.scope === 'global' ? 'global' : undefined).key };
+    });
+    const direct = read.filter(h => h.means === h.key);
+    const fix = direct.map(h => `\`${keyCommand(`${bin} confirm remove${h.scope === 'global' ? ' -G' : ''}`, h.typed)}\``).join(', ');
     const lead = removed
       ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
       : `${quotedName(key)} still requires confirmation`;
-    said.push(`${lead}: it is flagged as ${where}. A flag is removed only under the name and in the list it is in: ${fix}.`);
+    said.push(`${lead}: it is flagged as ${where}. A flag is removed only under the name and in the list it is in${direct.length > 0 ? `: ${fix}` : ''}.`);
+    for (const h of read.filter(x => x.means !== x.key)) {
+      const maps = (h.scope === 'global' ? ['global'] as const : ['project', 'global'] as const).filter(m => aliasTargetListed(h.key, m) !== undefined);
+      const each = (verb: string, rest = ''): string => maps.map(m => `\`${keyCommand(`${bin} alias ${verb}${m === 'global' ? ' -G' : ''}`, h.key, '', rest)}\``).join(' and ');
+      said.push(`But ${quotedName(h.key)} is also an alias, of ${quotedName(h.means)}, and \`confirm remove\` would act on that entry: `
+        + `first remove the alias (${each('remove')}) or rename it (${each('rename', ' <new name>')}), then run this again.`);
+    }
   }
   if (unreadable.length > 0) {
     const lists = unreadable.map(s => `the ${s} store's confirmation list`).join(' and ');
