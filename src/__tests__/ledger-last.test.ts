@@ -1,0 +1,106 @@
+// The last items of #305's ledger before v1.4.0 (F116-F125), through the
+// built CLI and MCP server: what a hint, a warning or a thread prints, run
+// as printed where it is a command.
+//
+// Spawns the built dist (assumes `bun run build` has run) with a private
+// HOME and RVR_DATA_DIR, each spawn with a timeout: an item that hangs (F124)
+// fails here and never hangs the suite.
+
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { assertDistHonorsDataDir } from './helpers/spawnGuard';
+
+const CLI = path.resolve('dist/index.js');
+/** What the CLI calls itself when run as `bun dist/index.js` (getBinaryName). */
+const BIN = path.basename(CLI);
+
+let root: string;
+let proj: string;
+let dataDir: string;
+const store = () => path.join(proj, '.reverie');
+const globalStore = () => path.join(dataDir, 'store');
+
+function env(): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = {
+    ...process.env, HOME: path.join(root, 'home'), RVR_DATA_DIR: dataDir, RVR_COMMITTER: 'ada@example.com', RVR_AGENT_NAME: 'test-agent', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'XDG_CONFIG_HOME']) delete e[name];
+  return e as NodeJS.ProcessEnv;
+}
+
+/** Run the CLI; `status` is null when it was still running after 10 s. */
+function rvr(args: string[], cwd = proj, extra: Record<string, string> = {}) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd, env: { ...env(), ...extra }, input: '', timeout: 10_000, killSignal: 'SIGKILL' });
+  return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), all: r.stdout.toString() + r.stderr.toString(), status: r.status };
+}
+
+/** rvr, which must succeed. */
+function ok(args: string[], cwd = proj): ReturnType<typeof rvr> {
+  const r = rvr(args, cwd);
+  expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(0);
+  return r;
+}
+
+/** Run a printed command in a shell, the CLI's own name standing for the built CLI. */
+function sh(cmd: string, shell = 'sh') {
+  const r = spawnSync(shell, ['-c', cmd.replace(new RegExp(`^${BIN.replace('.', '\\.')} `), `bun '${CLI}' `)], { cwd: proj, env: env(), input: '', timeout: 10_000 });
+  return { status: r.status, all: r.stdout.toString() + r.stderr.toString() };
+}
+
+/** The commands `text` names in backticks. */
+const commands = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]).filter(c => c.startsWith(`${BIN} `));
+
+beforeAll(() => { assertDistHonorsDataDir(); });
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-ledger-last-')));
+  proj = path.join(root, 'proj');
+  dataDir = path.join(root, 'data');
+  for (const d of [proj, dataDir, path.join(root, 'home')]) fs.mkdirSync(d);
+  ok(['init', '--no-scan', '--no-claude', '--no-agents']);
+});
+
+afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+describe('#305 F119: a command that names a key or an alias runs as printed', () => {
+  it('confirm remove, of a flag held in the other list', () => {
+    ok(['set', '--', '-c.x', 'echo hi']);
+    ok(['confirm', 'set', '--', '-c.x']);
+    const [fix] = commands(rvr(['confirm', 'remove', '-G', '--', '-c.x']).all);
+    expect(fix).toBe(`${BIN} confirm remove -- -c.x`);
+    expect(sh(fix).status, fix).toBe(0);
+    ok(['set', 'a b.c', 'echo hi']);
+    ok(['confirm', 'set', 'a b.c']);
+    expect(commands(rvr(['confirm', 'remove', '-G', 'a b.c']).all)[0]).toBe(`${BIN} confirm remove 'a b.c'`);
+  });
+
+  it('confirm remove -G, of a flag held in the global list', () => {
+    ok(['set', '-G', '--', '-g.x', 'echo hi']);
+    ok(['confirm', 'set', '-G', '--', '-g.x']);
+    ok(['set', '--', '-g.x', 'echo hi']);
+    const [fix] = commands(rvr(['confirm', 'remove', '--', '-g.x']).all);
+    expect(fix).toBe(`${BIN} confirm remove -G -- -g.x`);
+    expect(sh(fix).status, fix).toBe(0);
+  });
+
+  it('confirm set -G, once the global list is repaired', () => {
+    ok(['set', '-G', '--', '-g.x', 'echo hi']);
+    const list = path.join(globalStore(), '_confirm.json');
+    fs.writeFileSync(list, '{"x": ');
+    const [fix] = commands(rvr(['confirm', 'set', '--', '-g.x']).all).filter(c => c.includes('confirm set'));
+    expect(fix).toBe(`${BIN} confirm set -G -- -g.x`);
+    fs.writeFileSync(list, '{}');
+    expect(sh(fix).status, fix).toBe(0);
+  });
+
+  it('alias remove -G, of a global alias left by a removal', () => {
+    ok(['set', 'pk', 'v']);
+    ok(['set', '-G', 'pk', 'v']);
+    ok(['alias', 'set', '-G', '--', '-a', 'pk']);
+    const said = commands(rvr(['rm', '-f', 'pk']).all).filter(c => c.includes('alias remove'));
+    expect(said).toEqual([`${BIN} alias remove -G -- -a`]);
+    expect(sh(said[0]).status, said[0]).toBe(0);
+  });
+});

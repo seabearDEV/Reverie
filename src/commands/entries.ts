@@ -19,7 +19,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -489,7 +489,7 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
   const said: string[] = [];
   if (held.length > 0) {
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
-    const fix = held.map(h => `\`${bin} confirm remove ${h.scope === 'global' ? '-G ' : ''}${h.key}\``).join(', ');
+    const fix = held.map(h => `\`${keyCommand(`${bin} confirm remove${h.scope === 'global' ? ' -G' : ''}`, h.key)}\``).join(', ');
     const lead = removed
       ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
       : `${quotedName(key)} still requires confirmation`;
@@ -658,7 +658,7 @@ export function flagEntry(key: string, scope?: Scope): { message: string; warnin
       : undefined;
   const warning = why === undefined ? undefined
     : `${why}, so the flag is in this project's list: it applies only in this project, and a global rename run from another project will not carry it. `
-      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${getBinaryName()} confirm set -G ${set.key}\` lists it there.`;
+      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${keyCommand(`${getBinaryName()} confirm set -G`, set.key)}\` lists it there.`;
   return {
     message: `${named} now requires confirmation to run.${where}${alsoListed}`,
     ...(warning ? { warning } : {}),
@@ -1589,7 +1589,7 @@ export async function removeEntry(key: string, force = false, global?: boolean):
     printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
   }
   // #305 L32: a global alias of what was removed from the project is left; say so.
-  const removeGlobalAlias = (alias: string) => `\`${getBinaryName()} alias remove -G ${alias}\``;
+  const removeGlobalAlias = (alias: string) => `\`${keyCommand(`${getBinaryName()} alias remove -G`, alias)}\``;
   for (const note of removalNotes(globalAliasesLeftByRemoval(key, scope), 'auto', removeGlobalAlias)) printWarning(note);
   return { key, removed: true, ...(hidden.length > 0 && { hidden }), ...(goneReplies > 0 && { replies: goneReplies }) };
 }
