@@ -3,7 +3,7 @@ import { color } from '../formatting';
 import { indentValue } from '../utils/wordWrap';
 import fs from 'fs';
 import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../alias';
-import { loadConfirmKeys } from '../confirm';
+import { loadConfirmKeys, assertConfirmListsExportable } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
@@ -95,6 +95,8 @@ export function exportData(type: string, options: ExportOptions): { type: string
   }
   // Before the try: a refusal is reported by the wrapper, as for import and reset.
   const scope = resolveScope(options);
+  // #305 F134: before the first file is written, the entries and aliases files of `all --split` included.
+  if (type === 'confirm' || type === 'all') assertConfirmListsExportable(scope);
   try {
     const defaultDir = process.cwd();
     const timestamp = new Date().toISOString().replace(/:/g, '-').split('.')[0];

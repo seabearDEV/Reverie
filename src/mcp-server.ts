@@ -63,7 +63,7 @@ import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, ret
 // #305 F110: for its warnings, `resolve` registers what it says of a file it cannot rebuild (registerRebuildRefusal).
 import "./resolve";
 import { createAutoBackup } from "./utils/autoBackup";
-import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
+import { hasConfirm, loadConfirmKeys, flagsListedUnder, assertConfirmListsExportable } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from "./utils/importSections";
@@ -1673,6 +1673,8 @@ server.tool(
   async ({ type, pretty, includeEncrypted, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
+      // #305 F134: a list that cannot be read is not exported as an empty one.
+      if (type === 'confirm' || type === 'all') assertConfirmListsExportable(scope);
       const indent = pretty ? 2 : 0;
       const envelopeScope: 'project' | 'global' = getEffectiveScope(scope);
       const maskEntries = (d: Record<string, unknown>) => includeEncrypted ? d : maskEncryptedValues(d);

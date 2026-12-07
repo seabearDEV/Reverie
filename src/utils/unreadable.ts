@@ -707,11 +707,20 @@ export function assertSidecarsWritable(target: () => string, kinds: ('aliases' |
   } catch {
     return;
   }
-  const source = sources.get(sourceId);
-  if (!source) return;
-  source.refresh?.();
-  const broken = source.list().filter(f => (f.kind === 'aliases' || f.kind === 'confirm') && kinds.includes(f.kind));
+  const broken = unreadableSidecars(sourceId, kinds);
   if (broken.length > 0) throw new StoreUnreadableError(broken, 'write');
+}
+
+/**
+ * The sidecars of `kinds` that the store `sourceId` names cannot read, from a
+ * scan made now. Empty when it reads them, and when no such store is
+ * registered (a mocked store, or 'project' with no project store).
+ */
+export function unreadableSidecars(sourceId: string, kinds: ('aliases' | 'confirm')[]): UnreadableFile[] {
+  const source = sources.get(sourceId);
+  if (!source) return [];
+  source.refresh?.();
+  return source.list().filter(f => (f.kind === 'aliases' || f.kind === 'confirm') && kinds.includes(f.kind));
 }
 
 /**
