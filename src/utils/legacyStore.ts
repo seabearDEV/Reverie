@@ -48,8 +48,9 @@ export class LegacyMigrationRefusal extends Error {
 /**
  * The first legacy file in `dataDir` that is there and cannot be read as a
  * JSON object: not a regular file (a FIFO, a socket, a directory), no read
- * permission, invalid JSON, or JSON that is not an object. Undefined when
- * each one that is there reads. An empty file is an empty object, as before.
+ * permission, invalid JSON, JSON that is not an object, or a unified
+ * `data.json` with a section that is not one. Undefined when each one that
+ * is there reads. An empty file is an empty object, as before.
  * A symbolic link is followed, as before (the data directory is the user's
  * own), and one to nothing is no file, as before.
  */
@@ -77,9 +78,36 @@ export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | un
     } catch {
       return { path: file, why: 'is not valid JSON' };
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { path: file, why: 'does not hold a JSON object' };
+    if (!isPlainObject(parsed)) return { path: file, why: 'does not hold a JSON object' };
+    if (name === 'data.json') {
+      const section = brokenSection(parsed);
+      if (section !== undefined) return { path: file, why: `holds ${section === 'entries' ? 'an' : 'a'} "${section}" section that is not a JSON object` };
+    }
   }
   return undefined;
+}
+
+/**
+ * The first section of a unified `data.json` that is there and is not a JSON
+ * object. Its `confirm` as a number or as null was migrated as a list with
+ * no flag, and every entry the file flagged ran unasked; an array or a
+ * string became a list the store refuses. A section that is absent is an
+ * empty one, as before.
+ *
+ * Only a file the migration reads as unified has sections, by the
+ * migration's own test: an `entries` member that is an object (an array and
+ * null are objects to `typeof`, and it took them for one). Without it the
+ * whole file is the entries, from before the rename: `aliases`, `confirm`
+ * and a scalar `entries` are then entries of those names, and the flags come
+ * from `confirm.json`, which is looked at on its own.
+ */
+function brokenSection(data: Record<string, unknown>): string | undefined {
+  if (!('entries' in data) || typeof data.entries !== 'object') return undefined;
+  return ['entries', 'aliases', 'confirm'].find(section => section in data && !isPlainObject(data[section]));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /**

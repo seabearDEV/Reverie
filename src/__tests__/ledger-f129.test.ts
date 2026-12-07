@@ -5,8 +5,9 @@
 // confirmation flags.
 //
 // The migration is all or nothing: a legacy file that is there and cannot be
-// read as a JSON object (not a regular file, unreadable, truncated, an array)
-// stops it, and nothing is migrated, renamed or overwritten. Until the file
+// read as a JSON object (not a regular file, unreadable, truncated, an array,
+// a unified `data.json` with a section that is no object) stops it, and
+// nothing is migrated, renamed or overwritten. Until the file
 // is dealt with there is no global store: a command that reaches it fails,
 // and none makes a store directory beside the legacy files. Beside a store
 // directory, the store is read as it is, with a warning.
@@ -463,6 +464,63 @@ describe('#305 F129: a legacy file that cannot be read as a JSON object stops th
     expect(ok(['get', '-G', 'a.b']).stdout).toContain('touch');
     expectMigrated(['data.json']);
     expect(finishes(['run', '-G', 'a.b']).status).toBe(1);
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  // A unified data.json has sections, and each one that is there has to be a JSON object.
+  const unifiedFile = (sections: Record<string, unknown> = {}): string =>
+    JSON.stringify({ entries: { a: { b: `touch ${ran()}` } }, aliases: { al: 'a.b' }, confirm: { 'a.b': true }, ...sections });
+  const brokenSections: [string, string, unknown][] = [
+    ['confirm', 'a number', 7], ['confirm', 'an array', ['a.b']], ['confirm', 'null', null],
+    ['aliases', 'a number', 7], ['entries', 'null', null], ['entries', 'an array', []],
+  ];
+
+  it.each(brokenSections)('a unified data.json whose %s is %s: nothing is migrated, and the flagged entry does not run unasked', (section, _what, value) => {
+    const written = { 'data.json': unifiedFile({ [section]: value }) };
+    fs.writeFileSync(at('data.json'), written['data.json']);
+    const why = `holds ${section === 'entries' ? 'an' : 'a'} "${section}" section that is not a JSON object`;
+    for (const args of [['run', '-G', 'a.b'], ['run', '-G', 'a.b', '-y'], ['set', '-G', 'x', '1'], ['get', '-G']]) {
+      const r = finishes(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stderr, args.join(' ')).toBe(`✗ ${refusal('data.json', why)}\n`);
+    }
+    expect(fs.existsSync(ran()), 'the flagged entry did not run').toBe(false);
+    expectNoStore();
+    expectLegacyUntouched(written);
+
+    // The section repaired, the store migrates with its flags.
+    fs.writeFileSync(at('data.json'), unifiedFile());
+    expect(ok(['get', '-G', 'a.b']).stdout).toContain('touch');
+    expectMigrated(['data.json']);
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  // As before the fix: a section that is absent is an empty one.
+  it('a unified data.json with no confirm section still migrates, with an empty list', () => {
+    fs.writeFileSync(at('data.json'), JSON.stringify({ entries: { a: { b: `touch ${ran()}` } }, aliases: { al: 'a.b' } }));
+    const read = ok(['get', '-G', 'a.b']);
+    expect(read.stdout).toContain('touch');
+    expect(read.stderr).toBe('');
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({});
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_aliases.json'), 'utf8'))).toEqual({ al: 'a.b' });
+    expect(fs.existsSync(at('data.json.backup'))).toBe(true);
+  }, 60_000);
+
+  // As before the fix: with no `entries` object the whole file is the entries, and has no sections.
+  it('a data.json from before the rename, with entries named confirm and aliases, still migrates: they are entries', () => {
+    fs.writeFileSync(at('data.json'), JSON.stringify({ a: { b: `touch ${ran()}` }, confirm: 'a note', aliases: 'another' }));
+    fs.writeFileSync(at('confirm.json'), LEGACY_FILES['confirm.json']());
+    const read = ok(['get', '-G', 'confirm']);
+    expect(read.stdout).toContain('a note');
+    expect(read.stderr).not.toContain('legacy store file');
+    expect(ok(['get', '-G', 'aliases']).stdout).toContain('another');
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': true });
+    const asked = finishes(['run', '-G', 'a.b']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
     expect(fs.existsSync(ran())).toBe(false);
   }, 60_000);
 
