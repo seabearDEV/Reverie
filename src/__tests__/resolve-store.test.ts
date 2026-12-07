@@ -186,7 +186,7 @@ describe('sides that cannot be rebuilt', () => {
     const err = refusal('k');
     expect(err.code).toBe('STORE_UNREADABLE');
     expect(err.message).toBe(`Cannot rebuild both sides of ${file('k.json')}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
-      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G k <value>\`.`);
+      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G --exact k <value>\`.`);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
   });
 

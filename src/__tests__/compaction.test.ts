@@ -250,8 +250,8 @@ describe('a store on disk', () => {
 
     it('names the command; a key that is not a plain word is quoted for the shell', () => {
       expect(foldDueNote('arch.api', 'project', 'cli'))
-        .toMatch(/^Due for a fold: rewrite the entry to take in what these replies settled, then `\S+ set arch\.api <value> --fold`\.$/);
-      expect(foldDueNote("it's a key", 'project', 'cli')).toContain(` set 'it'\\''s a key' <value> --fold\``);
+        .toMatch(/^Due for a fold: rewrite the entry to take in what these replies settled, then `\S+ set --exact arch\.api <value> --fold`\.$/);
+      expect(foldDueNote("it's a key", 'project', 'cli')).toContain(` set --exact 'it'\\''s a key' <value> --fold\``);
       expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true.');
     });
 
@@ -260,15 +260,15 @@ describe('a store on disk', () => {
     // `=command` expansion, so it is quoted. As the other hints name a key.
     // One holding `=` is named with --single, or `set` reads a pair (F116).
     it('a key starting with - is named after --, one starting with = is quoted, one holding = has --single', () => {
-      expect(foldDueNote('-x.y', 'project', 'cli')).toMatch(/ set --fold -- -x\.y <value>`\.$/);
-      expect(foldDueNote('-x.y', 'global', 'cli')).toMatch(/ set -G --fold -- -x\.y <value>`\.$/);
-      expect(foldDueNote('=k.y', 'project', 'cli')).toMatch(/ set --single '=k\.y' <value> --fold`\.$/);
-      expect(foldDueNote('a=b', 'project', 'cli')).toMatch(/ set --single a=b <value> --fold`\.$/);
+      expect(foldDueNote('-x.y', 'project', 'cli')).toMatch(/ set --exact --fold -- -x\.y <value>`\.$/);
+      expect(foldDueNote('-x.y', 'global', 'cli')).toMatch(/ set -G --exact --fold -- -x\.y <value>`\.$/);
+      expect(foldDueNote('=k.y', 'project', 'cli')).toMatch(/ set --single --exact '=k\.y' <value> --fold`\.$/);
+      expect(foldDueNote('a=b', 'project', 'cli')).toMatch(/ set --single --exact a=b <value> --fold`\.$/);
     });
 
     it('a post in the global store always names the global scope (review of #331, R2)', () => {
       // Outside a project a default-scope write is refused (#99); inside one it goes to the project's store.
-      expect(foldDueNote('arch.api', 'global', 'cli')).toMatch(/ set -G arch\.api <value> --fold`\.$/);
+      expect(foldDueNote('arch.api', 'global', 'cli')).toMatch(/ set -G --exact arch\.api <value> --fold`\.$/);
       expect(foldDueNote('arch.api', 'global', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true and scope "global".');
     });
   });
@@ -280,9 +280,9 @@ describe('a store on disk', () => {
       const proj = [d('a', 'project')];
       const glob = [d('a', 'global'), d('b', 'global')];
       const mixed = [d('a', 'project'), d('b', 'global')];
-      expect(dueFoldHint(proj, 'cli')).toMatch(/get <key>`.* set <key> <value> --fold`\.$/);
-      expect(dueFoldHint(glob, 'cli')).toMatch(/get -G <key>`.* set -G <key> <value> --fold`\.$/);
-      expect(dueFoldHint(mixed, 'cli')).toMatch(/ set <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
+      expect(dueFoldHint(proj, 'cli')).toMatch(/get <key>`.* set --exact <key> <value> --fold`\.$/);
+      expect(dueFoldHint(glob, 'cli')).toMatch(/get -G <key>`.* set -G --exact <key> <value> --fold`\.$/);
+      expect(dueFoldHint(mixed, 'cli')).toMatch(/ set --exact <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
       expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.');
       expect(dueFoldHint(glob, 'mcp')).toContain('reverie_get it with scope "global"');
       expect(dueFoldHint(glob, 'mcp')).toEndWith('reverie_set it with fold: true and scope "global".');

@@ -141,7 +141,7 @@ describe('a pair on the command line (#267)', () => {
     const refused = rvr('rename', '-G', 'ns.k', 'ns.kk');
     expect(refused.status).toBe(1);
     // #305 F93: the CLI by its own name, -G in the global store.
-    expect(refused.stderr).toContain('`index.js copy -G` what you want to keep to a free key; `index.js rm -G ns.k` then removes both.');
+    expect(refused.stderr).toContain('`index.js copy -G` what you want to keep to a free key; `index.js rm -G --exact ns.k` then removes both.');
     expect(rvr('copy', '-G', 'ns.k.sub', 'keep.sub').status).toBe(0);
     // The rm it names, as printed.
     const rm = /`index\.js (rm [^`]+)`/.exec(refused.stderr)![1];

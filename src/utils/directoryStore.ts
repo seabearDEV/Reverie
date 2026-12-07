@@ -184,15 +184,17 @@ with \`--git-dir\`, or by nothing), \`rvr resolve <key>\` shows both sides
 but keeps neither, and \`rvr resolve _aliases\` refuses: keep a side with
 that version control's \`checkout --ours\` (or \`--theirs\`) and \`add\`, or
 by hand (copy the side to keep, delete the file, then set it again with
-\`rvr set\` or \`rvr alias set\`). \`rvr resolve _confirm\` still merges,
-keeping every flag. \`rvr lint\` lists every file in this state.
+\`rvr set --exact\` or \`rvr alias set\`). \`rvr resolve _confirm\` still
+merges, keeping every flag. \`rvr lint\` lists every file in this state.
 
 A file that is not a conflict but simply invalid (truncated, emptied) is
 refused the same way. Restore it from version control or a backup, or
-remove it through the CLI: \`rvr rm <key>\` for an entry, \`rvr data reset
-aliases\` for \`_aliases.json\` (which empties it). Never remove or empty
-\`_confirm.json\`: every entry it flags would then run unasked. Restore it,
-or edit it by hand, keeping every \`"<key>": true\` line in it.
+remove it through the CLI: \`rvr rm --exact <key>\` for an entry,
+\`rvr data reset aliases\` for \`_aliases.json\` (which empties it). With
+\`--exact\` the name is the key itself, whatever alias has that name. Never
+remove or empty \`_confirm.json\`: every entry it flags would then run
+unasked. Restore it, or edit it by hand, keeping every \`"<key>": true\`
+line in it.
 `;
 
 /**

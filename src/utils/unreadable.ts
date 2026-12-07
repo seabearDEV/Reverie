@@ -95,17 +95,44 @@ export function keyCommand(cmd: string, key: string, opts = '', rest = ''): stri
 }
 
 /**
+ * #341 (#305 F126, F127): the flag a hint's `set`, `rm` and `confirm remove`
+ * carry. The key such a command names came from the store (a file's name, a
+ * list's key). Read as any typed name it goes through the aliases, and loses
+ * one trailing colon: with an alias of that name, there when the hint was
+ * printed or brought in since by a merge or a repaired map, the command
+ * deleted, overwrote or ungated the alias's target. With `--exact` the name
+ * is the key itself.
+ */
+const EXACT = ' --exact';
+
+/**
  * `<bin> set<opts> <key> <value>` as a command that runs: a key holding `=`
  * would be read as a `key=value` pair, and the set would write another
  * entry, so it is named with `--single` (#305 F116). `scope` is ` -G` or ''.
+ * With `--exact` (#341): it writes that key, never an alias's target.
  */
 export function setCommand(scope: string, key: string, opts = ''): string {
-  return keyCommand(`${getBinaryName()} set${scope}${key.includes('=') ? ' --single' : ''}`, key, opts, ' <value>');
+  return keyCommand(`${getBinaryName()} set${scope}${key.includes('=') ? ' --single' : ''}${EXACT}`, key, opts, ' <value>');
 }
 
 /** setCommand for any one of `keys`, `<key>` standing for it: with --single when one of them holds `=` (#305 F116). */
 export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = ''): string {
-  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''} <key> <value>${opts}`;
+  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''}${EXACT} <key> <value>${opts}`;
+}
+
+/** `<bin> rm<scope> --exact <key>` as a command that runs, and removes that key (#341). `scope` is ` -G` or ''. */
+export function rmCommand(scope: string, key: string): string {
+  return keyCommand(`${getBinaryName()} rm${scope}${EXACT}`, key);
+}
+
+/** rmCommand for a key the reader fills in, `placeholder` standing for it. */
+export function rmAnyCommand(scope: string, placeholder = '<key>'): string {
+  return `${getBinaryName()} rm${scope}${EXACT} ${placeholder}`;
+}
+
+/** `<bin> confirm remove<scope> --exact <key>` as a command that runs, and removes the flag listed under that name (#341). */
+export function confirmRemoveCommand(scope: string, key: string): string {
+  return keyCommand(`${getBinaryName()} confirm remove${scope}${EXACT}`, key);
 }
 
 /**
@@ -350,7 +377,7 @@ function inGlobalStore(f: UnreadableFile): boolean {
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
-  if (f.kind === 'entry') return `\`${keyCommand(`${bin} rm${g}`, f.key ?? path.basename(f.path, '.json'))}\``;
+  if (f.kind === 'entry') return `\`${rmCommand(g, f.key ?? path.basename(f.path, '.json'))}\``;
   return `\`${bin} data reset aliases${g}\`, which empties it`;
 }
 
@@ -381,7 +408,7 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
     ['parse', 'Not a valid store file', withConfirmList('parse',
-      restoreHint(`Restore ${each('parse')}`, `\`${getBinaryName()} rm <key>\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store)`))],
+      restoreHint(`Restore ${each('parse')}`, `\`${rmAnyCommand('')}\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store)`))],
     ['read', 'Not a regular file', withConfirmList('read', readHint(`Replace ${each('read')}`, 'it'))],
   ];
   const present = hints.filter(([reason]) => files.some(f => f.reason === reason));

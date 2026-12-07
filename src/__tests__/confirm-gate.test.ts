@@ -246,7 +246,7 @@ describe('the confirmation gate follows the entry', () => {
       const r = rvr('confirm', 'remove', 'commands.deploy');
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("'commands.deploy' still requires confirmation: it is flagged as 'commands.DEPLOY' in the project list");
-      expect(r.stderr).toContain('confirm remove commands.DEPLOY');
+      expect(r.stderr).toContain('confirm remove --exact commands.DEPLOY');
       // Nothing was listed under the name given, and the message must not say otherwise.
       expect(r.stderr).not.toContain('was removed');
       expect(r.stdout).not.toContain('Confirmation removed');
@@ -700,7 +700,7 @@ describe('the confirmation gate follows the entry', () => {
         expect(r.status).toBe(1);
         expect(r.stderr).toContain("'both.deploy' still requires confirmation: it is flagged as 'both.deploy' in the global list");
         expect(r.stderr).not.toContain('was removed');
-        expect(r.stderr).toContain('confirm remove -G both.deploy');
+        expect(r.stderr).toContain('confirm remove -G --exact both.deploy');
         expect(globalFlags()).toEqual(['both.deploy']);
         expect(rvr('confirm', 'remove', '-G', 'both.deploy').status).toBe(0);
         expect(rvr('run', 'both.deploy').status).toBe(0);

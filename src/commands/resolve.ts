@@ -17,7 +17,7 @@ import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
 import {
-  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, keyCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
+  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, keyCommand, rmCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
 } from '../utils/unreadable';
 
 export interface ResolveOptions {
@@ -216,7 +216,7 @@ function showDeleted(c: Extract<Conflict, { kind: 'deleted' }>, side: Side | und
   const changed: Side = c.deletedBy === 'ours' ? 'theirs' : 'ours';
   const message = `${displayPath(c.path)} has a modify/delete conflict: ${c.deletedBy} deleted '${c.key}' and ${changed} changed it. `
     + `There are no two values to choose between, so \`${bin} resolve\` writes nothing here. Which to keep is the user's call: `
-    + `keep the entry with ${gitAdd(c)}, or drop it with \`${keyCommand(`${bin} rm${scopeFlag(c)}`, c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
+    + `keep the entry with ${gitAdd(c)}, or drop it with \`${rmCommand(scopeFlag(c), c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
   if (side !== undefined) {
     printError(message, 'INVALID_INPUT');
     return undefined;

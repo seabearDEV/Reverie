@@ -19,7 +19,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -489,7 +489,9 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
   const said: string[] = [];
   if (held.length > 0) {
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
-    const fix = held.map(h => `\`${keyCommand(`${bin} confirm remove${h.scope === 'global' ? ' -G' : ''}`, h.key)}\``).join(', ');
+    // #341 (#305 F126): named with --exact. Read through the aliases, a flag's
+    // name that is also an alias of another entry cleared that entry's flag.
+    const fix = held.map(h => `\`${confirmRemoveCommand(h.scope === 'global' ? ' -G' : '', h.key)}\``).join(', ');
     const lead = removed
       ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
       : `${quotedName(key)} still requires confirmation`;

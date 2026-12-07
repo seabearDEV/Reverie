@@ -475,8 +475,8 @@ describe('where a confirmation flag is listed (#255, #256, #257)', () => {
       const r = rvr('confirm', 'remove', 'OPS.DEPLOY');
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("it is flagged as 'ops.deploy' in the project list and 'ops.deploy' in the global list");
-      expect(r.stderr).toContain('confirm remove ops.deploy`');
-      expect(r.stderr).toContain('confirm remove -G ops.deploy`');
+      expect(r.stderr).toContain('confirm remove --exact ops.deploy`');
+      expect(r.stderr).toContain('confirm remove -G --exact ops.deploy`');
       // Following it, once each: the second call is the last.
       expect(rvr('confirm', 'remove', 'ops.deploy').status).toBe(0);
       const last = rvr('confirm', 'remove', '-G', 'ops.deploy');

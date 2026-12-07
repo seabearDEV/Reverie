@@ -226,7 +226,7 @@ describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays 
     // The message that says what to do names rm, not "by hand".
     const before = json(['get', 'keep']);
     const hint = (before.warnings ?? []).map(w => w.message).join('\n');
-    expect(hint).toContain('rm bad');
+    expect(hint).toContain('rm --exact bad');
     expect(hint).not.toContain('by hand');
 
     const r = json(['rm', 'bad', '-f']);
@@ -255,7 +255,7 @@ describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays 
     fs.writeFileSync(projectFile('grp.sub.json'), TRUNCATED);
     const r = json(['rm', 'grp', '-f']);
     expect(r.error?.code).toBe('STORE_UNREADABLE');
-    expect(r.error?.message).toContain('rm grp.sub');
+    expect(r.error?.message).toContain('rm --exact grp.sub');
     expect(exists(projectFile('grp.ok.json'))).toBe(true);
   });
 
@@ -297,7 +297,7 @@ describe('L17 (#270 item 3): rm removes an invalid entry file; a conflict stays 
   it('the store README no longer calls a hand delete the fix', () => {
     const readme = fs.readFileSync(projectFile('_README.md'), 'utf8');
     expect(readme).not.toContain('removing a file here by hand is the fix');
-    expect(readme).toContain('rm <key>');
+    expect(readme).toContain('rm --exact <key>');
   });
 });
 

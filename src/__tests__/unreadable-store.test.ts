@@ -541,7 +541,7 @@ describe('messages', () => {
     );
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     expect(resolutionHint(truncated)).toBe(
-      `Restore /repo/.reverie/a.cut.json from version control or a backup, or remove it: \`${bin} rm a.cut\`.`,
+      `Restore /repo/.reverie/a.cut.json from version control or a backup, or remove it: \`${bin} rm --exact a.cut\`.`,
     );
   });
 
@@ -567,7 +567,7 @@ describe('messages', () => {
 
   it('a mixed set gets both fixes, each labelled', () => {
     const bin = getBinaryName();
-    const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store)`;
+    const removeEach = `\`${bin} rm --exact <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
     fs.mkdirSync(path.join(dir, '.git'));
@@ -633,7 +633,7 @@ describe('messages', () => {
       + '(or `--theirs`), then its `add`; with none, ';
     expect(resolutionHint(entry)).toBe(`Which side to keep is the user's call: \`${bin} resolve context.next_session\` shows both sides, but keeps neither here `
       + `(it is not in a git work tree): ${vcs('/repo/.reverie/context.next_session.json')}copy the value to keep from the file, delete the file by hand, `
-      + `then \`${bin} set context.next_session <value>\`.`);
+      + `then \`${bin} set --exact context.next_session <value>\`.`);
     expect(resolutionHint({ ...aliases, reason: 'conflict' })).toBe(`Which side to keep is the user's call (it is not in a git work tree, so \`${bin} resolve _aliases\` `
       + `does not merge it): ${vcs('/repo/.reverie/_aliases.json')}delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\`.`);
     expect(resolutionHint({ ...confirm, reason: 'conflict' })).toBe(`\`${bin} resolve _confirm\` merges both sides, keeping every flag.`);
@@ -645,7 +645,7 @@ describe('messages', () => {
     const bin = getBinaryName();
     const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
       + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
-      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${bin} set <key> <value>\`; `
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${bin} set --exact <key> <value>\`; `
       + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${bin} alias set <name> <key>\` (with -G in the global store)`;
     const outside = [entry, aliases];
     for (const lines of [unreadableWarningBlock(outside), bootstrapUnreadableLines(outside)]) {
@@ -665,9 +665,9 @@ describe('messages', () => {
   // #305 R2: a key that starts with `-` goes after `--`, the options before it; one that starts with `=` is quoted (zsh).
   it('a command naming a key that starts with - or = runs as printed', () => {
     const bin = getBinaryName();
-    expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G -- -x.y <value>\``);
-    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set --single '=k.y' <value>\``);
-    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm -- -x.y\``);
+    expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G --exact -- -x.y <value>\``);
+    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set --single --exact '=k.y' <value>\``);
+    expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm --exact -- -x.y\``);
     expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json' })).toContain(`\`${bin} resolve -- -x.y\` shows both sides`);
     // From inside the store directory, in its work tree, the path git would read as an option is `./-…`.
     const repo = fs.realpathSync(dir);

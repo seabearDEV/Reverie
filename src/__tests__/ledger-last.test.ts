@@ -81,11 +81,11 @@ describe('#305 F119: a command that names a key or an alias runs as printed', ()
     ok(['set', '--', '-c.x', 'echo hi']);
     ok(['confirm', 'set', '--', '-c.x']);
     const [fix] = commands(rvr(['confirm', 'remove', '-G', '--', '-c.x']).all);
-    expect(fix).toBe(`${BIN} confirm remove -- -c.x`);
+    expect(fix).toBe(`${BIN} confirm remove --exact -- -c.x`);
     expect(sh(fix).status, fix).toBe(0);
     ok(['set', 'a b.c', 'echo hi']);
     ok(['confirm', 'set', 'a b.c']);
-    expect(commands(rvr(['confirm', 'remove', '-G', 'a b.c']).all)[0]).toBe(`${BIN} confirm remove 'a b.c'`);
+    expect(commands(rvr(['confirm', 'remove', '-G', 'a b.c']).all)[0]).toBe(`${BIN} confirm remove --exact 'a b.c'`);
   });
 
   it('confirm remove -G, of a flag held in the global list', () => {
@@ -93,7 +93,7 @@ describe('#305 F119: a command that names a key or an alias runs as printed', ()
     ok(['confirm', 'set', '-G', '--', '-g.x']);
     ok(['set', '--', '-g.x', 'echo hi']);
     const [fix] = commands(rvr(['confirm', 'remove', '--', '-g.x']).all);
-    expect(fix).toBe(`${BIN} confirm remove -G -- -g.x`);
+    expect(fix).toBe(`${BIN} confirm remove -G --exact -- -g.x`);
     expect(sh(fix).status, fix).toBe(0);
   });
 
@@ -342,9 +342,9 @@ describe('#305 F116: set --single takes a key that holds =', () => {
     const marks = '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n';
     ok(['set', 'a', 'KEEP']);
     for (const k of ['c.d', 'e.f']) fs.writeFileSync(path.join(store(), `${k}.json`), marks);
-    expect(rvr(['context']).all).toContain(`\`${BIN} set <key> <value>\``);
+    expect(rvr(['context']).all).toContain(`\`${BIN} set --exact <key> <value>\``);
     fs.writeFileSync(path.join(store(), 'a=b.json'), marks);
-    expect(rvr(['context']).all).toContain(`\`${BIN} set --single <key> <value>\``);
+    expect(rvr(['context']).all).toContain(`\`${BIN} set --single --exact <key> <value>\``);
     expect(rvr(['context']).all).not.toContain(`${BIN} set <key>`);
     for (const k of ['c.d', 'e.f', 'a=b']) fs.rmSync(path.join(store(), `${k}.json`));
 
@@ -353,9 +353,9 @@ describe('#305 F116: set --single takes a key that holds =', () => {
       ok(['set', '--single', k, 'v']);
       for (let i = 0; i < 5; i++) ok(['reply', k, `note ${i}`]);
     }
-    expect(ok(['stale']).stdout).toContain(`\`${BIN} set --single <key> <value> --fold\``);
+    expect(ok(['stale']).stdout).toContain(`\`${BIN} set --single --exact <key> <value> --fold\``);
     for (const k of ['a=b', 'm.n']) fs.rmSync(path.join(store(), `${k}.json`));
-    expect(rvr(['lint']).all).toContain(`\`${BIN} set --single <key> <value>\``);
+    expect(rvr(['lint']).all).toContain(`\`${BIN} set --single --exact <key> <value>\``);
     expect(ok(['get', 'a', '-p']).stdout.trim()).toBe('KEEP');
   });
 
@@ -391,7 +391,7 @@ describe('#305 F116: set --single takes a key that holds =', () => {
     // Any other key is named as before.
     put('k.v', 'post');
     for (let i = 0; i < 5; i++) ok(['reply', 'k.v', `r${i}`]);
-    expect(commands(ok(['get', 'k.v']).all)).toEqual([`${BIN} set k.v <value> --fold`]);
+    expect(commands(ok(['get', 'k.v']).all)).toEqual([`${BIN} set --exact k.v <value> --fold`]);
   });
 });
 

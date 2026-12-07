@@ -616,7 +616,7 @@ describe('a side whose own lines are shaped like conflict markers (#305 L65, L66
     // #305 F94: before the first commit git has no history of the file, and `log HEAD` exits 128:
     // no git command to name, the way out by hand.
     expect(j.error!.message).toContain('The repository has no commit yet, so git has no history of it either. Which side to keep is the user\'s call: '
-      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set u <value>\`.`);
+      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set --exact u <value>\`.`);
     expect(j.error!.message).not.toContain('`git ');
     // After one, the history it names, the log running as printed.
     put('first', 'f', T0);
@@ -825,7 +825,7 @@ describe('the commands the hints print run as printed', () => {
     // An invalid file's removal.
     putRaw('-x.y.json', '{"value": ');
     const rm = commands((json(['lint']).result as { unreadable: { fix: string }[] }).unreadable[0].fix)[0];
-    expect(rm).toBe(`${BIN} rm -- -x.y`);
+    expect(rm).toBe(`${BIN} rm --exact -- -x.y`);
     runs(rm);
     expect(fs.existsSync(path.join(store(), '-x.y.json'))).toBe(false);
   });
@@ -978,30 +978,30 @@ describe('the commands the hints print run as printed', () => {
     expect(JSON.parse(read('_aliases.json'))).toEqual({});
     // An entry with an entry stored under it: rm removes both.
     put(`${key}.sub`, 'sub', T0);
-    expect(paste(lintFix(), 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(paste(lintFix(), 'rm')).toBe(`${BIN} rm --exact 'a b;echo x.c'`);
     expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
     // rename's refusal of the same pair names the same rm.
     put(key, 'v', T0);
     put(`${key}.sub`, 'sub', T0);
-    expect(paste(json(['rename', key, 'zz']).error!.message, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(paste(json(['rename', key, 'zz']).error!.message, 'rm')).toBe(`${BIN} rm --exact 'a b;echo x.c'`);
     expect(fs.existsSync(path.join(store(), `${key}.json`)) || fs.existsSync(path.join(store(), `${key}.sub.json`))).toBe(false);
     // A thread whose entry is gone: rm removes it.
     put(key, 'v', T0);
     expect(rvr(['reply', key, 'a reply']).status).toBe(0);
     fs.rmSync(path.join(store(), `${key}.json`));
     const orphan = json(['lint']).result as { orphanedReplies: { fix: string }[] };
-    expect(paste(orphan.orphanedReplies[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(paste(orphan.orphanedReplies[0].fix, 'rm')).toBe(`${BIN} rm --exact 'a b;echo x.c'`);
     expect(replies()).toEqual([]);
     // An entry file that is not valid: rm removes it.
     putRaw(`${key}.json`, '{"value": ');
     const invalid = json(['lint']).result as { unreadable: { fix: string }[] };
-    expect(paste(invalid.unreadable[0].fix, 'rm')).toBe(`${BIN} rm 'a b;echo x.c'`);
+    expect(paste(invalid.unreadable[0].fix, 'rm')).toBe(`${BIN} rm --exact 'a b;echo x.c'`);
     expect(fs.existsSync(path.join(store(), `${key}.json`))).toBe(false);
     // The global store's pair, linted from the project: -G.
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
     for (const k of ['ns.k', 'ns.k.sub']) fs.writeFileSync(path.join(g, `${k}.json`), serializeEntryWrapper({ value: k, meta: { created: T0, updated: T0 } }));
-    expect(paste(lintFix(['-G']), 'rm')).toBe(`${BIN} rm -G ns.k`);
+    expect(paste(lintFix(['-G']), 'rm')).toBe(`${BIN} rm -G --exact ns.k`);
     expect(fs.readdirSync(g).filter(f => f.startsWith('ns.'))).toEqual([]);
   });
 });
@@ -1034,7 +1034,7 @@ describe('the global store', () => {
       'Which side to keep is the user\'s call (under a rebase, ours is the branch being rebased onto).',
       `\`${BIN} resolve\` keeps neither side here: keep it with the version control that tracks the store (yadm, vcsh, git with \`--git-dir\`): `
         + `its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; with none, copy the value to keep from the file, `
-        + `delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
+        + `delete the file by hand, then \`${BIN} set -G --exact gk <value>\`.`,
       '',
     ].join('\n'));
     const kept = json(['resolve', '-G', 'gk', '--keep', 'theirs']);
@@ -1044,7 +1044,7 @@ describe('the global store', () => {
       message: `\`${BIN} resolve\` keeps no side of 'gk': ${path.join(g, 'gk.json')} is not in a git work tree, so its two sides could be read only from its conflict markers, `
         + 'which either side\'s text can imitate. Nothing was written. Which side to keep is the user\'s call: keep it with the version control that tracks the store '
         + `(yadm, vcsh, git with \`--git-dir\`): its \`checkout --ours -- ${path.join(g, 'gk.json')}\` (or \`--theirs\`), then its \`add\`; `
-        + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`,
+        + `with none, copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G --exact gk <value>\`.`,
     });
     expect(fs.readFileSync(path.join(g, 'gk.json'), 'utf8')).toBe(conflicted);
     expect(fs.existsSync(path.join(g, '_replies'))).toBe(false);
@@ -1060,7 +1060,7 @@ describe('the global store', () => {
     fs.writeFileSync(path.join(g, 'gk.json'), broken);
     const outside = json(['get', '-G', 'gk']).error!.message;
     const own = 'its conflict markers do not give two valid store files, and there is no git work tree to ask. Which side to keep is the user\'s call: '
-      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G gk <value>\`.`;
+      + `copy the value to keep from the file, delete the file by hand, then \`${BIN} set -G --exact gk <value>\`.`;
     expect(outside).toContain(`\`resolve\` cannot rebuild both sides of it: ${own}`);
     expect(outside).not.toContain(`${BIN} resolve`);
     expect(json(['resolve', '-G', 'gk']).error!.message).toBe(`Cannot rebuild both sides of ${path.join(g, 'gk.json')}: ${own}`);
@@ -1084,7 +1084,7 @@ describe('the global store', () => {
     const fix = (args: string[]) => { const r = rvr(args); return `${r.stdout}${r.stderr}`.split('\n').filter(l => l.includes('resolve <key>')); };
     const neither = `\`${BIN} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
       + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
-      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${BIN} set <key> <value>\`; `
+      + `with none, for an entry, copy the value to keep from the file, delete the file by hand, then \`${BIN} set --exact <key> <value>\`; `
       + `for the alias map, delete the file by hand, then re-add each alias to keep: \`${BIN} alias set <name> <key>\` (with -G in the global store)`;
     expect(fix(['context', '-G'])).toEqual([`   Which side to keep is the user's call, and here, outside a git work tree, ${neither}.`]);
     // The project's store is in a git work tree, the global one in none: one line, true of both.
@@ -1201,7 +1201,7 @@ describe('a modify/delete conflict', () => {
     );
     const said = `.reverie/gone.key.json has a modify/delete conflict: theirs deleted 'gone.key' and ours changed it. There are no two values to choose between, `
       + `so \`${BIN} resolve\` writes nothing here. Which to keep is the user's call: keep the entry with \`git add .reverie/gone.key.json\`, `
-      + `or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`;
+      + `or drop it with \`${BIN} rm --exact gone.key\`, then \`git rm .reverie/gone.key.json\`.`;
     const t = rvr(['resolve', 'gone.key']);
     expect(t.status).toBe(0);
     expect(t.stdout).toBe(`${said}\n`);
@@ -1213,7 +1213,7 @@ describe('a modify/delete conflict', () => {
 
     const expected = [{
       file: '.reverie/gone.key.json', deletedBy: 'theirs',
-      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm --exact gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
     }];
     const lint = json(['lint']);
     expect(lint.status).toBe(1);
@@ -1238,7 +1238,7 @@ describe('a modify/delete conflict', () => {
       fix: 'No flag either side has may be dropped: keep the file with `git add .reverie/_confirm.json` (dropping it would drop every flag in it).',
     }, {
       file: '.reverie/gone.key.json', deletedBy: 'theirs',
-      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
+      fix: `Which to keep is the user's call: keep the file with \`git add .reverie/gone.key.json\`, or drop it with \`${BIN} rm --exact gone.key\`, then \`git rm .reverie/gone.key.json\`.`,
     }]);
     // The fix stated once for both: the confirmation list is never dropped.
     expect(lint.error!.message).toContain('Never drop the confirmation list (`_confirm.json`): keep it, or every entry it flags runs unasked.');
@@ -1255,7 +1255,7 @@ describe('a modify/delete conflict', () => {
     expect(lint.result?.modifyDeleteConflicts).toEqual([{
       file: path.join(g, 'gk.json'), deletedBy: 'theirs',
       // The global store is a repository of its own, the cwd (the project) outside it: `git -C` (#305 F51).
-      fix: `Which to keep is the user's call: keep the file with \`git -C ${g} add ./gk.json\`, or drop it with \`${BIN} rm -G gk\`, then \`git -C ${g} rm ./gk.json\`.`,
+      fix: `Which to keep is the user's call: keep the file with \`git -C ${g} add ./gk.json\`, or drop it with \`${BIN} rm -G --exact gk\`, then \`git -C ${g} rm ./gk.json\`.`,
     }]);
   });
 });
@@ -1350,7 +1350,7 @@ describe('what resolve refuses', () => {
     const bad = json(['resolve', 'bad']);
     expect(bad.error?.code).toBe('STORE_UNREADABLE');
     expect(bad.error?.message).toBe(`'bad' has no merge conflict to resolve: .reverie/bad.json is not a valid store file. `
-      + `Restore .reverie/bad.json from version control or a backup, or remove it: \`${BIN} rm bad\`.`);
+      + `Restore .reverie/bad.json from version control or a backup, or remove it: \`${BIN} rm --exact bad\`.`);
     expect(json(['resolve', 'fine', '--keep', 'mine']).error).toEqual({ code: 'INVALID_INPUT', message: '--keep takes ours or theirs, not "mine".' });
     expect(json(['resolve', '_aliases']).error).toEqual({ code: 'INVALID_INPUT', message: 'The alias map of the project store has no merge conflict to resolve.' });
   });
