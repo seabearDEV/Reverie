@@ -212,7 +212,9 @@ describe('#305 F130 (3): --size-only counts the open questions the page lists', 
     ok(['set', inProject, 'the project handoff']);
     ok(['set', '-G', inGlobal, 'the global handoff']);
     ok(['set', 'arch.a', 'an entry']);
-    ok(['reply', 'context.next_session', '--type', 'question', 'why?']);
+    // Asked with the key as the project store spells it: a disk that keeps
+    // both spellings refuses the other one, which would share its thread.
+    ok(['reply', inProject, '--type', 'question', 'why?']);
     ok(['reply', 'arch.a', '--type', 'question', 'how?']);
 
     for (const args of [[] as string[], ['--plain'], ['--tier', 'full']]) {
@@ -232,7 +234,8 @@ describe('#305 F130 (3): --size-only counts the open questions the page lists', 
     // Built from its code point: the long s, which a disk that folds names opens as `s`.
     const key = `context.next_${String.fromCodePoint(0x17f)}ession`;
     ok(['set', key, 'the handoff']);
-    ok(['reply', 'context.next_session', '--type', 'question', 'why?']);
+    // Asked with the key as stored, for a disk that keeps `s` and the long s apart.
+    ok(['reply', key, '--type', 'question', 'why?']);
     const page = context(BIG);
     expect(listed(page)).toEqual([expect.stringContaining(`  ${key}: 1 question`)]);
     const at = size(bytes(page));
