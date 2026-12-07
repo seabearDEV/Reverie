@@ -88,6 +88,10 @@ function backupGlobalStore(label: string): string | null {
     for (const file of legacyFiles) {
       const src = path.join(dataDir, file);
       if (fs.existsSync(src)) {
+        // #305 F129: where a copy opens its source, a FIFO's copy waits for a
+        // writer. Refused as a directory's copy fails, so the reset or import
+        // that asked for the backup aborts. A symbolic link is followed, as before.
+        if (!fs.statSync(src).isFile()) throw new Error(`Refusing to back up a legacy store file that is not a regular file: ${src}`);
         const dest = path.join(backupSubDir, file);
         fs.copyFileSync(src, dest);
         fs.chmodSync(dest, 0o600);

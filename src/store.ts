@@ -197,13 +197,18 @@ function getGlobalStore(): ScopedStore {
       } catch (err) {
         debug(`Failed to ensure global data directory before migration: ${String(err)}`);
       }
+      // #305 F129: neither stage runs past a legacy file that is not a
+      // regular file. The first read it, and waited on a FIFO; the second
+      // migrates a `data.json` on its own, and with a store directory in
+      // place renames one aside.
+      const refused = refusesLegacyFile();
       try {
-        migrateToUnifiedFile();
+        if (!refused) migrateToUnifiedFile();
       } catch (err) {
         debug(`Legacy→unified migration error: ${String(err)}`);
       }
       try {
-        migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
+        if (!refused) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
       } catch (err) {
         debug(`Unified→directory migration error (global): ${String(err)}`);
         // If migration failed and the store directory doesn't exist, the user's
@@ -830,6 +835,37 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
 }
 
 // ── Migration ──────────────────────────────────────────────────────────
+
+/**
+ * #305 F129: is a legacy file in the data directory there and not a regular
+ * file (a FIFO, a socket, a directory)? Then the migration refuses, and says
+ * so once per process, whether or not there is a store directory. It read
+ * each file as it came: a FIFO's read waits for a writer, so every command
+ * that reaches the global store hung, and a directory read as an empty file.
+ * Neither is an absent file: migrated without its `confirm.json`, a store
+ * holds no confirmation flag, and every entry that file flagged runs
+ * unasked. A symbolic link is followed, as before (the data directory is the
+ * user's own), and one to nothing is still no file.
+ */
+function refusesLegacyFile(): boolean {
+  const dataDir = getDataDirectory();
+  const notRegular = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'].map(name => path.join(dataDir, name)).find(p => {
+    try {
+      return !fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (notRegular === undefined) return false;
+  const wayOut = path.basename(notRegular) === 'confirm.json'
+    ? 'Put a regular file that holds every confirmation flag in its place: migrated without them, every flagged entry would run unasked.'
+    : 'Move it away, or put a regular file in its place.';
+  console.warn(
+    `[Reverie] Warning: Refusing to read a legacy store file that is not a regular file: ${notRegular}. ` +
+    `No legacy file was migrated or renamed aside. ${wayOut}`
+  );
+  return true;
+}
 
 function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   const unifiedPath = getUnifiedDataFilePath();
