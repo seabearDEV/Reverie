@@ -471,16 +471,15 @@ function handoffBannerOf(flat: Record<string, string>, meta: Record<string, numb
   gistChars: number, getHint: string, postKey: string, textPage: boolean): HandoffBanner | undefined {
   return buildHandoffBanner(flat, meta, Date.now(), {
     notes,
-    // #305 F115: on a text page the post's gist spells a line holding a terminal control, as an index line's does.
-    gist: (t, from) => (isEncrypted(t) ? ENCRYPTED_DISPLAY
-      : formatIndexText(indexEntryOf(t, gistChars), textPage && from === 'post' ? shownValueLines : undefined)),
+    // #305 F115, F117: on a text page a gist, the post's or a note's, spells a line holding a terminal control, as an index line's does.
+    gist: t => (isEncrypted(t) ? ENCRYPTED_DISPLAY : formatIndexText(indexEntryOf(t, gistChars), textPage ? shownValueLines : undefined)),
     // #305 F58, F82: a leading note or post that holds ciphertext, masked as `get` masks it.
     show: shownReplyText,
     getHint,
     postKey,
     breakAtCr: textPage,
-    // #305 F115: a value: on a text page a line holding a terminal control is spelled `$'…'`.
-    ...(textPage && { postLine: shownValueLine }),
+    // #305 F115, F117: on a text page a line holding a terminal control is spelled `$'…'`.
+    ...(textPage && { shownLine: shownValueLine }),
   });
 }
 

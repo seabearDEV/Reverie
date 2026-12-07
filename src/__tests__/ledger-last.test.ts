@@ -10,6 +10,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { openMcpSession, type McpSession } from './helpers/mcpSession';
 import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 
 const CLI = path.resolve('dist/index.js');
@@ -19,6 +20,7 @@ const BIN = path.basename(CLI);
 let root: string;
 let proj: string;
 let dataDir: string;
+let session: McpSession | undefined;
 const store = () => path.join(proj, '.reverie');
 const globalStore = () => path.join(dataDir, 'store');
 
@@ -49,6 +51,12 @@ function sh(cmd: string, shell = 'sh') {
   return { status: r.status, all: r.stdout.toString() + r.stderr.toString() };
 }
 
+/** A tool's text blocks, from one server per test. */
+async function mcp(tool: string, args: Record<string, unknown> = {}): Promise<string[]> {
+  session ??= await openMcpSession({ cwd: proj, env: env() });
+  return (await session.call(tool, args)).content.map(t => t.text);
+}
+
 /** The commands `text` names in backticks. */
 const commands = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]).filter(c => c.startsWith(`${BIN} `));
 
@@ -62,7 +70,11 @@ beforeEach(() => {
   ok(['init', '--no-scan', '--no-claude', '--no-agents']);
 });
 
-afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => {
+  session?.close();
+  session = undefined;
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 describe('#305 F119: a command that names a key or an alias runs as printed', () => {
   it('confirm remove, of a flag held in the other list', () => {
@@ -163,5 +175,58 @@ describe('#305 F124: a FIFO in a store file\'s place hangs no command', () => {
     ok(['set', 'k.v', 'v']);
     fifo(path.join(store(), 'z.z.json'));
     finishes([['get', 'k.v'], ['get', 'z.z'], ['get'], ['context'], ['lint'], ['set', 'z.z', '1'], ['rm', '-f', 'z.z'], ['data', 'import', 'entries', file(), '--force'], ['data', 'reset', 'entries', '--force']]);
+  });
+});
+
+describe('#305 F117: reply and note text prints no terminal control on a text surface', () => {
+  const OSC = '\x1b]0;title\x07';
+  const raw = `first\nsecond ${OSC}\u009b2J\x7f`;
+  const spelled = "$'second \\x1b]0;title\\x07\\xc2\\x9b2J\\x7f'";
+  // C0 but the tab and the newline, DEL, C1.
+  // eslint-disable-next-line no-control-regex
+  const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+
+  beforeEach(() => {
+    ok(['set', 'k.v', 'post']);
+    ok(['reply', 'k.v', raw]);
+    // Two writers: the second note leads, the first is an earlier line.
+    ok(['reply', 'context.next_session', `older ${OSC}`]);
+    expect(rvr(['reply', 'context.next_session', raw], proj, { RVR_COMMITTER: 'bob@example.com' }).status).toBe(0);
+  });
+
+  it('CLI: the thread under a value, the handoff thread, and the front page at each tier', () => {
+    for (const args of [['get', 'k.v'], ['get', 'context.next_session'], ['context'], ['context', '--tier', 'essential'], ['context', '--tier', 'full']]) {
+      const out = ok(args).all;
+      expect(CONTROL.exec(out)?.[0], `${args.join(' ')}: ${JSON.stringify(out)}`).toBeUndefined();
+    }
+    expect(ok(['get', 'k.v']).stdout).toContain(`: first\n  ${spelled}\n`);
+    const page = ok(['context']).stdout;
+    expect(page).toContain(`:\n  first\n  ${spelled}\n`);
+    expect(page).toContain(": $'older \\x1b]0;title\\x07'\n");
+  });
+
+  it('MCP: reverie_get and reverie_context', async () => {
+    for (const [tool, args] of [['reverie_get', { key: 'k.v' }], ['reverie_get', { key: 'context.next_session' }], ['reverie_context', {}]] as const) {
+      const out = (await mcp(tool, args)).join('\n');
+      expect(CONTROL.exec(out)?.[0], `${tool}: ${JSON.stringify(out)}`).toBeUndefined();
+      expect(out).toContain(spelled);
+    }
+  });
+
+  it('exact output keeps the text: get --json, context --json and context -p', () => {
+    const got = JSON.parse(ok(['get', 'k.v', '--json']).stdout) as { result: { _replies: { text: string }[] } };
+    expect(got.result._replies[0].text).toBe(raw);
+    expect(ok(['context', '--json']).stdout).toContain(JSON.stringify(raw).slice(1, -1));
+    expect(ok(['context', '-p']).stdout).toContain(`second ${OSC}`);
+  });
+
+  it('the budget counts a spelled note as the page prints it', () => {
+    ok(['reply', 'context.next_session', '\x01'.repeat(400)]);
+    for (let i = 0; i < 12; i++) ok(['set', `z.k${i}`, 'x'.repeat(100)]);
+    const budget = Buffer.byteLength(ok(['context']).stdout, 'utf8') - 600;
+    ok(['config', 'set', 'bootstrap_max_response_bytes', String(budget)]);
+    const page = ok(['context']).stdout;
+    expect(page).toContain(`$'${'\\x01'.repeat(400)}'`);
+    expect(Buffer.byteLength(page, 'utf8')).toBeLessThanOrEqual(budget);
   });
 });

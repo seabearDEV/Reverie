@@ -19,6 +19,7 @@ import { isEncrypted } from './crypto';
 import { readThread, repliesPhrase, type Reply } from './replies';
 import { replyStoreDir } from './replyStoreDirs';
 import { debug } from './debug';
+import { shownValueLine } from './wordWrap';
 import type { UnreadableFile } from './unreadable';
 
 export interface ThreadView {
@@ -74,13 +75,14 @@ function replyTime(created: number): string {
  * indented (an empty one stays empty), so no text in a reply starts a line
  * the way a reply does. A carriage return breaks a line as a newline does:
  * on a terminal it would otherwise put what follows it at the start of the
- * line. None when there are no replies.
+ * line. A line holding a terminal control is spelled `$'…'`, as a value's
+ * is (#305 F117). None when there are no replies.
  */
 export function threadLines(replies: readonly Reply[]): string[] {
   if (replies.length === 0) return [];
   const lines = [`Replies (${replies.length}):`];
   for (const r of replies) {
-    const [first, ...rest] = shownReplyText(r.text).split(/\r\n|\r|\n/);
+    const [first, ...rest] = shownReplyText(r.text).split(/\r\n|\r|\n/).map(shownValueLine);
     const what = r.commit !== undefined ? `${r.type} ${r.commit}` : r.type;
     lines.push(`- ${replyTime(r.created)} ${r.by} (${what}):${first === '' ? '' : ` ${first}`}`);
     for (const line of rest) lines.push(line === '' ? '' : `  ${line}`);
