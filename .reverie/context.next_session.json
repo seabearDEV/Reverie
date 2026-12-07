@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-07: #340 READY (ed12997), F126 out: owner merges. #342 DRAFT stacked on it (fix/305-exact, 2695803): --exact (#341), F126-F128, F132; reviewed. Before it goes ready the owner decides F134 (export of an unreadable list is empty) and F132 (L65 nested shape now refused). After #340 merges: git rebase --onto main ed12997 fix/305-exact, retarget to main. Open: F133, F129-F131. Then: security audit (Leg B), gate fuzz long, notes check on a case-sensitive image. After #342: F128 rule into context.confirmGate, context.gateFuzz. project.inFlight is stale. Owner: npm run install-local (F101).",
+  "value": "2026-12-07: #340 READY (ed12997): owner merges. #342 READY on it (fix/305-exact, 70d4b11): --exact on 5 cmds (#341), F126-F134, F136, F138; 2 reviews, CI green. After #340 merges: git rebase --onto main ed12997 fix/305-exact, retarget to main. Owner may veto: F136/F138 refusal (unmigrated legacy global store stops project cmds too); F138 fix unreviewed. Open in #305: F135, F137, empty store/ beside legacy files. Then: security audit (Leg B), gate fuzz long. After #342: F128 rule into context.confirmGate, context.gateFuzz. project.inFlight is stale. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796667603572
+    "updated": 1796680236638
   }
 }
