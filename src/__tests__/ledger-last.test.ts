@@ -118,3 +118,50 @@ describe('#305 F120: find prints no terminal control from its search term', () =
     expect(ok(['find', 'nope']).stdout).toBe("No matches found for 'nope'.\n");
   });
 });
+
+describe('#305 F124: a FIFO in a store file\'s place hangs no command', () => {
+  const fifo = (p: string) => {
+    fs.rmSync(p, { force: true });
+    expect(spawnSync('mkfifo', [p]).status).toBe(0);
+  };
+  /** Every command finishes; one that writes the sidecar or needs its backup may refuse. */
+  const finishes = (list: string[][], cwd = proj) => {
+    for (const args of list) expect(rvr(args, cwd).status, args.join(' ')).not.toBeNull();
+  };
+  const file = () => {
+    const p = path.join(root, 'in.json');
+    fs.writeFileSync(p, '{"i.x": "1"}');
+    return p;
+  };
+
+  it.each(['_confirm.json', '_aliases.json'])('%s, in the project and in the global store', name => {
+    ok(['set', 'k.v', 'echo hi']);
+    ok(['set', '-G', 'g.v', 'echo hi']);
+    for (const [dir, g] of [[store(), []], [globalStore(), ['-G']]] as const) {
+      fifo(path.join(dir, name));
+      const key = g.length > 0 ? 'g.v' : 'k.v';
+      const read = rvr(['get', ...g, key]);
+      expect(read.status, read.all).toBe(0);
+      expect(read.stdout).toContain('echo hi');
+      expect(read.stderr).toContain(`${name} is not a regular file the store can read`);
+      finishes([['context', ...g], ['find', ...g, 'hi'], ['lint', ...g], ['run', ...g, key], ['confirm', 'list', ...g], ['alias', 'list', ...g], ['set', ...g, 'z.z', '1'],
+        ['confirm', 'set', ...g, key], ['data', 'export', 'entries', ...g], ['data', 'import', 'entries', file(), '--merge', '--force', ...g], ['data', 'import', 'entries', file(), '--force', ...g],
+        ['data', 'reset', 'entries', '--force', ...g], ['resolve', ...g, name.replace('.json', '')]]);
+      expect(fs.lstatSync(path.join(dir, name)).isFIFO(), 'left in place').toBe(true);
+      fs.rmSync(path.join(dir, name));
+    }
+  });
+
+  it('an unreadable confirmation list still gates every run', () => {
+    ok(['set', 'k.v', `touch ${path.join(root, 'ran')}`]);
+    fifo(path.join(store(), '_confirm.json'));
+    expect(rvr(['run', 'k.v']).status).toBe(1);
+    expect(fs.existsSync(path.join(root, 'ran'))).toBe(false);
+  });
+
+  it('an entry file', () => {
+    ok(['set', 'k.v', 'v']);
+    fifo(path.join(store(), 'z.z.json'));
+    finishes([['get', 'k.v'], ['get', 'z.z'], ['get'], ['context'], ['lint'], ['set', 'z.z', '1'], ['rm', '-f', 'z.z'], ['data', 'import', 'entries', file(), '--force'], ['data', 'reset', 'entries', '--force']]);
+  });
+});

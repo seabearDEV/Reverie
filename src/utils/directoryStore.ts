@@ -406,6 +406,8 @@ function readStoreFile(filePath: string): string {
   if (st.isSymbolicLink()) {
     throw new Error(`Refusing to read symlinked store file: ${filePath}`);
   }
+  // #305 F124: a FIFO's read waits for a writer, so every command hung on one at a sidecar's path.
+  if (!st.isFile()) throw new Error(`Refusing to read a store file that is not a regular file: ${filePath}`);
   return fs.readFileSync(filePath, 'utf8');
 }
 
