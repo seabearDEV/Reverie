@@ -117,6 +117,20 @@ describe('#305 F119: a command that names a key or an alias runs as printed', ()
   });
 });
 
+describe('#305 F119: names -h and --help', () => {
+  it.each(['-h', '--help'])('alias remove -G -- %s removes that alias', name => {
+    ok(['set', '-G', 'g.k', 'v']);
+    fs.writeFileSync(path.join(globalStore(), '_aliases.json'), JSON.stringify({ [name]: 'g.k' }));
+    const r = sh(`${BIN} alias remove -G -- ${name}`);
+    expect(r.all).not.toContain('Usage:');
+    expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_aliases.json'), 'utf8'))).toEqual({});
+  });
+
+  it('before --, they still ask for help', () => {
+    for (const args of [['alias', 'remove', '-h'], ['alias', 'remove', '--help']]) expect(ok(args).stdout).toContain('Usage:');
+  });
+});
+
 describe('#305 F120: find prints no terminal control from its search term', () => {
   it('a hit and a miss spell the term; a plain one is quoted as before', () => {
     const term = 'p\x1b[2Jq';
@@ -128,6 +142,35 @@ describe('#305 F120: find prints no terminal control from its search term', () =
     expect(hit).not.toContain('\x1b');
     expect(ok(['find', 'p']).stdout).toStartWith("Found 1 match for 'p':\n");
     expect(ok(['find', 'nope']).stdout).toBe("No matches found for 'nope'.\n");
+  });
+});
+
+describe('#305 F120: so does reverie_find', () => {
+  it('a miss spells the term; a plain one is quoted as before', async () => {
+    ok(['set', 'k.v', 'v']);
+    expect(await mcp('reverie_find', { query: 'zz\x1b[2J' })).toEqual(["No results found for $'zz\\x1b[2J'."]);
+    expect(await mcp('reverie_find', { query: 'zz' })).toEqual(["No results found for 'zz'."]);
+  });
+});
+
+describe('#305 F122: the way out of a broken confirmation list is no export file', () => {
+  it('the fix says so, for a list that is not valid and one that is not a file', () => {
+    ok(['set', 'k.v', 'echo v', '--confirm']);
+    const list = path.join(store(), '_confirm.json');
+    fs.writeFileSync(list, '{broken');
+    expect(rvr(['get', 'k.v']).all).toContain('not a `data export` file');
+    fs.rmSync(list);
+    fs.mkdirSync(list);
+    expect(rvr(['get', 'k.v']).all).toContain('not a `data export` file');
+  });
+});
+
+describe('#305 F124: a legacy store file', () => {
+  it('lint reads no .codexcli.json that is not a regular file', () => {
+    const old = path.join(root, 'old');
+    fs.mkdirSync(old);
+    expect(spawnSync('mkfifo', [path.join(old, '.codexcli.json')]).status).toBe(0);
+    expect(rvr(['lint'], old).status).not.toBeNull();
   });
 });
 
@@ -295,6 +338,35 @@ describe('#305 F116: set --single takes a key that holds =', () => {
     expect(rvr(['set', 'a=1', '--fold']).all).toContain('--fold takes one entry');
   });
 
+  it('a hint for several files, threads or folds names --single when one of the keys holds =', () => {
+    const marks = '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n';
+    ok(['set', 'a', 'KEEP']);
+    for (const k of ['c.d', 'e.f']) fs.writeFileSync(path.join(store(), `${k}.json`), marks);
+    expect(rvr(['context']).all).toContain(`\`${BIN} set <key> <value>\``);
+    fs.writeFileSync(path.join(store(), 'a=b.json'), marks);
+    expect(rvr(['context']).all).toContain(`\`${BIN} set --single <key> <value>\``);
+    expect(rvr(['context']).all).not.toContain(`${BIN} set <key>`);
+    for (const k of ['c.d', 'e.f', 'a=b']) fs.rmSync(path.join(store(), `${k}.json`));
+
+    // Two threads due for a fold, then the same two with no entry.
+    for (const k of ['a=b', 'm.n']) {
+      ok(['set', '--single', k, 'v']);
+      for (let i = 0; i < 5; i++) ok(['reply', k, `note ${i}`]);
+    }
+    expect(ok(['stale']).stdout).toContain(`\`${BIN} set --single <key> <value> --fold\``);
+    for (const k of ['a=b', 'm.n']) fs.rmSync(path.join(store(), `${k}.json`));
+    expect(rvr(['lint']).all).toContain(`\`${BIN} set --single <key> <value>\``);
+    expect(ok(['get', 'a', '-p']).stdout.trim()).toBe('KEEP');
+  });
+
+  it('a flag refused for a pair says how to set a key that holds = itself', () => {
+    for (const flag of ['--fold', '--encrypt', '--confirm', '--no-confirm']) {
+      const r = rvr(['set', 'a=b', 'v', flag]);
+      expect(r.status, flag).toBe(1);
+      expect(r.all, flag).toContain('--single');
+    }
+  });
+
   it('the fold note and the fix for a file with no way back name a set that runs as printed', () => {
     ok(['set', 'a', 'kept']);
     for (const key of ['a=b', '=k', '-a=b']) {
@@ -371,11 +443,27 @@ describe('#305 F121: a front page that fits is left whole', () => {
     expect(sizeFits(bytes(whole) - 1).fitsBudget).toBe(false);
   });
 
+  it.each([['only a handoff', [] as string[]], ['a handoff and a question', ['q']]])('a page with no entry on it is counted as printed: %s', (_, q) => {
+    for (const k of [...Array.from({ length: 6 }, (_v, i) => `arch.k${i}`), 'project.p']) ok(['rm', k, '-f']);
+    if (q.length > 0) ok(['reply', 'context.next_session', '--type', 'question', 'why?']);
+    const whole = context(1_000_000).stdout;
+    expect(whole).not.toContain('Aliases:');
+    expect(context(bytes(whole)).stdout).toBe(whole);
+    expect(sizeFits(bytes(whole)).fitsBudget).toBe(true);
+  });
+
+  it('--size-only says no fit for every budget at which files it cannot read cost the page something', () => {
+    for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(store(), `u.k${i}.json`), '<<<<<<< HEAD\n{"value": "a"}\n=======\n{"value": "b"}\n>>>>>>> feat\n');
+    const whole = context(1_000_000).stdout;
+    for (let max = bytes(whole) - 900; max <= bytes(whole) + 60; max += 60) {
+      expect(sizeFits(max).fitsBudget, String(max)).toBe(context(max).stdout === whole);
+    }
+  }, 60_000);
+
   it('MCP: whole at its own size, and sizeOnly agrees', async () => {
     const [whole] = await mcp('reverie_context');
     session!.close();
-    // The page has no final newline over MCP, so the count is one over.
-    for (const [max, fits] of [[bytes(whole) + 1, true], [bytes(whole), false]] as const) {
+    for (const [max, fits] of [[bytes(whole), true], [bytes(whole) - 1, false]] as const) {
       session = await openMcpSession({ cwd: proj, env: { ...env(), RVR_BOOTSTRAP_MAX_BYTES: String(max) } });
       expect((await mcp('reverie_context'))[0] === whole, String(max)).toBe(fits);
       expect((await mcp('reverie_context', { sizeOnly: true }))[0].includes('overhead fit')).toBe(fits);

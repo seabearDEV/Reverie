@@ -133,7 +133,7 @@ reverie
       // #227: a fold rewrites one post with what its thread said; a batch
       // names several. Refused before any pair is written.
       if (options.fold) {
-        printError('--fold takes one entry: set it on its own, `set <key> <value> --fold`.', 'INVALID_INPUT');
+        printError('--fold takes one entry: set it on its own, `set <key> <value> --fold`, with `--single` when its key holds `=`.', 'INVALID_INPUT');
         process.exitCode = 1;
         return;
       }
@@ -152,7 +152,7 @@ reverie
       ];
       const refused = dropped.find(([given]) => given);
       if (refused) {
-        printError(`${refused[1]} takes one entry, not key=value pairs: set it on its own, \`${refused[2]}\`.`, 'INVALID_INPUT');
+        printError(`${refused[1]} takes one entry, not key=value pairs: set it on its own, \`${refused[2]}\`, with \`--single\` when its key holds \`=\`.`, 'INVALID_INPUT');
         process.exitCode = 1;
         return;
       }
@@ -1192,8 +1192,11 @@ void (async () => {
   } else {
     // Fix nested subcommand --help routing (Commander v13 can't route --help
     // for nested subcommands when required positional args are missing)
-    if (userArgs.includes('--help') || userArgs.includes('-h')) {
-      const helpFreeArgs = userArgs.filter(a => a !== '--help' && a !== '-h');
+    // #305 F119: after `--` a word is a name, so an alias named `-h` can be removed.
+    const dashes = userArgs.indexOf('--');
+    const optionArgs = dashes === -1 ? userArgs : userArgs.slice(0, dashes);
+    if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
+      const helpFreeArgs = optionArgs.filter(a => a !== '--help' && a !== '-h');
       if (helpFreeArgs.length >= 2) {
         const parentCmd = reverie.commands.find(c => c.name() === helpFreeArgs[0]);
         if (parentCmd) {

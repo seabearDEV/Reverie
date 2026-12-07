@@ -103,6 +103,11 @@ export function setCommand(scope: string, key: string, opts = ''): string {
   return keyCommand(`${getBinaryName()} set${scope}${key.includes('=') ? ' --single' : ''}`, key, opts, ' <value>');
 }
 
+/** setCommand for any one of `keys`, `<key>` standing for it: with --single when one of them holds `=` (#305 F116). */
+export function setAnyCommand(scope: string, keys: readonly (string | undefined)[], opts = ''): string {
+  return `${getBinaryName()} set${scope}${keys.some(k => k?.includes('=')) ? ' --single' : ''} <key> <value>${opts}`;
+}
+
 /**
  * `git <verb> <files>` for the user to paste (#305 F23, F51), each path one
  * word. From a working directory outside the work tree the files are in
@@ -201,9 +206,9 @@ export function resolutionHint(f: UnreadableFile): string {
  */
 function confirmListHint(reason: 'parse' | 'read', it: string): string {
   return reason === 'read'
-    ? `Replace ${it} with a regular file that holds every flag of the list, from version control or a backup `
+    ? `Replace ${it} with a regular file that holds every flag of the list, from version control or a backup copy of it, not a \`data export\` file `
       + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.'
-    : `Restore ${it} from version control or a backup, or ${byHandWayOut('confirm', undefined, false)}.`;
+    : `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: read as a list, it flags nothing), or ${byHandWayOut('confirm', undefined, false)}.`;
 }
 
 /**
@@ -256,10 +261,10 @@ function conflictHint(f: UnreadableFile): string {
  * confirmation list is edited, never deleted: every entry it flags would
  * then run unasked.
  */
-export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', key: string | undefined, global: boolean): string {
+export function byHandWayOut(kind: 'entry' | 'aliases' | 'confirm' | 'reply', key: string | undefined, global: boolean, among: readonly (string | undefined)[] = []): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
-  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? setCommand(g, key) : `${bin} set${g} <key> <value>`}\``;
+  if (kind === 'entry') return `copy the value to keep from the file, delete the file by hand, then \`${key !== undefined ? setCommand(g, key) : setAnyCommand(g, among)}\``;
   if (kind === 'aliases') return `delete the file by hand, then re-add each alias to keep: \`${bin} alias set${g} <name> <key>\``;
   if (kind === 'reply') return 'restore it from a backup, or delete it by hand (a reply is a file of its own: nothing else goes with it)';
   return 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
@@ -316,7 +321,7 @@ function sharedConflictHint(files: UnreadableFile[], listed: readonly Unreadable
   if (outside === 0) return `Which side to keep is the user's call: ${settles}.${own}`;
   const neither = `\`${bin} resolve <key>\` shows both sides of an entry but keeps neither, and does not merge \`_aliases\` (\`_confirm\` it still merges, keeping every flag): `
     + 'keep a side with the version control that tracks the store (yadm, vcsh, git with `--git-dir`): its `checkout --ours -- <file>` (or `--theirs`), then its `add`; '
-    + `with none, for an entry, ${byHandWayOut('entry', undefined, false)}; for the alias map, ${byHandWayOut('aliases', undefined, false)} (with -G in the global store)`;
+    + `with none, for an entry, ${byHandWayOut('entry', undefined, false, sided.map(f => f.key))}; for the alias map, ${byHandWayOut('aliases', undefined, false)} (with -G in the global store)`;
   if (outside === sided.length) return `Which side to keep is the user's call, and here, outside a git work tree, ${neither}.${own}`;
   return `Which side to keep is the user's call. In a git work tree, ${settles}. Outside one, ${neither}.${own}`;
 }

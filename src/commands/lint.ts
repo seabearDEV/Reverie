@@ -12,7 +12,7 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, setCommand } from '../utils/unreadable';
+import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, setAnyCommand, setCommand } from '../utils/unreadable';
 import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
@@ -245,12 +245,13 @@ interface OrphanedThread {
 }
 
 /** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
-function orphanFix(global: boolean, key?: string): string {
+function orphanFix(global: boolean, keys: readonly string[]): string {
   const bin = getBinaryName();
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
-  const rm = key !== undefined ? keyCommand(`${bin} rm${g}`, key) : `${bin} rm${g} <key>`;
-  const set = key !== undefined ? setCommand(g, key) : `${bin} set${g} <key> <value>`;
+  const one = keys.length === 1;
+  const rm = one ? keyCommand(`${bin} rm${g}`, keys[0]) : `${bin} rm${g} <key>`;
+  const set = one ? setCommand(g, keys[0]) : setAnyCommand(g, keys);
   return `\`${rm}\` removes them; \`${set}\` gives them an entry again.`;
 }
 
@@ -382,6 +383,7 @@ function loadCustomSchema(): string[] | null {
     // has no extension, while the legacy `.codexcli.json` file ends in .json.
     // The _schema feature is not implemented for the directory layout yet.
     if (path.basename(projectFile) === '.reverie') return null;
+    if (!fs.statSync(projectFile).isFile()) return null;   // #305 F124: a FIFO's read waits for a writer
     const raw = JSON.parse(fs.readFileSync(projectFile, 'utf8')) as Record<string, unknown>;
     const schema = raw._schema as { namespaces?: string[] } | undefined;
     return schema?.namespaces ?? null;
@@ -515,7 +517,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     }
     if (allCasePairs.length > 0) payload.caseCollisions = [...caseCollisions.map(keys => ({ keys })), ...formPairs.map(keys => ({ keys, form: true })), ...trackedPairs.map(keys => ({ keys, tracked: true }))];
     if (overEntries.length > 0) payload.aliasesOverEntries = overEntries;
-    if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, t.key) }));
+    if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, [t.key]) }));
     if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, [d]) }));
     if (controlNames.length > 0) payload.controlCharacters = controlNames.map(c => ({ kind: c.kind, name: c.name, ...(c.target !== undefined && { target: c.target }), file: displayPath(c.path) }));
     if (entryPairs.length > 0) {
@@ -534,7 +536,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     } else if (overEntries.length > 0) {
       failJson('INVALID_INPUT', `${aliasOverEntryHeadline(overEntries.length)}: ${overEntries.map(p => `${describeAliasOverEntry(p)} (${aliasOverEntryFix(p)})`).join('; ')}`);
     } else if (orphans.length > 0) {
-      failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`);
+      failJson('INVALID_INPUT', `${orphanHeadline(orphans.length)}: ${orphans.map(describeOrphan).join('; ')}. ${orphanFix(replies.inGlobal, orphans.map(t => t.key))}`);
     } else if (deletions.length > 0) {
       failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions)}`);
     } else if (controlNames.length > 0) {
@@ -590,7 +592,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   if (orphans.length > 0) {
     console.log(color.red(color.bold(`\n${orphanHeadline(orphans.length)}:\n`)));
     for (const t of orphans) console.log(`  ${color.red(describeOrphan(t))}`);
-    console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(replies.inGlobal, orphans.length === 1 ? orphans[0].key : undefined)}`)}`);
+    console.log(`    ${color.gray(`A new entry at that key would take them as its own. ${orphanFix(replies.inGlobal, orphans.map(t => t.key))}`)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;

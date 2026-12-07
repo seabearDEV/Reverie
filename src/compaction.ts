@@ -23,7 +23,7 @@ import { HANDOFF_KEY } from './utils/handoff';
 import { storedSpellingOf } from './utils/keyCollision';
 import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
 import { getBinaryName } from './utils/binaryName';
-import { displayPath, setCommand } from './utils/unreadable';
+import { displayPath, setAnyCommand, setCommand } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
@@ -223,7 +223,7 @@ export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): 
     const bin = getBinaryName();
     const g = allGlobal ? ' -G' : '';
     return `To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
-      + `then \`${bin} set${g} <key> <value> --fold\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
+      + `then \`${setAnyCommand(g, due.map(d => d.key), ' --fold')}\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
   }
   return allGlobal
     ? 'To fold one: reverie_get it with scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and scope "global".'

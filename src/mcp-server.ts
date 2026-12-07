@@ -1288,7 +1288,7 @@ server.tool(
       }
 
       if (results.length === 0) {
-        return textResponse(`No results found for '${query}'.`);
+        return textResponse(`No results found for ${quotedName(query)}.`);
       }
       return textResponse(results.join("\n"));
     } catch (err) {
@@ -2166,6 +2166,8 @@ server.tool(
       const headerLine = hasProject
         ? `[project: ${projectFile}]`
         : `[project: NONE — writes need scope:"global" (without it they refuse, as does scope:"project"). Pin RVR_PROJECT in the MCP server env to use a project store.]`;
+      // What it adds to the page: itself and a blank line, less the final newline the CLI's page has and this one does not.
+      const headerBytes = Buffer.byteLength(`${headerLine}\n`, 'utf8');
 
       // Size projection (#127): answer "how big is my bootstrap" without
       // paying for the bootstrap. Estimates handoff/alias/footer overhead
@@ -2177,7 +2179,7 @@ server.tool(
         // the wrapper's generic warning block because the bootstrap shows it).
         const unreadableBlock = bootstrapUnreadableLines(listUnreadableFiles());
         const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS, {
-          extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'), problems: storeProblemWarnings(scopeParam).map(p => p.message),
+          extraOverheadBytes: headerBytes, problems: storeProblemWarnings(scopeParam).map(p => p.message),
         }));
         return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), report].join('\n'));
       }
@@ -2200,7 +2202,7 @@ server.tool(
         gistChars: resolveGistChars(),
         hints: MCP_HINTS,
         textPage: true,
-        extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
+        extraOverheadBytes: headerBytes,
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
         problems: problems.map(p => p.message),

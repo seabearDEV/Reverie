@@ -548,17 +548,18 @@ describe('messages', () => {
   // #305 F122 (owner decision 2026-12-06): emptied or deleted, every entry the list flags runs unasked.
   it('the fix for a confirmation list the store cannot read never empties or deletes it, alone or in a list', () => {
     const byHand = 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
+    const copy = 'a backup copy of it (not a `data export` file: read as a list, it flags nothing)';
     const link: UnreadableFile = { ...confirm, reason: 'read' };
-    const replace = 'with a regular file that holds every flag of the list, from version control or a backup '
+    const replace = 'with a regular file that holds every flag of the list, from version control or a backup copy of it, not a `data export` file '
       + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.';
-    expect(resolutionHint(confirm)).toBe(`Restore /repo/.reverie/_confirm.json from version control or a backup, or ${byHand}.`);
+    expect(resolutionHint(confirm)).toBe(`Restore /repo/.reverie/_confirm.json from version control or ${copy}, or ${byHand}.`);
     expect(resolutionHint(link)).toBe(`Replace /repo/.reverie/_confirm.json ${replace}`);
-    expect(bootstrapUnreadableLines([confirm]).slice(-1)[0].trim()).toBe(`Restore it from version control or a backup, or ${byHand}.`);
+    expect(bootstrapUnreadableLines([confirm]).slice(-1)[0].trim()).toBe(`Restore it from version control or ${copy}, or ${byHand}.`);
     expect(bootstrapUnreadableLines([link]).slice(-1)[0].trim()).toBe(`Replace it ${replace}`);
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     const dirEntry: UnreadableFile = { ...truncated, reason: 'read' };
     for (const lines of [unreadableWarningBlock([truncated, confirm]), bootstrapUnreadableLines([truncated, confirm])]) {
-      expect(lines.slice(-1)[0]).toEndWith(`Not the confirmation list: restore it from version control or a backup, or ${byHand}.`);
+      expect(lines.slice(-1)[0]).toEndWith(`Not the confirmation list: restore it from version control or ${copy}, or ${byHand}.`);
       expect(lines.join('\n')).not.toContain('reset confirm');
     }
     expect(unreadableWarningBlock([dirEntry, link]).slice(-1)[0]).toEndWith(`Not the confirmation list: replace it ${replace}`);

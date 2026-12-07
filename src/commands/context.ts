@@ -209,20 +209,29 @@ function wholePageOverheadBytes(
   tier: ContextTier,
   nFull: number,
   nIndex: number,
+  hasQuestions: boolean,
   hints: SurfaceHints,
 ): number {
   const footer = tierFooter(tier, nFull, nIndex, '', hints);
-  return bannerAndAliasBytes(handoffLines, aliases) + (footer === undefined ? 0 : Buffer.byteLength(`\n${footer}\n`, 'utf8'));
+  // The banner and the questions are each counted with a blank line. With no
+  // entry and no alias on the page, one of the two is not printed.
+  const notPrinted = nFull + nIndex === 0 && Object.keys(aliases).length === 0 && (handoffLines !== undefined || hasQuestions) ? 1 : 0;
+  return bannerAndAliasBytes(handoffLines, aliases) + (footer === undefined ? 0 : Buffer.byteLength(`\n${footer}\n`, 'utf8')) - notPrinted;
+}
+
+/** The bytes of a block of lines and the blank line after it; none for no lines. */
+function lineBlockBytes(lines: readonly string[]): number {
+  return lines.length === 0 ? 0 : lines.reduce((n, l) => n + Buffer.byteLength(`${l}\n`, 'utf8'), 1);
 }
 
 /**
  * #305 F121: the bytes of what a page prints beside all that, whatever the
  * budget does: the unreadable-file block, what a merge left (`problems`) and
- * the pinned list's warning.
+ * the pinned list's warning (the CLI prints that one on stderr, which reaches
+ * an agent in the same result).
  */
 function standingWarningBytes(unreadableLines: readonly string[], problems: readonly string[], pinnedWarning: string | undefined): number {
-  const block = (lines: readonly string[]): number => (lines.length === 0 ? 0 : lines.reduce((n, l) => n + Buffer.byteLength(`${l}\n`, 'utf8'), 1));
-  return block(unreadableLines) + block(problems.map(p => `warning: ${p}`)) + block(pinnedWarning !== undefined ? [`[warning: ${pinnedWarning}]`] : []);
+  return lineBlockBytes(unreadableLines) + lineBlockBytes(problems.map(p => `warning: ${p}`)) + lineBlockBytes(pinnedWarning !== undefined ? [`[warning: ${pinnedWarning}]`] : []);
 }
 
 export function estimateBootstrapOverheadBytes(
@@ -536,8 +545,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
   const unreadable = opts.unreadable ?? [];
   const unreadableLines = bootstrapUnreadableLines(unreadable);
   // The block leads the output on both surfaces; a blank line follows it.
-  const unreadableBytes = unreadableLines.length === 0 ? 0
-    : unreadableLines.reduce((n, l) => n + Buffer.byteLength(`${l}\n`, 'utf8'), 1);
+  const unreadableBytes = lineBlockBytes(unreadableLines);
 
   const pinned = resolvePinnedNamespaces(entries);
   const { full: fullRaw, rest } = partitionByTier(entries, opts.tier, pinned.prefixes);
@@ -597,7 +605,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
     }
     // #305 F121: a page that fits as it is, with no notice, is left so.
     const whole = (opts.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, opts.problems ?? [], pinned.warning)
-      + wholePageOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(full).length, Object.keys(index).length, opts.hints)
+      + wholePageOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(full).length, Object.keys(index).length, questionLines.length > 0, opts.hints)
       + Object.entries(display).reduce((n, [k, v]) => n + entryRenderBytes(k, v, ageTag(k)), 0);
     const fits = (): boolean => whole + questionSectionBytes(questionLines) <= opts.budgetBytes;
 
@@ -923,7 +931,10 @@ export function computeContextSizeReport(
   const threads = threadLookup(scope);
   const questions = tier === 'essential' ? [] : openQuestionsFor(scope, Object.keys(entries), threads);
   const questionBytes = questionSectionBytes(tier === 'full' ? questionSectionLines(questions, questions.length) : questionSectionLines(questions));
-  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints) + questionBytes;
+  const unreadableLines = bootstrapUnreadableLines(listUnreadableFiles());
+  // Below `full`, with the header and the unreadable-file block, as composeContext's budget step counts them (#305 F121).
+  const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints) + questionBytes
+    + (tier === 'full' ? 0 : (page.extraOverheadBytes ?? 0) + lineBlockBytes(unreadableLines));
   // #305 F108: each line with the tags it prints, the age tag and the reply
   // tag, at every tier, as composeContext sizes and prints them.
   const tagOf = (k: string): string => {
@@ -932,8 +943,8 @@ export function computeContextSizeReport(
   };
   const estimated = computeContextSizes(entries, tier, overhead, resolveGistChars(), tagOf);
   // #305 F121: a page that fits as it is, as composeContext asks it, has its own overhead, not the estimate's.
-  const whole = (page.extraOverheadBytes ?? 0) + standingWarningBytes(bootstrapUnreadableLines(listUnreadableFiles()), page.problems ?? [], pinned.warning)
-    + wholePageOverheadBytes(handoff?.lines, aliases, tier, Object.keys(full).length, Object.keys(rest).length, hints) + questionBytes;
+  const whole = (page.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, page.problems ?? [], pinned.warning)
+    + wholePageOverheadBytes(handoff?.lines, aliases, tier, Object.keys(full).length, Object.keys(rest).length, questions.length > 0, hints) + questionBytes;
   const report = tier !== 'full' && estimated.totalBytes + whole <= estimated.budgetBytes ? { ...estimated, overheadBytes: whole, fitsBudget: true } : estimated;
   return questions.length > 0 ? { ...report, questions: questions.length } : report;
 }
