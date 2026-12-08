@@ -1567,6 +1567,17 @@ await check('Runs (#305 F138): beside a store directory that holds nothing, a le
   expect(!fs.existsSync(mark), 'the entry ran');
   expect(FILES.every((f, i) => read(path.join(d, f)) === before[i]) && !fs.readdirSync(d).some(n => n.endsWith('.backup')), 'a legacy file was changed or renamed aside');
   expect(JSON.stringify(fs.readdirSync(path.join(d, 'store'))) === '["_README.md"]', 'the store directory changed');
+  // Whatever else it holds (the review of #344): named, and moved aside, not removed. One that cannot be listed is refused too.
+  const other = legacy('other-data');
+  fs.writeFileSync(path.join(other, 'store', '.DS_Store'), 'x');
+  const withOther = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: other } });
+  expect(withOther.ecode === 'IO' && withOther.json.error.message.includes('that can be read (it holds ".DS_Store")') && withOther.json.error.message.includes(`Move ${path.join(other, 'store')} aside`), `beside a .DS_Store: ${show(withOther)}`);
+  const noDir = legacy('file-data');
+  fs.rmSync(path.join(noDir, 'store'), { recursive: true });
+  fs.writeFileSync(path.join(noDir, 'store'), 'x');
+  const withFile = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: noDir } });
+  expect(withFile.ecode === 'IO' && /cannot be read \(not a directory, ENOTDIR\)/.test(withFile.json?.error?.message ?? ''), `a regular file named store: ${show(withFile)}`);
+  expect(!fs.existsSync(mark) && ![other, noDir].some(dir => fs.readdirSync(dir).some(n => n.endsWith('.backup'))), 'the entry ran, or a legacy file was renamed aside');
   // The directory removed, as the message says: the store is migrated, and its flag gates the project's entry.
   fs.rmSync(path.join(d, 'store'), { recursive: true });
   const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
@@ -2329,14 +2340,37 @@ await check('Known issues: with a pinned list that is not valid, a budget up to 
   expect(Buffer.byteLength(page(hi - 1), 'utf8') > size, 'the floor page is not the larger one');
 });
 
-await check('Known issues: a regular file named store in the data directory, beside a legacy data.json, ends a command with ENOTDIR', () => {
+await check('Known issues: a regular file named store in the data directory ends a command with ENOTDIR', () => {
   const b = box('known-store-file');
   fs.mkdirSync(b.data, { recursive: true });
-  fs.writeFileSync(path.join(b.data, 'data.json'), JSON.stringify({ entries: { lg: { v: 'kept' } }, aliases: {}, confirm: {} }));
   fs.writeFileSync(path.join(b.data, 'store'), 'x');
   const r = b.r(['get', '-G']);
   expect(r.code !== 0 && (r.out + r.err).includes('ENOTDIR'), `get -G: ${show(r)}`);
-  expect(read(path.join(b.data, 'data.json')).includes('kept') && read(path.join(b.data, 'store')) === 'x', 'a file was changed');
+  expect(read(path.join(b.data, 'store')) === 'x', 'the file was changed');
+});
+
+await check('Known issues: a directory at config.format makes config set fail with EISDIR, and settings read as before', () => {
+  const b = box('known-config-format-dir');
+  expect(b.r(['config', 'set', 'max_backups', '3']).code === 0, 'config set');
+  fs.rmSync(path.join(b.data, 'config.format'), { force: true });
+  fs.mkdirSync(path.join(b.data, 'config.format'));
+  const got = b.r(['config', 'get', 'max_backups']);
+  expect(got.code === 0 && got.out.includes('3'), `config get: ${show(got)}`);
+  const set = b.r(['config', 'set', 'max_backups', '4']);
+  expect(set.code !== 0 && (set.out + set.err).includes('EISDIR'), `config set: ${show(set)}`);
+});
+
+await check('Known issues: while the global store is refused, a keyless get --json in a project lists the project\'s keys, where the text form refuses', () => {
+  const b = box('known-json-keyless-get');
+  const p = b.proj();
+  b.r(['set', 'pg.k', 'v'], { cwd: p });
+  fs.mkdirSync(b.data, { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'entries.json'), JSON.stringify({ lg: { v: 'kept' } }));
+  fs.writeFileSync(path.join(b.data, 'confirm.json'), '{"lg.v": ');
+  const text = b.r(['get'], { cwd: p });
+  expect(text.code === 1 && /The global store is not available/.test(text.out + text.err), `get: ${show(text)}`);
+  const json = b.r(['--json', 'get'], { cwd: p });
+  expect(json.code === 0 && json.json?.ok === true && JSON.stringify(json.json.result).includes('pg'), `get --json: ${show(json)}`);
 });
 
 await check('Known issues: while the global store is refused, reverie_context with scope "project" carries no warning of it', async () => {
@@ -2357,18 +2391,23 @@ await check('Known issues: while the global store is refused, reverie_context wi
   }
 });
 
-await check('Known issues: the MCP tools have no exact form; reverie_set and reverie_remove read a name through the aliases', async () => {
+await check('Known issues: the MCP tools have no exact form; with an alias named as an entry, reverie_set and reverie_remove write and remove the alias\'s target', async () => {
   const b = box('known-mcp-exact');
   const p = b.proj();
   b.r(['set', 'ex.oth', 'keep'], { cwd: p });
-  b.r(['alias', 'set', 'exal', 'ex.oth'], { cwd: p });
+  b.r(['set', 'ex.named', 'mine'], { cwd: p });
+  // An alias with an entry's name: no write makes one, a clone can ship one.
+  fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth' }));
+  const lint = b.r(['--json', 'lint'], { cwd: p });
+  expect(lint.ecode === 'INVALID_INPUT' && JSON.stringify(lint.json?.result ?? {}).includes('ex.named'), `lint does not report it: ${show(lint)}`);
   const s = mcp(p, b.env);
   try {
-    const set = await s.call('reverie_set', { key: 'exal', value: 'through the alias', exact: true });
-    const got = b.r(['get', '--exact', 'ex.oth', '-p'], { cwd: p });
-    expect(!set.isError && got.out.trim() === 'through the alias', `reverie_set: ${set.text} / ${show(got)}`);
-    const rm = await s.call('reverie_remove', { key: 'exal', exact: true });
-    expect(!rm.isError && !fs.existsSync(store(p, 'ex.oth.json')), `reverie_remove: ${rm.text}`);
+    const set = await s.call('reverie_set', { key: 'ex.named', value: 'through the alias', exact: true });
+    const target = b.r(['get', '--exact', 'ex.oth', '-p'], { cwd: p });
+    const named = b.r(['get', '--exact', 'ex.named', '-p'], { cwd: p });
+    expect(!set.isError && set.text.includes('ex.oth') && target.out.trim() === 'through the alias' && named.out.trim() === 'mine', `reverie_set: ${set.text} / ${show(target)} / ${show(named)}`);
+    const rm = await s.call('reverie_remove', { key: 'ex.named', exact: true });
+    expect(!rm.isError && rm.text.includes('ex.oth') && !fs.existsSync(store(p, 'ex.oth.json')) && fs.existsSync(store(p, 'ex.named.json')), `reverie_remove: ${rm.text}`);
   } finally {
     s.close();
   }

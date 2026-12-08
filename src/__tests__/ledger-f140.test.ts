@@ -183,4 +183,23 @@ describe('#305 F138, the confirmation pass on its second round: a refusal names 
       expectWhole();
     }, 60_000);
   }
+
+  // The stage's first read of `data.json` took JSON that is no object as a
+  // store of no entry (`[]`), or failed on it with a TypeError that named
+  // no file (`null`). Its reads of the lists refused both since the review's C.
+  for (const [change, bytes] of [['array', '[]'], ['null', 'null']]) {
+    it(`a data.json of entries only that has become ${bytes} by the stage's read is refused by name, not migrated as no entry`, () => {
+      projectEntry();
+      writeLegacy(layout('data.json'));
+      const r = spawnSync('bun', ['--preload', HOOK, CLI, '--json', 'get', '-G'], {
+        cwd: proj, env: env({ LEGACY_CHANGE_FILE: 'data.json', LEGACY_CHANGE_AT: 'migration', LEGACY_CHANGE: change }), input: '', timeout: KILL_MS, killSignal: 'SIGKILL',
+      });
+      const error = (JSON.parse(r.stdout.toString()) as { error: { code: string; message: string } }).error;
+      expect(error.code).toBe('IO');
+      expect(error.message).toContain(`What stopped it: ${at('data.json')} does not hold a JSON object. Each command tries the migration again`);
+      expect(fs.readFileSync(at('data.json'), 'utf8')).toBe(bytes);
+      for (const [file, was] of Object.entries(LISTS)) expect(fs.readFileSync(at(file), 'utf8'), file).toBe(was);
+      expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup') || n === 'store'), 'nothing migrated or renamed').toEqual([]);
+    }, 60_000);
+  }
 });

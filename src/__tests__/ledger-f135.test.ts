@@ -166,6 +166,11 @@ describe('#305 F135: lint fails on an alias named after the handoff key', () => 
     expect(r.stdout).toContain(`the global alias '${KEY}' (-> elsewhere)`);
     expect(r.stdout).toContain(`alias remove ${KEY}\``);
     expect(r.stdout).toContain(`alias remove ${KEY} -G\``);
+    // The text form logs the code the JSON form reports (#203): without it the row said RUNTIME, and no test saw the difference.
+    const rows = fs.readFileSync(path.join(dataDir, 'telemetry.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { tool?: string; success?: boolean; errorCode?: string });
+    const logged = rows.reverse().find(row => (row.tool ?? '').includes('lint'));
+    expect(logged?.success, JSON.stringify(logged)).toBe(false);
+    expect(logged?.errorCode, JSON.stringify(logged)).toBe('INVALID_INPUT');
 
     const json = JSON.parse(rvr(['--json', 'lint']).stdout) as { ok: boolean; error: { code: string; message: string }; result: { handoffAliases: unknown; aliasesOverEntries?: unknown } };
     expect(json.ok).toBe(false);

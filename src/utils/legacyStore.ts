@@ -16,6 +16,9 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { isEntryFilename, isValidEntryKey, keyFromFilename, parseEntryWrapper } from './directoryStore';
+import { jsonName } from './keyCollision';
+import { REPLIES_DIR, parseReplyFilename } from './replies';
 
 /** In the order the migration reads them. */
 const LEGACY_FILES = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'] as const;
@@ -33,10 +36,14 @@ export interface FailedLegacyMigration {
   failure: unknown;
 }
 
-/** A legacy store beside a store directory that holds nothing: the data directory, and that directory. */
+/** A legacy store beside a store directory that is no store: the data directory, that directory, and what is known of it. */
 export interface EmptyStoreBesideLegacy {
   dataDir: string;
   emptyStore: string;
+  /** The names in it that `rvr` does not seed: none is an entry, alias, flag or reply that can be read. */
+  others?: string[];
+  /** Why it could not be listed, when it could not. */
+  unlisted?: string;
 }
 
 /**
@@ -78,8 +85,27 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
 
 function emptyStoreMessage(found: EmptyStoreBesideLegacy): string {
   const present = legacyFilesIn(found.dataDir);
-  const files = present.join(', ');
-  return `The global store is not available: the store directory ${found.emptyStore} holds no entry, alias or flag, and the legacy store beside it (${files} in ${found.dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${entriesAsideHint(found.dataDir, present)}Remove ${found.emptyStore} and run the command again: the legacy store is then migrated, with its flags.`;
+  const legacy = `the legacy store beside it (${present.join(', ')} in ${found.dataDir}) was not migrated`;
+  if (found.unlisted !== undefined) {
+    return `The global store is not available: the store directory ${found.emptyStore} cannot be read (${found.unlisted}), and ${legacy}. Nothing was renamed or overwritten. Make ${found.emptyStore} a directory that can be read, or move it aside, and run the command again.`;
+  }
+  // What is in the directory that `rvr` did not put there is named, and is
+  // moved aside, not removed: a `.git`, a file of the user's own.
+  const holds = found.others ? ` that can be read (it holds ${listed(found.others)})` : '';
+  const wayOut = found.others ? `Move ${found.emptyStore} aside, or remove it if nothing in it is wanted,` : `Remove ${found.emptyStore}`;
+  // The review of #344 (D): with a legacy file that cannot be read, the next
+  // command refuses again, for that file. This promised a migration.
+  const unreadable = unreadableLegacyFile(found.dataDir);
+  const then = unreadable === undefined
+    ? 'the legacy store is then migrated, with its flags.'
+    : `the legacy store is migrated, with its flags, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
+  return `The global store is not available: the store directory ${found.emptyStore} holds no entry, alias or flag${holds}, and ${legacy}. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${entriesAsideHint(found.dataDir, present)}${wayOut} and run the command again: ${then}`;
+}
+
+/** Up to five names, each quoted as a refusal quotes a name (jsonName), and how many more there are. */
+function listed(names: readonly string[]): string {
+  const shown = names.slice(0, 5).map(name => jsonName(name)).join(', ');
+  return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown;
 }
 
 /** The files that hold a legacy store's entries. */
@@ -98,7 +124,9 @@ function entriesAsideHint(dataDir: string, present: readonly string[]): string {
   const aside = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
   if (aside.length === 0) return '';
   const [are, one] = aside.length > 1 ? ['are', 'one'] : ['is', 'it'];
-  return `No data.json or entries.json is among them, and ${aside.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and that file is replaced. `;
+  // Only `data.json.backup` is replaced: the second stage renames the unified file it migrated over it.
+  const replaced = aside.includes('data.json.backup') ? ', and data.json.backup is replaced' : '';
+  return `No data.json or entries.json is among them, and ${aside.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced}. `;
 }
 
 /** The legacy files that are there, whatever each is: a file, a directory, a link to nothing. */
@@ -120,45 +148,128 @@ export function hasLegacyFile(dataDir: string): boolean {
 
 /** What a store directory is seeded with (directoryStore's ensureStoreSeeds and its epoch): none of it is the user's. */
 const STORE_SEEDS: ReadonlySet<string> = new Set(['_README.md', '.gitignore', '_epoch.json']);
-/** The alias map and the confirmation list: nothing, while each is an empty object. */
-const STORE_LISTS: ReadonlySet<string> = new Set(['_aliases.json', '_confirm.json']);
-const STORE_REPLIES = '_replies';
+/** The alias map and the confirmation list, with what a value of each is. */
+const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<string, (value: unknown) => boolean>([
+  ['_aliases.json', value => typeof value === 'string'],
+  ['_confirm.json', value => value === true],
+]);
 
 /**
- * #305 F138: does the store directory hold no entry, alias, flag or reply?
- * True for an empty directory, and for one that holds only its seeds, empty
- * lists and an empty reply directory: what a failed first write leaves
- * (1.3.0 left a `_README.md`), what `mkdir` makes, and what a store emptied
- * by `data reset` is.
+ * #305 F138: a legacy store beside a store directory that is no store, or
+ * undefined. Beside a legacy file a directory is a store only when it holds
+ * what a store reads: an entry, an alias, a flag or a reply.
  *
- * Beside a legacy file such a directory is no store that was migrated: the
- * migration writes both lists and every entry before it puts the directory
- * in place. It was taken for one, so the legacy files were renamed aside
- * unmigrated, and an entry only the legacy list flagged ran unasked.
+ * Such a directory was taken for the store, so the legacy files were renamed
+ * aside unmigrated, and an entry only the legacy list flagged ran unasked.
+ * The migration never leaves one: it writes both lists and every entry
+ * before it puts the directory in place. A failed first write does (1.3.0
+ * left a `_README.md`), and so do `mkdir` and `data reset`.
  *
- * False for no directory, for one that cannot be listed, and for anything
- * else in it (an entry file, a list that holds something or cannot be read,
- * a name this does not know): that is a store, read as it is.
+ * The review of #344: this was "holds only what `rvr` seeds", and anything
+ * else in the directory made it a store. With a `.DS_Store`, a write's
+ * leftover `.tmp`, a `.git`, a file of the user's own, an entry file that
+ * does not parse or a name in `_replies/` that is no reply, the entry still
+ * ran; with a list that cannot be read every run asked, and ran once the
+ * list was repaired, the legacy flags long renamed aside. So it is now what
+ * the directory is shown to hold, and what it holds besides is named
+ * (`others`), for the message to say "move it aside".
+ *
+ * A directory that cannot be listed (no permission; a regular file where it
+ * goes) is refused too (`unlisted`): the first ended the command with a
+ * runtime error, the legacy file renamed aside, and the entry ran once the
+ * mode was restored; the second ended every command with an uncaught ENOTDIR.
+ *
+ * Undefined with no legacy file, with no store directory (the migration
+ * makes one), and when the legacy store itself holds no entry, alias or
+ * flag (the review's C): nothing is lost or left ungated either way, and
+ * the migration's second stage puts the directory in place a moment before
+ * it renames the legacy file aside, so a command arriving in between met
+ * just this.
  */
-export function storeDirHoldsNothing(storeDir: string): boolean {
+export function noStoreBesideLegacy(dataDir: string, storeDir: string): EmptyStoreBesideLegacy | undefined {
+  if (!hasLegacyFile(dataDir)) return undefined;
   let names: string[];
   try {
-    names = fs.readdirSync(storeDir);
+    names = fs.readdirSync(storeDir).sort();
+  } catch (err) {
+    if (isGone(err)) return undefined;
+    return { dataDir, emptyStore: storeDir, unlisted: systemReason(err) };
+  }
+  const others: string[] = [];
+  for (const name of names) {
+    const held = heldAt(storeDir, name);
+    if (held === 'store') return undefined;
+    if (held === 'other') others.push(name);
+  }
+  if (legacyStoreHoldsNothing(dataDir)) return undefined;
+  return others.length > 0 ? { dataDir, emptyStore: storeDir, others } : { dataDir, emptyStore: storeDir };
+}
+
+/**
+ * What one name in a store directory is: `store` for an entry, an alias, a
+ * flag or a reply that can be read; `nothing` for a seed, an empty list and
+ * an empty reply directory; `other` for anything else, a list or an entry
+ * file that cannot be read among them.
+ */
+function heldAt(storeDir: string, name: string): 'store' | 'nothing' | 'other' {
+  if (STORE_SEEDS.has(name)) return 'nothing';
+  const file = path.join(storeDir, name);
+  try {
+    // Looked at before it is read: a FIFO's read waits for a writer. A link is not followed, as the store follows none.
+    const st = fs.lstatSync(file);
+    if (name === REPLIES_DIR) {
+      if (!st.isDirectory()) return 'other';
+      const replies = fs.readdirSync(file);
+      if (replies.some(reply => parseReplyFilename(reply) !== undefined && holdsJsonObject(path.join(file, reply)))) return 'store';
+      return replies.length === 0 ? 'nothing' : 'other';
+    }
+    const isValue = STORE_LISTS.get(name);
+    if (isValue !== undefined) {
+      if (!st.isFile()) return 'other';
+      const text = fs.readFileSync(file, 'utf8');
+      if (!text.trim()) return 'nothing';
+      const parsed: unknown = JSON.parse(text);
+      if (!isPlainObject(parsed)) return 'other';
+      const values = Object.values(parsed);
+      if (values.some(isValue)) return 'store';
+      return values.length === 0 ? 'nothing' : 'other';
+    }
+    if (isEntryFilename(name) && isValidEntryKey(keyFromFilename(name)) && st.isFile() && parseEntryWrapper(fs.readFileSync(file, 'utf8')) !== null) return 'store';
+    return 'other';
+  } catch {
+    return 'other';
+  }
+}
+
+/** Is `file` a regular file that holds a JSON object? */
+function holdsJsonObject(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile() && isPlainObject(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch {
     return false;
   }
-  return names.every(name => {
-    if (STORE_SEEDS.has(name)) return true;
-    const file = path.join(storeDir, name);
+}
+
+/**
+ * Does the legacy store hold no entry, alias or flag: each file that is
+ * there empty, an empty object, or (a unified `data.json`) an object of
+ * empty sections? False for a file that cannot be read: what it holds is
+ * not known.
+ */
+function legacyStoreHoldsNothing(dataDir: string): boolean {
+  return legacyFilesIn(dataDir).every(name => {
+    const file = path.join(dataDir, name);
     try {
-      if (name === STORE_REPLIES) return fs.lstatSync(file).isDirectory() && fs.readdirSync(file).length === 0;
-      if (!STORE_LISTS.has(name)) return false;
       // Looked at before it is read: a FIFO's read waits for a writer.
-      if (!fs.lstatSync(file).isFile()) return false;
+      if (!fs.statSync(file).isFile()) return false;
       const text = fs.readFileSync(file, 'utf8');
       if (!text.trim()) return true;
       const parsed: unknown = JSON.parse(text);
-      return isPlainObject(parsed) && Object.keys(parsed).length === 0;
+      if (!isPlainObject(parsed)) return false;
+      const values = Object.values(parsed);
+      return name === 'data.json'
+        ? values.every(section => isPlainObject(section) && Object.keys(section).length === 0)
+        : values.length === 0;
     } catch {
       return false;
     }

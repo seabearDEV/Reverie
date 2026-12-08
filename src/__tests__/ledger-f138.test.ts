@@ -10,6 +10,14 @@
 // read. The global store is not available until the directory is removed;
 // nothing is migrated into it, renamed or overwritten.
 //
+// The review of #344 (2026-12-07): "holds nothing" was "holds only what rvr
+// seeds", so a directory with a `.DS_Store`, a leftover `.tmp`, a `.git/`
+// or a list that cannot be read was still a store, and the entry ran. The
+// rule is now what the store reads: beside a legacy file a directory is a
+// store only when it holds an entry, an alias, a flag or a reply that can
+// be read. One that cannot be listed is refused too. Each shape below is
+// scored on whether the entry ran.
+//
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME and RVR_DATA_DIR; every spawn has a kill timeout.
 
@@ -70,12 +78,16 @@ function writeLegacy(files: Record<string, string>): void {
   for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(at(name), bytes);
 }
 
-const refusal = (files: string[]) =>
-  `The global store is not available: the store directory ${store()} holds no entry, alias or flag, and the legacy store beside it (${files.join(', ')} in ${dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ${store()} and run the command again: the legacy store is then migrated, with its flags.`;
+/** The refusal. `others`: the names in the directory that `rvr` did not seed, none of them an entry, alias, flag or reply that can be read. `then`: how it ends when a legacy file cannot be read either. */
+const refusal = (files: string[], others?: string[], then = 'the legacy store is then migrated, with its flags.') => {
+  const holds = others ? ` that can be read (it holds ${others.map(n => JSON.stringify(n)).join(', ')})` : '';
+  const wayOut = others ? `Move ${store()} aside, or remove it if nothing in it is wanted,` : `Remove ${store()}`;
+  return `The global store is not available: the store directory ${store()} holds no entry, alias or flag${holds}, and the legacy store beside it (${files.join(', ')} in ${dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${wayOut} and run the command again: ${then}`;
+};
 
-function refused(r: ReturnType<typeof rvr>, files: string[], what: string): void {
+function refused(r: ReturnType<typeof rvr>, files: string[], what: string, others?: string[], then?: string): void {
   expect(r.status, `${what}: ${r.all}`).toBe(1);
-  expect(r.stderr, what).toContain(`✗ ${refusal(files)}`);
+  expect(r.stderr, what).toContain(`✗ ${refusal(files, others, then)}`);
 }
 
 /** Each legacy file as written, none renamed aside, none made, and no backup taken. */
@@ -221,8 +233,10 @@ describe('#305 F138: a store directory that holds nothing, beside a legacy store
     const files = { 'entries.json': threeFiles()['entries.json'], 'confirm.json': '{"a.b": tr' };
     writeLegacy(files);
 
-    refused(rvr(['run', 'k.v']), ['entries.json', 'confirm.json'], 'run k.v');
-    refused(rvr(['get', '-G']), ['entries.json', 'confirm.json'], 'get -G');
+    // The review's D: it promised a migration once the directory was removed, and the next command refused again.
+    const then = `the legacy store is migrated, with its flags, once ${at('confirm.json')} can be read too (it is not valid JSON).`;
+    refused(rvr(['run', 'k.v']), ['entries.json', 'confirm.json'], 'run k.v', undefined, then);
+    refused(rvr(['get', '-G']), ['entries.json', 'confirm.json'], 'get -G', undefined, then);
     expectUntouched(files, []);
 
     // With the directory gone it is the unreadable file's own refusal (F136).
@@ -232,6 +246,148 @@ describe('#305 F138: a store directory that holds nothing, beside a legacy store
     expect(r.stderr).toContain(`the legacy store file ${at('confirm.json')} is not valid JSON`);
     expect(fs.existsSync(store())).toBe(false);
     expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+});
+
+/** Each legacy layout, by its files. */
+const LAYOUTS: [string, () => Record<string, string>][] = [
+  ['a unified data.json', () => ({ 'data.json': unified() })],
+  ['a data.json of entries only', () => ({ 'data.json': threeFiles()['entries.json'], 'aliases.json': threeFiles()['aliases.json'], 'confirm.json': threeFiles()['confirm.json'] })],
+  ['the three files from before data.json', threeFiles],
+];
+const inStore = (name: string) => path.join(store(), name);
+const put = (name: string, bytes: string) => { fs.mkdirSync(path.dirname(inStore(name)), { recursive: true }); fs.writeFileSync(inStore(name), bytes); };
+
+/**
+ * A store directory that holds no entry, alias, flag or reply the store can
+ * read, with what else it holds: [what, how it is made, the names the
+ * refusal lists]. The first nine are the review's; each ran `k.v` unasked.
+ */
+const NO_STORE: [string, () => void, string[]][] = [
+  ['a .DS_Store', () => put('.DS_Store', 'x'), ['.DS_Store']],
+  ['its _README.md and a .DS_Store', () => { put('_README.md', 'x'); put('.DS_Store', 'x'); }, ['.DS_Store']],
+  ['a list write that was cut off (_confirm.json.<hex>.tmp)', () => put('_confirm.json.1a2b3c4d.tmp', '{"k.v": true}'), ['_confirm.json.1a2b3c4d.tmp']],
+  ['an entry write that was cut off (x.json.<hex>.tmp)', () => put('x.json.1a2b3c4d.tmp', '{"value": "v"}'), ['x.json.1a2b3c4d.tmp']],
+  ['_replies/ with an empty directory in it', () => fs.mkdirSync(inStore('_replies/sub'), { recursive: true }), ['_replies']],
+  ['_replies/ with a .DS_Store in it', () => put('_replies/.DS_Store', 'x'), ['_replies']],
+  ['_replies as a link to an empty directory', () => { fs.mkdirSync(store()); fs.mkdirSync(path.join(root, 'elsewhere')); fs.symlinkSync(path.join(root, 'elsewhere'), inStore('_replies')); }, ['_replies']],
+  ['a directory it does not know', () => fs.mkdirSync(inStore('stuff'), { recursive: true }), ['stuff']],
+  ['a .git directory', () => put('.git/HEAD', 'ref: refs/heads/main\n'), ['.git']],
+  ['a file it does not know', () => put('notes.txt', 'mine\n'), ['notes.txt']],
+  ['an alias map that cannot be read', () => put('_aliases.json', '{"m": '), ['_aliases.json']],
+  ['a confirmation list that cannot be read', () => put('_confirm.json', '{"k.v": tr'), ['_confirm.json']],
+  ['a confirmation list with no flag in it', () => put('_confirm.json', '{"k.v": false}'), ['_confirm.json']],
+  ['a directory named as an entry', () => fs.mkdirSync(inStore('x.json'), { recursive: true }), ['x.json']],
+  ['an entry file that does not parse', () => put('x.json', '{"value": '), ['x.json']],
+  ['a name in _replies/ that is no reply', () => put('_replies/notes.txt', 'mine\n'), ['_replies']],
+];
+
+describe('#305 F138, the review of #344: a directory that holds no entry, alias, flag or reply is no store, whatever else it holds', () => {
+  /** In each layout: the entry the legacy list flags does not run, nothing is renamed, and with the directory moved aside the store is migrated with its flags. */
+  function scoreEachLayout(make: () => void, refusedWith: (files: string[]) => string): void {
+    projectEntry();
+    for (const [layout, legacy] of LAYOUTS) {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.mkdirSync(dataDir);
+      for (const name of ['elsewhere', 'aside']) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+      make();
+      const files = legacy();
+      writeLegacy(files);
+
+      const r = rvr(['run', 'k.v']);
+      expect(fs.existsSync(ran()), `${layout}: the entry ran`).toBe(false);
+      expect(r.status, `${layout}: ${r.all}`).toBe(1);
+      expect(r.stderr, layout).toContain(`✗ ${refusedWith(LEGACY.filter(n => n in files))}`);
+      for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), `${layout}: ${name}`).toBe(bytes);
+      expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup') || n === '.backups'), layout).toEqual([]);
+
+      // The way out the message gives: the directory out of the way (one with no permission takes its mode back first: it cannot be moved without).
+      fs.chmodSync(store(), 0o755);
+      fs.renameSync(store(), path.join(root, 'aside'));
+      const asked = rvr(['run', 'k.v']);
+      expect(asked.status, `${layout}: ${asked.all}`).toBe(1);
+      expect(asked.stderr, layout).toContain('requires confirmation');
+      expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8')), layout).toEqual({ 'a.b': true, 'k.v': true });
+      expect(fs.existsSync(ran()), `${layout}: the entry ran once migrated`).toBe(false);
+    }
+  }
+
+  for (const [what, make, others] of NO_STORE) {
+    it(`${what}: the entry does not run, in each legacy layout`, () => {
+      scoreEachLayout(make, files => refusal(files, others));
+    }, 120_000);
+  }
+
+  const cannotBeRead = (files: string[], why: string) =>
+    `The global store is not available: the store directory ${store()} cannot be read (${why}), and the legacy store beside it (${files.join(', ')} in ${dataDir}) was not migrated. Nothing was renamed or overwritten. Make ${store()} a directory that can be read, or move it aside, and run the command again.`;
+
+  // Mode 000: the command ended with a runtime error, the legacy file renamed aside; with the mode restored the entry ran.
+  it.skipIf(process.getuid?.() === 0)('a directory that cannot be listed: the entry does not run, in each legacy layout', () => {
+    try {
+      scoreEachLayout(() => { fs.mkdirSync(store()); fs.chmodSync(store(), 0o000); }, files => cannotBeRead(files, 'permission denied, EACCES'));
+    } finally {
+      try { fs.chmodSync(store(), 0o755); } catch { /* moved aside, with its mode restored */ }
+    }
+  }, 120_000);
+
+  // A regular file named `store`: every command ended with an uncaught ENOTDIR and its stack.
+  it('a regular file where the directory goes: the entry does not run, in each legacy layout', () => {
+    scoreEachLayout(() => fs.writeFileSync(store(), 'not a directory\n'), files => cannotBeRead(files, 'not a directory, ENOTDIR'));
+  }, 120_000);
+
+  it('a name that holds a control character is spelled in the refusal, not printed', () => {
+    projectEntry();
+    put('odd\x1b[2Kname', 'x');
+    writeLegacy({ 'data.json': unified() });
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.all).not.toContain('\x1b[2K');
+    expect(r.stderr).toContain('(it holds "odd\\u001b[2Kname")');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('more than five such names: five are listed, and the rest counted', () => {
+    projectEntry();
+    for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) put(`${n}.txt`, 'x');
+    writeLegacy({ 'data.json': unified() });
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain('(it holds "a.txt", "b.txt", "c.txt", "d.txt", "e.txt" and 2 more)');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+});
+
+describe('#305 F138, the review of #344 (C): a legacy store that holds nothing has nothing to refuse for', () => {
+  // The second stage puts the directory in place before it renames the legacy
+  // file aside. A command arriving in between, on a legacy store with no
+  // entry, alias or flag, met a directory that holds nothing beside a legacy
+  // file, and was refused: nothing is lost, and nothing is flagged, either way.
+  const EMPTY: [string, Record<string, string>][] = [
+    ['a unified data.json with three empty sections', { 'data.json': JSON.stringify({ entries: {}, aliases: {}, confirm: {} }) }],
+    ['an empty data.json', { 'data.json': '' }],
+    ['three files that each hold {}', { 'entries.json': '{}', 'aliases.json': '{}', 'confirm.json': '{}' }],
+  ];
+  for (const [what, files] of EMPTY) {
+    it(`${what}, beside a directory the migration has just put in place: read, not refused`, () => {
+      projectEntry();
+      ok(['get', '-G']);                       // makes nothing
+      fs.mkdirSync(store());
+      for (const [name, bytes] of Object.entries({ '_README.md': 'x', '_aliases.json': '{}', '_confirm.json': '{}', '_epoch.json': '{"epoch":0}' })) put(name, bytes);
+      writeLegacy(files);
+      const r = ok(['get', '-G']);
+      expect(r.all).not.toContain('The global store is not available');
+      ok(['set', '-G', 'x', '1']);
+      expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
+    }, 60_000);
+  }
+
+  it('a legacy store with one flag and nothing else is still refused beside it', () => {
+    projectEntry();
+    fs.mkdirSync(store());
+    const files = { 'entries.json': '{}', 'confirm.json': JSON.stringify({ 'k.v': true }) };
+    writeLegacy(files);
+    refused(rvr(['run', 'k.v']), ['entries.json', 'confirm.json'], 'run k.v');
+    expectUntouched(files, []);
   }, 60_000);
 });
 
@@ -251,7 +407,6 @@ describe('#305 F138: what is unchanged beside a legacy store', () => {
   readAsItIs('an entry', () => { ok(['set', '-G', 'mine', 'v']); });
   readAsItIs('only an alias', () => { ok(['set', '-G', 'mine', 'v', '-a', 'm']); fs.rmSync(path.join(store(), 'mine.json')); });
   readAsItIs('only a flag', () => { ok(['set', '-G', 'mine', 'v', '--confirm']); fs.rmSync(path.join(store(), 'mine.json')); });
-  readAsItIs('a file it does not know', () => { fs.mkdirSync(store()); fs.writeFileSync(path.join(store(), 'notes.txt'), 'mine\n'); });
   readAsItIs('a reply', () => {
     ok(['set', '-G', 'mine', 'v']);
     ok(['reply', '-G', 'mine', 'a note']);
@@ -259,9 +414,9 @@ describe('#305 F138: what is unchanged beside a legacy store', () => {
     expect(fs.readdirSync(path.join(store(), '_replies')).length).toBe(1);
   });
 
-  it('a list that cannot be read is not nothing: the store is read, and every run asks', () => {
+  it('a store that holds an entry and a list that cannot be read is a store: it is read, and every run asks', () => {
     projectEntry();
-    fs.mkdirSync(store());
+    ok(['set', '-G', 'mine', 'v']);
     fs.writeFileSync(path.join(store(), '_confirm.json'), '{"k.v": tr');
     fs.writeFileSync(at('data.json'), unified());
     const r = rvr(['run', 'k.v']);

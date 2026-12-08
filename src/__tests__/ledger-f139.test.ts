@@ -214,7 +214,7 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
     const r = rvr(['run', 'k.v']);
     expect(r.status, r.all).toBe(1);
     expect(r.stderr).toContain(`holds no entry, alias or flag, and the legacy store beside it (aliases.json, confirm.json in ${dataDir}) was not migrated.`);
-    expect(r.stderr).toContain(`No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and that file is replaced. Remove ${store()} and run the command again`);
+    expect(r.stderr).toContain(`No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and data.json.backup is replaced. Remove ${store()} and run the command again`);
     for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
     expect(fs.existsSync(ran()), 'nothing ran').toBe(false);
 
@@ -222,6 +222,27 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
     fs.renameSync(at('data.json.backup'), at('data.json'));
     fs.rmSync(store(), { recursive: true });
     expectWhole();
+  }, 60_000);
+
+  // The review of #344 (D): "that file is replaced" was said of `entries.json.backup` too, which nothing replaces.
+  it('with entries.json.backup alone, the refusal does not say it is replaced, and it is not', () => {
+    projectEntry();
+    leftBehind();
+    fs.renameSync(at('data.json.backup'), at('entries.json.backup'));
+    const aside = fs.readFileSync(at('entries.json.backup'), 'utf8');
+
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`and entries.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry. Remove ${store()} and run the command again`);
+
+    // Not followed: the lists alone are migrated, and the file is as it was.
+    fs.rmSync(store(), { recursive: true });
+    const asked = rvr(['run', 'k.v']);
+    expect(asked.status, asked.all).toBe(1);
+    expect(asked.stderr).toContain('requires confirmation');
+    expect(rvr(['get', '-G', 'a.b']).status, 'no entry was migrated').toBe(1);
+    expect(fs.readFileSync(at('entries.json.backup'), 'utf8')).toBe(aside);
+    expect(fs.existsSync(ran())).toBe(false);
   }, 60_000);
 
   it('with an entries file there, or no file renamed aside, the refusal is as it was', () => {
