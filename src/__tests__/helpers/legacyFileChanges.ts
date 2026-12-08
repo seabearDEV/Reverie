@@ -30,6 +30,10 @@
 // - `target-gone`: the file is a symbolic link, and its target is removed.
 // - `second-stage-ends`: what another command's second stage does last. The
 //   unified `data.json` is renamed aside, the store directory in place.
+// - `store-in-place`: what another command's second stage does first. The
+//   store directory is put in place by one rename, the unified `data.json`
+//   still beside it. The directory is the test's own, made by a migration:
+//   `store-made`, beside the data directory.
 import fs from 'fs';
 import path from 'path';
 
@@ -101,6 +105,8 @@ function firstStage(): void {
     fs.rmSync(fs.realpathSync(target));
   } else if (change === 'second-stage-ends') {
     fs.renameSync(path.join(dataDir, 'data.json'), path.join(dataDir, 'data.json.backup'));
+  } else if (change === 'store-in-place') {
+    fs.renameSync(path.join(path.dirname(dataDir), 'store-made'), path.join(dataDir, 'store'));
   } else {
     throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change}`);
   }

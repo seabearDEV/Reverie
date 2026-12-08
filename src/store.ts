@@ -265,8 +265,11 @@ function getGlobalStore(): ScopedStore {
       // #305 F141: asked again of what the stages found or left. A directory
       // another command's migration put in place since the first look, with
       // a legacy file still beside it (that command killed before its last
-      // rename; a stage here that failed), is no store to open either.
-      refuseLegacyBesideStore();
+      // rename; a stage here that failed), is no store to open either. Nor
+      // is the one these stages made from a unified `data.json` while the
+      // older `entries.json`, `aliases.json` or `confirm.json` are still
+      // there: the first stage takes the unified file and leaves them.
+      refuseLegacyBesideStore('after-migration');
       migrationDone = true;
     }
     globalStore = createDirectoryStore(getGlobalStoreDirPath, ensureGlobalStoreDirExists);
@@ -925,8 +928,8 @@ function refuseLegacyMigration(): void {
 }
 
 /** F141's question, asked with the store's lock held (refusalBesideStore). Latched for this call: asking can wait that lock out. */
-function refuseLegacyBesideStore(): void {
-  const refusal = refusalBesideStore(getDataDirectory(), getGlobalStoreDirPath());
+function refuseLegacyBesideStore(after?: 'after-migration'): void {
+  const refusal = refusalBesideStore(getDataDirectory(), getGlobalStoreDirPath(), after);
   if (refusal === undefined) return;
   globalMigrationRefusal = refusal;
   throw refusal;
@@ -1054,25 +1057,18 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
 const LEGACY_FILE_NAMES = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'] as const;
 
 /**
- * Each legacy file as it is on disk now: which file is at the name, and
- * which file a read of it reaches (the stage reads through a link), with
- * its size and when it was written. Empty for a name with no file.
+ * Each legacy file as a read of it finds it now (the stage reads through a
+ * link): which file, its size and when it was written. Empty for a name
+ * that leads to no file.
  */
 function legacyFilesAsFound(): string[] {
   const dataDir = getDataDirectory();
   return LEGACY_FILE_NAMES.map(name => {
-    const file = path.join(dataDir, name);
-    let at: fs.Stats;
     try {
-      at = fs.lstatSync(file);
+      const st = fs.statSync(path.join(dataDir, name));
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
     } catch {
       return '';
-    }
-    try {
-      const read = fs.statSync(file);
-      return `${at.ino}:${read.ino}:${read.size}:${read.mtimeMs}`;
-    } catch {
-      return `${at.ino}:`;
     }
   });
 }

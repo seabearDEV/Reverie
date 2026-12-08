@@ -55,6 +55,12 @@ export interface LegacyBesideStore {
   unlisted?: string;
   /** What kept the store's lock from being taken, when it was not: nothing was looked at under it. */
   lock?: Error;
+  /**
+   * Asked after this command's own migration stages, of what they found or
+   * left: the refusal then says nothing of what was renamed, since a stage
+   * may have renamed a file aside before the directory was there.
+   */
+  after?: true;
 }
 
 /**
@@ -108,19 +114,21 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
 function besideStoreMessage(found: LegacyBesideStore): string {
   const { dataDir, storeDir, present } = found;
   const files = `${present.join(', ')} in ${dataDir}`;
+  const untouched = found.after ? 'No legacy file is renamed aside beside a store directory.' : 'Nothing was renamed or overwritten.';
+  const rule = `Nothing is migrated into a store directory that exists, and ${found.after ? 'no legacy file is renamed aside beside one' : 'nothing was renamed or overwritten'}.`;
   if (found.lock !== undefined) {
     // Nothing to move or remove is named: a migration may hold the lock, and
     // the directory is then the store a moment later. One killed there
     // leaves its lock for ten seconds, which the lock's own message says.
     const reason = found.lock.message;
-    return `The global store is not available: legacy store files (${files}) are beside the store directory ${storeDir}, and the store's lock could not be taken, so it is not known whether a migration is finishing there. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Nothing was renamed or overwritten.`;
+    return `The global store is not available: legacy store files (${files}) are beside the store directory ${storeDir}, and the store's lock could not be taken, so it is not known whether a migration is finishing there. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} ${untouched}`;
   }
   const legacy = `the legacy store beside it (${files}) was not migrated`;
   const hint = entriesAsideHint(dataDir, present);
   if (found.unlisted !== undefined) {
     // O1 of that pass: this said nothing of a `data.json.backup` that holds
     // the entries, and with the directory moved aside the migration replaced it.
-    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. Nothing was renamed or overwritten. ${hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.`;
+    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.`;
   }
   const then = thenMigrated(dataDir);
   if (found.store) {
@@ -130,13 +138,13 @@ function besideStoreMessage(found: LegacyBesideStore): string {
       ? ' A migration that was stopped before its last step leaves data.json there, and the directory then holds everything that file holds.'
       : '';
     const other = hint ? `: ${hint}Then move ${storeDir} aside` : `, move ${storeDir} aside`;
-    return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. To keep the store that is in ${storeDir}, move ${series(present)} out of ${dataDir} and run the command again.${stopped} To keep the legacy store instead${other} and run the command again: ${then}`;
+    return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. ${rule} To keep the store that is in ${storeDir}, move ${series(present)} out of ${dataDir} and run the command again.${stopped} To keep the legacy store instead${other} and run the command again: ${then}`;
   }
   // What is in the directory that `rvr` did not put there is named, and is
   // moved aside, not removed: a `.git`, a file of the user's own.
   const holds = found.others ? ` that can be read (it holds ${listed(found.others)})` : '';
   const wayOut = found.others ? `Move ${storeDir} aside, or remove it if nothing in it is wanted,` : `Remove ${storeDir}`;
-  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${hint}${wayOut} and run the command again: ${then}`;
+  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${hint}${wayOut} and run the command again: ${then}`;
 }
 
 /**
@@ -281,17 +289,18 @@ const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<st
  * directory holds is read after: 3,000 entry files that do not parse take
  * seconds, and other commands wait a second for this lock.
  */
-export function refusalBesideStore(dataDir: string, storeDir: string): LegacyMigrationRefusal | undefined {
+export function refusalBesideStore(dataDir: string, storeDir: string, after?: 'after-migration'): LegacyMigrationRefusal | undefined {
   // Without the lock first: every command asks, and few have a legacy file.
   if (legacyBesideStore(dataDir, storeDir) === undefined) return undefined;
+  const asked = after ? { after: true as const } : {};
   let found: Pick<LegacyBesideStore, 'dataDir' | 'storeDir' | 'present'> | undefined;
   try {
     found = withFileLock(getStoreLockKey(storeDir), () => legacyBesideStore(dataDir, storeDir), STORE_LOCK_WAIT_MS);
   } catch (err) {
     const unasked = legacyBesideStore(dataDir, storeDir);
-    return unasked === undefined ? undefined : new LegacyMigrationRefusal({ ...unasked, lock: err instanceof Error ? err : new Error(String(err)) });
+    return unasked === undefined ? undefined : new LegacyMigrationRefusal({ ...unasked, ...asked, lock: err instanceof Error ? err : new Error(String(err)) });
   }
-  return found === undefined ? undefined : new LegacyMigrationRefusal({ ...found, ...storeDirHolds(storeDir) });
+  return found === undefined ? undefined : new LegacyMigrationRefusal({ ...found, ...asked, ...storeDirHolds(storeDir) });
 }
 
 /** The legacy files in `dataDir`, when one is there and something is at `storeDir`: a directory, a file, a link to nothing. */
