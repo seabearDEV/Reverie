@@ -177,22 +177,28 @@ describe('#305 F139: the first stage of the legacy migration fails', () => {
     expectWhole();
   }, 60_000);
 
-  it('beside a store that holds an entry, the same failure changes nothing: the store is read, and no legacy file is renamed while the lock is held', () => {
+  // F141: the store was read, and with the lock released the legacy files
+  // were renamed aside unmigrated. Beside a store directory the global store
+  // is not available, whoever holds `data.json.lock` (ledger-f141.test.ts
+  // has the rule, and the store's own lock).
+  it('beside a store that holds an entry: refused with the lock held and without it, and no legacy file is renamed', () => {
     ok(['set', '-G', 'g.x', 'kept']);
     const files = entriesOnly();
     writeLegacy(files);
+    const refusedAsWritten = (): void => {
+      for (const args of [['get', '-G', 'g.x', '-p'], ['set', '-G', 'g.y', 'written']]) {
+        const r = rvr(args);
+        expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+        expect(r.stderr, args.join(' ')).toContain(`✗ The global store is not available: the store directory ${path.join(dataDir, 'store')} holds a store, and the legacy store beside it (data.json, aliases.json, confirm.json in ${dataDir}) was not migrated`);
+        for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
+        expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
+        expect(fs.existsSync(path.join(dataDir, 'store', 'g.y.json')), 'the refused write wrote nothing').toBe(false);
+      }
+    };
     holdLock();
-
-    expect(ok(['get', '-G', 'g.x', '-p']).stdout.trim()).toBe('kept');
-    ok(['set', '-G', 'g.y', 'written']);
-    for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
-    expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
-
-    // The lock released: as ever beside a store that exists, the legacy files are renamed aside, and none is migrated into it.
+    refusedAsWritten();
     fs.rmSync(lock());
-    expect(ok(['get', '-G', 'g.y', '-p']).stdout.trim()).toBe('written');
-    expect(rvr(['get', '-G', 'a.b']).status).toBe(1);
-    expect(fs.existsSync(at('data.json')), 'data.json renamed aside').toBe(false);
+    refusedAsWritten();
   }, 60_000);
 });
 

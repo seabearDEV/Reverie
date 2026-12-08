@@ -2047,7 +2047,9 @@ export interface DirectoryMigrationResult {
  * Migrate a unified-format store file to the file-per-entry directory layout.
  *
  * - If `newDirPath` already exists as a directory: no-op (returns `already-present`).
- *   If `oldFilePath` also exists alongside it, rename it to `.backup` as cleanup.
+ *   If `oldFilePath` also exists alongside it, rename it to `.backup` as cleanup,
+ *   unless `lingering` is `leave` (#305 F141: the global store's caller, which
+ *   refuses a legacy file beside a store directory and renames none aside).
  * - If `oldFilePath` does not exist: no-op (returns `no-op`).
  * - Otherwise: read the unified file, write per-entry wrapper files and sidecars
  *   into `newDirPath`, then rename the old file to `<oldFilePath>.backup`.
@@ -2073,7 +2075,8 @@ export interface DirectoryMigrationResult {
  */
 export function migrateFileToDirectory(
   oldFilePath: string,
-  newDirPath: string
+  newDirPath: string,
+  options: { lingering?: 'leave' } = {}
 ): DirectoryMigrationResult {
   // Every process asks this at startup, reads included. With the directory
   // in place and no old file there is nothing to migrate — the locked path
@@ -2088,7 +2091,7 @@ export function migrateFileToDirectory(
   // does. The default 31 ms gave up on a lock another process's migration
   // held (LockTimeoutError), and the caller ran with no project.
   return withFileLock(getStoreLockKey(newDirPath), () =>
-    migrateFileToDirectoryLocked(oldFilePath, newDirPath)
+    migrateFileToDirectoryLocked(oldFilePath, newDirPath, options.lingering === 'leave')
   , STORE_LOCK_WAIT_MS);
 }
 
@@ -2099,7 +2102,8 @@ export function migrateFileToDirectory(
  */
 function migrateFileToDirectoryLocked(
   oldFilePath: string,
-  newDirPath: string
+  newDirPath: string,
+  leaveLingering: boolean
 ): DirectoryMigrationResult {
   // If the new directory already exists, it's authoritative. Clean up the
   // old file if it somehow lingers (e.g., aborted prior migration).
@@ -2115,7 +2119,7 @@ function migrateFileToDirectoryLocked(
     } catch (err) {
       if (!isENOENT(err)) throw err;
     }
-    if (fs.existsSync(oldFilePath)) {
+    if (!leaveLingering && fs.existsSync(oldFilePath)) {
       try {
         fs.renameSync(oldFilePath, oldFilePath + '.backup');
         debug(`Cleaned up lingering ${oldFilePath} after previous migration`);

@@ -12,6 +12,10 @@
 // - `store-look`: before the read of a list in the store directory, while
 //   that directory is looked at beside a legacy file (utils/legacyStore,
 //   heldAt). The file is then one in it: `store/_confirm.json`.
+// - `lock-wait`: when the command first finds the store's lock held, at its
+//   stat of that lock (utils/fileLock, acquireLock). The file is then the
+//   lock, `store.lock`, and after the change the lock is released: what the
+//   command that held it does when its migration ends (#305 F141).
 // LEGACY_CHANGE:
 // - `cut`: cut-off JSON from then on;
 // - `cut-once`: cut-off JSON for that one read, the file whole again after;
@@ -35,8 +39,8 @@ const at = process.env.LEGACY_CHANGE_AT === 'look' ? /unreadableLegacyFile/
   : process.env.LEGACY_CHANGE_AT === 'store-look' ? /heldAt/
     : /readJsonFileOr|migrateToUnifiedFile/;
 const change = process.env.LEGACY_CHANGE ?? '';
-// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`, or `rvr-f138-`, `rvr-f140-`.
-if (!/^rvr-f(138r?|140)-/.test(path.basename(path.dirname(dataDir)))) {
+// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`, or `rvr-f138-`, `rvr-f140-`, `rvr-f141-`.
+if (!/^rvr-f(138r?|140|141)-/.test(path.basename(path.dirname(dataDir)))) {
   throw new Error(`legacyFileChanges: not a test's data directory: ${dataDir}`);
 }
 
@@ -102,3 +106,17 @@ function firstStage(): void {
   }
   return read(file, ...rest);
 };
+
+if (process.env.LEGACY_CHANGE_AT === 'lock-wait') {
+  type Stat = (file: fs.PathLike, ...rest: unknown[]) => fs.Stats;
+  const stat = fs.statSync.bind(fs) as Stat;
+  (fs as unknown as { statSync: Stat }).statSync = (file, ...rest) => {
+    if (!fired && file === target && /acquireLock/.test(new Error().stack ?? '')) {
+      fired = true;
+      if (change !== 'second-stage-ends') throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change} at lock-wait`);
+      fs.renameSync(path.join(dataDir, 'data.json'), path.join(dataDir, 'data.json.backup'));
+      fs.rmSync(target);
+    }
+    return stat(file, ...rest);
+  };
+}
