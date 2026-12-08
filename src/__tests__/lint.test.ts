@@ -66,8 +66,9 @@ vi.mock('../formatting', () => ({
 }));
 
 vi.mock('fs', () => ({
-  default: { readFileSync: vi.fn(), existsSync: vi.fn(() => false) },
+  default: { readFileSync: vi.fn(), existsSync: vi.fn(() => false), statSync: vi.fn(() => ({ isFile: () => true })) },
   readFileSync: vi.fn(),
+  statSync: vi.fn(() => ({ isFile: () => true })),
   existsSync: vi.fn(() => false),
 }));
 

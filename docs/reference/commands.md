@@ -55,6 +55,7 @@ Set an entry, or batch set with key=val pairs. Short form: `s`.
 | `--no-confirm` | Remove confirmation requirement from this entry |
 | `--password-file <path>` | Read encryption password from the first line of a file (chmod 600) |
 | `--fold` | Delete the entry's replies: the new value takes them in |
+| `--single` | Set one entry: the first argument is the whole key, even one holding = |
 | `-G, --global` | Target global data store |
 
 ## get

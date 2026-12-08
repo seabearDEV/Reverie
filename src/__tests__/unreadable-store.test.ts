@@ -534,10 +534,10 @@ describe('messages', () => {
 
   // #305 L16/L17 (owner decision 2026-11-28): the store removes an invalid
   // file itself, so the fix names the command, never a hand delete.
-  it('the fix for an invalid file names the command that removes it: rm for an entry, data reset for a sidecar', () => {
+  it('the fix for an invalid file names the command that removes it: rm for an entry, data reset for the alias map', () => {
     const bin = getBinaryName();
-    expect(resolutionHint(confirm)).toBe(
-      `Restore /repo/.reverie/_confirm.json from version control or a backup, or remove it: \`${bin} data reset confirm\`, which empties it.`,
+    expect(resolutionHint({ ...aliases, reason: 'parse' })).toBe(
+      `Restore ${aliases.path} from version control or a backup, or remove it: \`${bin} data reset aliases\`, which empties it.`,
     );
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     expect(resolutionHint(truncated)).toBe(
@@ -545,9 +545,29 @@ describe('messages', () => {
     );
   });
 
+  // #305 F122 (owner decision 2026-12-06): emptied or deleted, every entry the list flags runs unasked.
+  it('the fix for a confirmation list the store cannot read never empties or deletes it, alone or in a list', () => {
+    const byHand = 'edit the file by hand, keeping every `"<key>": true` line in it (never delete it: every entry it flags would then run unasked)';
+    const copy = 'a backup copy of it (not a `data export` file: read as a list, it flags nothing)';
+    const link: UnreadableFile = { ...confirm, reason: 'read' };
+    const replace = 'with a regular file that holds every flag of the list, from version control or a backup copy of it, not a `data export` file '
+      + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.';
+    expect(resolutionHint(confirm)).toBe(`Restore /repo/.reverie/_confirm.json from version control or ${copy}, or ${byHand}.`);
+    expect(resolutionHint(link)).toBe(`Replace /repo/.reverie/_confirm.json ${replace}`);
+    expect(bootstrapUnreadableLines([confirm]).slice(-1)[0].trim()).toBe(`Restore it from version control or ${copy}, or ${byHand}.`);
+    expect(bootstrapUnreadableLines([link]).slice(-1)[0].trim()).toBe(`Replace it ${replace}`);
+    const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
+    const dirEntry: UnreadableFile = { ...truncated, reason: 'read' };
+    for (const lines of [unreadableWarningBlock([truncated, confirm]), bootstrapUnreadableLines([truncated, confirm])]) {
+      expect(lines.slice(-1)[0]).toEndWith(`Not the confirmation list: restore it from version control or ${copy}, or ${byHand}.`);
+      expect(lines.join('\n')).not.toContain('reset confirm');
+    }
+    expect(unreadableWarningBlock([dirEntry, link]).slice(-1)[0]).toEndWith(`Not the confirmation list: replace it ${replace}`);
+  });
+
   it('a mixed set gets both fixes, each labelled', () => {
     const bin = getBinaryName();
-    const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` or \`confirm\` for the alias map or the confirmation list (with -G in the global store)`;
+    const removeEach = `\`${bin} rm <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
     fs.mkdirSync(path.join(dir, '.git'));
@@ -646,7 +666,7 @@ describe('messages', () => {
   it('a command naming a key that starts with - or = runs as printed', () => {
     const bin = getBinaryName();
     expect(byHandWayOut('entry', '-x.y', true)).toContain(`\`${bin} set -G -- -x.y <value>\``);
-    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set '=k.y' <value>\``);
+    expect(byHandWayOut('entry', '=k.y', false)).toContain(`\`${bin} set --single '=k.y' <value>\``);
     expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json', reason: 'parse' })).toContain(`\`${bin} rm -- -x.y\``);
     expect(resolutionHint({ ...entry, key: '-x.y', path: '/repo/.reverie/-x.y.json' })).toContain(`\`${bin} resolve -- -x.y\` shows both sides`);
     // From inside the store directory, in its work tree, the path git would read as an option is `./-…`.

@@ -2,7 +2,7 @@ import { getEntriesFlat, entryStoreOf } from '../storage';
 import { setNestedValue } from '../utils/objectPath';
 import { formatKeyValue, displayTree, highlightMatch } from '../formatting';
 import { color } from '../formatting';
-import { printableName } from '../utils/keyCollision';
+import { printableName, quotedName } from '../utils/keyCollision';
 import { loadAliases, buildKeyToAliasMap } from '../alias';
 import { SearchOptions } from '../types';
 import { isEncrypted } from '../utils/crypto';
@@ -159,11 +159,12 @@ export function searchEntries(searchTerm: string, options: SearchOptions = {}): 
   }
 
   if (totalMatches === 0) {
-    console.log(`No matches found for '${searchTerm}'.`);
+    console.log(`No matches found for ${quotedName(searchTerm)}.`);
     return { dataCount, aliasCount };
   }
 
-  console.log(`Found ${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} for '${searchTerm}':`);
+  // #305 F120: a term holding a control character is spelled `$'…'`, as a name is.
+  console.log(`Found ${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} for ${quotedName(searchTerm)}:`);
   displaySearchResults(dataMatches, aliasMatches, aliases, options, searchTerm);
   return { dataCount, aliasCount };
 }

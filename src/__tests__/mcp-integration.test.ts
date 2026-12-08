@@ -908,11 +908,12 @@ describe('MCP Integration (real I/O)', () => {
       expect(r.content[0].text).toMatch(/^Cannot read entry 'context\.next_session'/);
     });
 
-    it('reverie_context past the cap names the remaining files as extra blocks', () => {
+    it('reverie_context past the cap names the remaining files in one extra block (#305 F125)', () => {
       for (let i = 0; i < 10; i++) fs.writeFileSync(storeFile(`context.conflicted${String(i).padStart(2, '0')}.json`), conflictedEntry);
       const r = callMcpTool('reverie_context', {});
       expect(r.content[0].text).toContain('… and 3 more');
-      expect(texts(r).slice(1)).toHaveLength(3);
+      expect(texts(r).slice(1)).toHaveLength(1);
+      expect(texts(r)[1]).toStartWith('warning: 3 store files cannot be read:\n');
       expect(texts(r).slice(1).join('\n')).toContain('context.conflicted08.json');
       expect(texts(r).slice(1).join('\n')).not.toContain('context.conflicted07.json');
     });

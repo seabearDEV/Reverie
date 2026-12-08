@@ -85,7 +85,7 @@ import type { ErrorCode } from "./utils/output";
 import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, autoWriteRefused } from "./projectResolution";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -142,7 +142,9 @@ const NO_UNREADABLE_WARNING_TOOLS = new Set([
 /**
  * MCP has no stderr, so the unreadable-file warning (#215) rides the tool
  * result as an extra text block: one line per file this call's own reads
- * turned up, minus any the error above already named. No extra scan.
+ * turned up, minus any the error above already named. No extra scan. The
+ * files a bootstrap left out are one block, its fix stated once, as the CLI
+ * prints them (#305 F125).
  */
 function appendUnreadableWarnings(tool: string, result: unknown, named: Set<string>): void {
   // The bootstrap names its files in the body — up to a cap, past which it
@@ -153,7 +155,12 @@ function appendUnreadableWarnings(tool: string, result: unknown, named: Set<stri
     const content = (result as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) return;
     const files = listUnreadableFiles();
-    if (inBootstrap) for (const f of bootstrapListed(files)) named.add(f.path);
+    if (inBootstrap) {
+      for (const f of bootstrapListed(files)) named.add(f.path);
+      const rest = unreadableWarningBlock(files.filter(f => !named.has(f.path)));
+      if (rest.length > 0) content.push({ type: 'text', text: rest.join('\n') });
+      return;
+    }
     for (const file of files) {
       if (named.has(file.path)) continue;
       content.push({ type: 'text', text: `warning: ${unreadableWarning(file)}` });
@@ -1281,7 +1288,7 @@ server.tool(
       }
 
       if (results.length === 0) {
-        return textResponse(`No results found for '${query}'.`);
+        return textResponse(`No results found for ${quotedName(query)}.`);
       }
       return textResponse(results.join("\n"));
     } catch (err) {
@@ -2159,6 +2166,8 @@ server.tool(
       const headerLine = hasProject
         ? `[project: ${projectFile}]`
         : `[project: NONE — writes need scope:"global" (without it they refuse, as does scope:"project"). Pin RVR_PROJECT in the MCP server env to use a project store.]`;
+      // What it adds to the page: itself and a blank line, less the final newline the CLI's page has and this one does not.
+      const headerBytes = Buffer.byteLength(`${headerLine}\n`, 'utf8');
 
       // Size projection (#127): answer "how big is my bootstrap" without
       // paying for the bootstrap. Estimates handoff/alias/footer overhead
@@ -2169,7 +2178,9 @@ server.tool(
         // it cannot read must still say so (reverie_context is exempt from
         // the wrapper's generic warning block because the bootstrap shows it).
         const unreadableBlock = bootstrapUnreadableLines(listUnreadableFiles());
-        const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS));
+        const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS, {
+          extraOverheadBytes: headerBytes, problems: storeProblemWarnings(scopeParam).map(p => p.message),
+        }));
         return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), report].join('\n'));
       }
 
@@ -2180,6 +2191,9 @@ server.tool(
       // entries, demote then shed to fit the budget. The CLI renders the
       // same payload; only the header line and hint wording differ.
       const threads = threadLookup(effectiveScope);
+      // #305 L42/L44: in the view a name typed with this call's scope reads
+      // (both stores when it is omitted), not only the store the listing shows.
+      const problems = storeProblemWarnings(scopeParam);
       const payload = composeContext(flat, {
         tier: effectiveTier,
         meta,
@@ -2188,9 +2202,10 @@ server.tool(
         gistChars: resolveGistChars(),
         hints: MCP_HINTS,
         textPage: true,
-        extraOverheadBytes: Buffer.byteLength(`${headerLine}\n\n`, 'utf8'),
+        extraOverheadBytes: headerBytes,
         // The loads above scanned the store(s); this reports what they found.
         unreadable: listUnreadableFiles(),
+        problems: problems.map(p => p.message),
         threads,
         handoffNotes: handoffNotes(effectiveScope),
         handoffGetHint: handoffGetHint(MCP_HINTS, effectiveScope),
@@ -2225,10 +2240,7 @@ server.tool(
         }
       }
 
-      // #305 L42/L44: what a merge left, after the banner (#212) and before
-      // the entries — in the view a name typed with this call's scope reads
-      // (both stores when it is omitted), not only the store the listing shows.
-      const problems = storeProblemWarnings(scopeParam);
+      // #305 L42/L44: what a merge left, after the banner (#212) and before the entries.
       if (problems.length > 0) {
         lines.push(...problems.map(p => `warning: ${p.message}`), '');
       }

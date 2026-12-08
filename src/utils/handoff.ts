@@ -101,13 +101,13 @@ export interface HandoffBannerOptions {
   /** The handoff notes, in any order. */
   notes?: readonly HandoffNote[] | undefined;
   /** One line of a handoff that does not lead, the post's or a note's. Defaults to its first line. */
-  gist?: ((text: string, from: 'post' | 'note') => string) | undefined;
+  gist?: ((text: string) => string) | undefined;
   /**
-   * #305 F115: a line of the post as the banner prints it when it leads: a
-   * text page spells one holding a terminal control. A note's lines are a
-   * reply's, as they are. Defaults to the line as it is.
+   * #305 F115, F117: a line of the leading handoff, the post or a note, as
+   * the banner prints it: a text page spells one holding a terminal control.
+   * Defaults to the line as it is.
    */
-  postLine?: ((line: string) => string) | undefined;
+  shownLine?: ((line: string) => string) | undefined;
   /**
    * The leading handoff's text as the banner shows it, in its lines and
    * `value` (#305 F58, F82: ciphertext masked). Defaults to the text as
@@ -212,7 +212,7 @@ export function buildHandoffBanner(
   // terminal it would put what follows at the start of the line. So does a
   // post's on a text page (#305 F54).
   const leadText = (opts.show ?? (t => t))(lead.text);
-  const line = lead.from === 'post' && opts.postLine !== undefined ? opts.postLine : (l: string) => l;
+  const line = opts.shownLine ?? ((l: string) => l);
   const leadLines = [header, ...(lead.from === 'note' || opts.breakAtCr === true ? leadText.split(/\r\n|\r|\n/) : leadText.split('\n')).map(l => `  ${line(l)}`)];
 
   const gist = opts.gist ?? ((t: string) => t.trim().split('\n')[0]);
@@ -222,7 +222,7 @@ export function buildHandoffBanner(
     // Newest first; those dated in the future after them, nearest first (#305 F48).
     .sort((a, b) => Number(future(a)) - Number(future(b)) || (future(a) ? a.created - b.created : b.created - a.created))
     .map(c => ({
-      from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n'), c.from),
+      from: c.from, created: c.created, ...(c.by !== undefined && { by: c.by }), gist: gist(c.text.replace(/\r\n?/g, '\n')),
       ...(future(c) && { future: true as const }),
     }));
   const earlier = others.slice(0, HANDOFF_EARLIER_MAX);

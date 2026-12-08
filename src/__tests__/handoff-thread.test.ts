@@ -528,7 +528,7 @@ describe('a front page with nothing to list says what the store holds (#305 F55,
 
   it('a page the budget emptied is no empty store: its notices and footer, in text, JSON and MCP, and no miss (#305 F75)', async () => {
     // Small enough that the one entry and then the overhead do not fit.
-    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '60' };
     const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
     const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
       + `Increase bootstrap_max_response_bytes (${BIN} config set) or audit context.next_session for over-long entries.]`;
@@ -561,7 +561,7 @@ describe('a front page with nothing to list says what the store holds (#305 F55,
   });
 
   it('a page the budget emptied still names the handoff thread with no post, after the notices (#305 F75, F55)', async () => {
-    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '300' };
+    const tiny = { RVR_BOOTSTRAP_MAX_BYTES: '60' };
     expect(rvr(['reply', HK, '--type', 'changed', 'the api moved']).status).toBe(0);
     const trimmed = `[trimmed: arch.* (1 entry, 18B) — fetch via ${BIN} get <key> or ${BIN} context --tier full]`;
     const overflow = `[warning: ${BIN} context output still exceeds budget after shedding all sheddable namespaces. `
