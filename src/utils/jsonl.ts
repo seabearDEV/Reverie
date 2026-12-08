@@ -47,6 +47,21 @@ export interface JsonlLog<T> {
   clearCache(): void;
 }
 
+/**
+ * #305 F137: can a row be appended at `filePath`? Yes for a file that is not
+ * there (the append makes it), and for a regular file, through a symbolic
+ * link too. No for anything else that is there: a FIFO's open waits for the
+ * other end, so every command that logs a row hung on its append and never
+ * finished. The row is dropped, as it is when an append fails.
+ */
+function takesAppend(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return true;
+  }
+}
+
 export function createJsonlLog<T>(getPath: () => string): JsonlLog<T> {
   let cachedEntries: T[] = [];
   let cachedSize = 0;
@@ -80,7 +95,10 @@ export function createJsonlLog<T>(getPath: () => string): JsonlLog<T> {
 
     let size: number;
     try {
-      size = fs.statSync(filePath).size;
+      const st = fs.statSync(filePath);
+      // #305 F137: what is not a regular file holds no rows, and is not opened.
+      if (!st.isFile()) throw new Error('not a regular file');
+      size = st.size;
     } catch {
       cachedEntries = [];
       cachedSize = 0;
@@ -131,12 +149,14 @@ export function createJsonlLog<T>(getPath: () => string): JsonlLog<T> {
   return {
     append(record: T, sync = false): Promise<void> {
       const line = JSON.stringify(record) + '\n';
+      const filePath = getPath();
+      if (!takesAppend(filePath)) return Promise.resolve();   // #305 F137
       if (sync) {
-        try { fs.appendFileSync(getPath(), line, { mode: 0o600 }); } catch { /* best-effort */ }
+        try { fs.appendFileSync(filePath, line, { mode: 0o600 }); } catch { /* best-effort */ }
         return Promise.resolve();
       }
       const p = new Promise<void>((resolve) => {
-        fs.appendFile(getPath(), line, { mode: 0o600 }, () => resolve());
+        fs.appendFile(filePath, line, { mode: 0o600 }, () => resolve());
       });
       pendingWrites.add(p);
       void p.finally(() => pendingWrites.delete(p));

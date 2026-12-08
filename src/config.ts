@@ -200,11 +200,18 @@ function migrationRecordPath(configPath: string): string {
   return path.join(path.dirname(configPath), MIGRATION_RECORD_FILE);
 }
 
-/** The record, or null when this install has not migrated. A record that does not parse lists no keys. */
+/**
+ * The record, or null when this install has not migrated. A record that does
+ * not parse lists no keys, and neither does one that is not a regular file
+ * (#305 F137): a FIFO's read waits for a writer, so a command that read the
+ * record hung on one. A directory there has always read so.
+ */
 function readMigrationRecord(configPath: string): MigrationRecord | null {
   let text: string;
   try {
-    text = fs.readFileSync(migrationRecordPath(configPath), 'utf8');
+    const file = migrationRecordPath(configPath);
+    if (!fs.statSync(file).isFile()) return { stored: NOTHING };
+    text = fs.readFileSync(file, 'utf8');
   } catch (err) {
     if (isEnoent(err)) return null;
     return { stored: NOTHING };
