@@ -2402,6 +2402,26 @@ await check('Known issues: a regular file named store in the data directory ends
   expect(read(path.join(b.data, 'store')) === 'x', 'the file was changed');
 });
 
+await check('Known issues: the rename-back hint names entries.json.backup and not the aliases.json.backup beside it', () => {
+  const b = box('known-aliases-backup');
+  fs.mkdirSync(path.join(b.data, 'store'), { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'confirm.json'), JSON.stringify({ 'lg.v': true }));
+  fs.writeFileSync(path.join(b.data, 'entries.json.backup'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(b.data, 'aliases.json.backup'), JSON.stringify({ short: 'lg.v' }));
+  const r = b.r(['--json', 'get', '-G']);
+  const message = r.json?.error?.message ?? '';
+  expect(r.ecode === 'IO' && message.includes('entries.json.backup is there') && message.includes('rename it back') && !message.includes('aliases.json.backup'), `get -G: ${show(r)}`);
+  // Followed as written: the entries and the flag are migrated, the alias is not.
+  fs.renameSync(path.join(b.data, 'entries.json.backup'), path.join(b.data, 'entries.json'));
+  fs.rmSync(path.join(b.data, 'store'), { recursive: true });
+  const kept = b.r(['get', '-G', 'lg.v', '-p']);
+  expect(kept.code === 0 && kept.out.trim() === 'echo kept', `the entry was not migrated: ${show(kept)}`);
+  expect(b.r(['--json', 'run', '-G', 'lg.v']).ecode === 'REQUIRES_CONFIRMATION', 'the flag was not migrated');
+  const al = b.r(['--json', 'get', '-G', 'short']);
+  expect(al.ecode === 'NOT_FOUND', `the alias was migrated: ${show(al)}`);
+  expect(fs.existsSync(path.join(b.data, 'aliases.json.backup')), 'aliases.json.backup is gone');
+});
+
 await check('Known issues: a directory at config.format makes config set fail with EISDIR, and settings read as before', () => {
   const b = box('known-config-format-dir');
   expect(b.r(['config', 'set', 'max_backups', '3']).code === 0, 'config set');
