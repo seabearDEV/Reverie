@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-07 night: #342 READY (fix/305-exact 71af401, base main): the owner merges. #344 DRAFT, NOT TO BE MERGED (fix/305-rest 629e34c): its fix round's confirmation pass found a regression that loses data (data.json.backup replaced when F139's leftover has empty lists; recorded on #305 under F140). A second fix round needs the owner's yes; the planned fix is in project.inFlight. Then one confirmation pass, then gh pr ready 344. OWNER TO DECIDE: that round; F141 (legacy files beside a live store: flags dropped, backup replaced; warn / refuse / carry flags; own PR); F140's stale-lock residue; the MCP Known-issues line. After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344. Then: security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
+  "value": "2026-12-07 night: #342 READY (fix/305-exact 71af401, base main): the owner merges. #344 DRAFT on it (fix/305-rest ae5e257): reviewed, two fix rounds (second on the owner's yes, d989f33); the confirmation pass on the second round was started: if #305 has no record of its result, run it again (629e34c..ae5e257), then gh pr ready 344. DECIDED, NOT STARTED, each its own PR off fix/305-rest: F141 = refuse any legacy file beside any store directory, plus the stale-lock guard; F142 = `exact` for the MCP write tools (blocks the tag). Design notes for both: project.inFlight. After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344. Then: security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796704146878
+    "updated": 1796706438210
   }
 }
