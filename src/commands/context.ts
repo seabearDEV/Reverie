@@ -15,6 +15,7 @@ import { foldReplyKey, formatReplyTag, isFoldDue, type FrontPageThread, type Thr
 import { threadSummariesOf } from '../utils/replyIndexes';
 import { loadMissPaths } from '../utils/telemetry';
 import { projectStoreInUse } from '../utils/paths';
+import { LegacyMigrationRefusal } from '../utils/legacyStore';
 import { getProjectId } from '../utils/projectId';
 import {
   missQuestions, replyQuestions, orderQuestions, questionSectionLines, collapsedQuestionLine, questionSectionBytes,
@@ -1079,6 +1080,9 @@ const STORE_PROBLEMS_CAP = 5;
  * this disk keeps as one (#301), when the view reads the project store.
  * Never fails the bootstrap: a check that cannot run says nothing.
  */
+/** The code of the warning that carries a LegacyMigrationRefusal's message: the code every command answers with it. */
+export const GLOBAL_STORE_REFUSED = 'IO';
+
 export function storeProblemWarnings(scope: Scope | undefined): { code: string; message: string }[] {
   const out: { code: string; message: string }[] = [];
   const lint = `\`${getBinaryName()} lint\``;
@@ -1087,7 +1091,13 @@ export function storeProblemWarnings(scope: Scope | undefined): { code: string; 
     for (const p of pairs.slice(0, STORE_PROBLEMS_CAP)) out.push({ code: ALIAS_OVER_ENTRY, message: aliasOverEntryMessage(p) });
     const rest = pairs.length - STORE_PROBLEMS_CAP;
     if (rest > 0) out.push({ code: ALIAS_OVER_ENTRY, message: `… and ${rest} more alias${rest === 1 ? '' : 'es'} in front of an entry; ${lint} lists them.` });
-  } catch { /* the bootstrap goes on without it */ }
+  } catch (err) {
+    // #305 F138 (its review, F): a global store that is refused is said.
+    // This look is the only one a project's page takes at the global store,
+    // so MCP's page came without a word of it, where every other tool
+    // refused. Anything else: the bootstrap goes on without it.
+    if (err instanceof LegacyMigrationRefusal) out.push({ code: GLOBAL_STORE_REFUSED, message: err.message });
+  }
   try {
     if (scope !== 'global' && hasProjectStore()) {
       const tracked = projectTrackedPairs();

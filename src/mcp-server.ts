@@ -2130,6 +2130,7 @@ import {
   contextLines,
   contextNotices,
   storeProblemWarnings,
+  GLOBAL_STORE_REFUSED,
   contextSignals,
   formatContextFooter,
   computeContextSizeReport,
@@ -2144,6 +2145,15 @@ import {
   handoffThreadLine,
   MCP_HINTS,
 } from "./commands/context";
+
+/**
+ * #305 F138 (its review, F): the line that says the global store is refused,
+ * for the two pages that print none of the store's warnings: the size
+ * report, and a store with nothing to list.
+ */
+function refusedStoreLines(problems: readonly { code: string; message: string }[]): string[] {
+  return problems.filter(p => p.code === GLOBAL_STORE_REFUSED).flatMap(p => [`warning: ${p.message}`, '']);
+}
 
 server.tool(
   "reverie_context",
@@ -2183,10 +2193,11 @@ server.tool(
         // it cannot read must still say so (reverie_context is exempt from
         // the wrapper's generic warning block because the bootstrap shows it).
         const unreadableBlock = bootstrapUnreadableLines(listUnreadableFiles());
+        const sizeProblems = storeProblemWarnings(scopeParam);
         const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS, {
-          extraOverheadBytes: headerBytes, problems: storeProblemWarnings(scopeParam).map(p => p.message),
+          extraOverheadBytes: headerBytes, problems: sizeProblems.map(p => p.message),
         }));
-        return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), report].join('\n'));
+        return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), ...refusedStoreLines(sizeProblems), report].join('\n'));
       }
 
       const aliases = loadAliases(effectiveScope);
@@ -2223,7 +2234,7 @@ server.tool(
       if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
         // #305 F55, F63: a store that holds something says what, and is no miss.
         const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
-        return textResponse(`${headerLine}\n\n${empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'}`);
+        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'].join('\n'));
       }
 
       emitGuardrailSignals(contextSignals(payload));

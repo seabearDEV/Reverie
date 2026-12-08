@@ -199,6 +199,20 @@ describe('#305 F131: the audit log prints no terminal control', () => {
     expect(rows.some(r => r.after === FORGED)).toBe(true);
   }, SLOW_TEST_MS);
 
+  // The review of #342's fix round: no row's `error` held one.
+  it('a carriage return on its own in a logged error breaks the line too, in audit and --follow', async () => {
+    const CR = c(13);
+    const row = (key: string) => ({ ts: Date.now(), session: 's-cr', src: 'cli', tool: 'reverie_get', op: 'read', key, success: false, error: `boom${CR}       12:00  reverie_set  deploy  cli  OK`, test: true });
+    fs.appendFileSync(path.join(dataDir, 'audit.jsonl'), `${JSON.stringify(row('e.cr'))}\n`);
+    const shown = 'boom\n       12:00  reverie_set  deploy  cli  OK\n';
+    const listed = ok(['audit', 'e.cr', '--include-test']).all;
+    expect(listed).not.toContain(CR);
+    expect(listed).toContain(shown);
+    const text = await follow(['audit', '--follow', '--include-test'], () => { fs.appendFileSync(path.join(dataDir, 'audit.jsonl'), `${JSON.stringify(row('f.cre'))}\n`); }, 'deploy  cli  OK');
+    expect(text).not.toContain(CR);
+    expect(text).toContain(shown);
+  }, SLOW_TEST_MS);
+
   it('a CRLF in a logged value prints as it is', () => {
     ok(['set', 'k.crlf', `a${c(13)}\nb`]);
     expect(ok(['audit', 'k.crlf', '--include-test']).all).toContain(`+ a${c(13)}\nb\n`);

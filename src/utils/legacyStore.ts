@@ -63,7 +63,11 @@ function unreadableMessage(file: UnreadableLegacyFile): string {
 
 function notMigratedMessage(failed: FailedLegacyMigration): string {
   const reason = failed.failure instanceof Error ? failed.failure.message : String(failed.failure);
-  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. Run the command again: another command may have been migrating it. What stopped it: ${reason}`;
+  // What stopped it says what to do: a lock's own message says to try
+  // again. This said so for every failure, and running the command again
+  // clears no directory that takes no write and no key too long for a file
+  // name (#305 F138, its review, E).
+  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.`;
 }
 
 /** Is one of the legacy files there, whatever it is: a file, a directory, a link to nothing? */
@@ -107,6 +111,11 @@ export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | un
     try {
       text = fs.readFileSync(file, 'utf8');
     } catch (err) {
+      // Gone since the stat: another command's migration has renamed it
+      // aside, and it is no more there than one that never was (#305 F138,
+      // its review, D: one of several commands at once on a healthy legacy
+      // store failed on it). A link whose target went is still there.
+      if (isGone(err) && !isSymbolicLink(file)) continue;
       return { path: file, why: `cannot be read (${systemReason(err)})` };
     }
     if (!text.trim()) continue;
@@ -156,6 +165,10 @@ function isSymbolicLink(file: string): boolean {
 function leadsNowhere(err: unknown): boolean {
   const code = !!err && typeof err === 'object' && 'code' in err ? err.code : undefined;
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
+}
+
+function isGone(err: unknown): boolean {
+  return !!err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT';
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

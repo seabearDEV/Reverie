@@ -1489,6 +1489,49 @@ await check('Runs (#305 F138): while a legacy store cannot be migrated, no comma
   expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the lock is released, the entry did not ask: ${show(asked)}`);
 });
 
+await check('Runs (#305 F139): a first migration stage that fails is not followed by the second', () => {
+  const b = box('legacy-first-stage');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f139');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  const FILES = ['data.json', 'aliases.json', 'confirm.json'];
+  /** A data directory from before the unified file (data.json holds the entries alone), whose list flags the project's entry, and the lock of the unified file as a command writing it holds it. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'data.json'), JSON.stringify({ lg: { v: 'kept' } }));
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+    fs.writeFileSync(path.join(d, 'data.json.lock'), '');
+    const later = new Date(Date.now() + 600_000);
+    fs.utimesSync(path.join(d, 'data.json.lock'), later, later);
+    return d;
+  };
+  if (OLD) {
+    const od = legacy('old-data');
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: od } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    expect(!fs.existsSync(path.join(od, 'data.json')) && fs.existsSync(path.join(od, 'store')) && !fs.existsSync(path.join(od, 'store', 'lg.v.json')), '1.3.0 did not make an empty store and rename data.json aside');
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  const before = FILES.map(f => read(path.join(d, f)));
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    expect(r.ecode === 'IO' && /was not migrated/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy store');
+  expect(FILES.every((f, i) => read(path.join(d, f)) === before[i]) && !fs.readdirSync(d).some(n => n.endsWith('.backup')), 'a legacy file was changed or renamed aside');
+  // The lock released: the store is migrated whole, and its flag gates the project's entry.
+  fs.rmSync(path.join(d, 'data.json.lock'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the lock is released, the entry did not ask: ${show(asked)}`);
+  const kept = b.r(['get', '-G', 'lg.v', '-p'], { cwd: p, env });
+  expect(kept.code === 0 && kept.out.trim() === 'kept', `the legacy entry was not migrated: ${show(kept)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();

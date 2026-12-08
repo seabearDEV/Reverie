@@ -767,7 +767,7 @@ describe('#305 F129: each of the five paths, command by command', () => {
 
 describe('#305 F138: a legacy migration that does not finish leaves the global store unavailable', () => {
   /** What every command that reaches the global store answers, up to the reason. */
-  const notMigrated = () => `The global store is not available: the legacy store in ${dataDir} was not migrated, and nothing reads or writes an empty store in its place. Run the command again: another command may have been migrating it. What stopped it: `;
+  const notMigrated = () => `The global store is not available: the legacy store in ${dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: `;
   const lock = () => at('store.lock');
   /** The store lock, as a command that is migrating holds it: fresh for the whole test. */
   const holdLock = (): void => {

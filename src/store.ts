@@ -221,7 +221,15 @@ function getGlobalStore(): ScopedStore {
         failure = err;
       }
       try {
-        if (!refused) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
+        // #305 F139: not after a first stage that failed. A `data.json` it
+        // did not unify (entries only, the layout before the unified file,
+        // with `data.json.lock` held) reads here as a unified file with no
+        // `entries`: this made an empty store directory and renamed the
+        // file aside, an entry the legacy list flagged ran unasked, and the
+        // next command's migration replaced `data.json.backup`, the only
+        // copy of the entries. With no store directory the refusal below
+        // answers, and the next call tries both stages again.
+        if (!refused && failure === undefined) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
       } catch (err) {
         debug(`Unified→directory migration error (global): ${String(err)}`);
         failure = err;
@@ -925,7 +933,15 @@ function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   } catch (error) {
     // File doesn't exist — fall through to check old separate files
     if (!(error && typeof error === 'object' && 'code' in error && (error as { code: string }).code === 'ENOENT')) {
-      // Non-ENOENT error (parse failure, etc.) — fall through to migration
+      // #305 F138 (its review, B): anything else stops the migration. It
+      // fell through to the separate files, where `data.json` is the old
+      // entries file: a list that could not be read here, and could a
+      // moment later, had the unified file written and then renamed aside
+      // as that old file, with no store and no error. unreadableLegacyFile
+      // has passed each file by now, so this is one that changed since, a
+      // write that failed, or a lock that was held; the next call tries
+      // again.
+      throw error;
     }
   }
 
@@ -987,7 +1003,11 @@ function readJsonFileOr<T>(filePath: string): T {
     if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return {} as T;
     throw err;
   }
-  return (content.trim() ? JSON.parse(content) : {}) as T;
+  const parsed: unknown = content.trim() ? JSON.parse(content) : {};
+  // JSON that is no object (the review's C): a `confirm.json` that had
+  // become `null` or `[]` since the look was migrated as a list with no flag.
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${filePath} does not hold a JSON object`);
+  return parsed as T;
 }
 
 function backupOldFile(filePath: string): void {
