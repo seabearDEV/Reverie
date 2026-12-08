@@ -47,6 +47,7 @@ vi.mock('../store', () => ({
 // #305 L42/L44: no alias in front of an entry, and no git, in this suite.
 vi.mock('../alias', () => ({
   aliasesOverEntriesIn: vi.fn(() => []),
+  loadAliases: vi.fn(() => ({})),
 }));
 
 vi.mock('../utils/trackedKeys', () => ({
