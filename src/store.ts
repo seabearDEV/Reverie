@@ -270,9 +270,10 @@ function getGlobalStore(): ScopedStore {
       // another command's migration put in place since the first look, with
       // a legacy file still beside it (that command killed before its last
       // rename; a stage here that failed), is no store to open either. Nor
-      // is the one these stages made from a unified `data.json` while the
-      // older `entries.json`, `aliases.json` or `confirm.json` are still
-      // there: the first stage takes the unified file and leaves them.
+      // is the one these stages made from a unified `data.json` while an
+      // older `entries.json`, `aliases.json` or `confirm.json` that holds
+      // something else is still there: the first stage takes the unified
+      // file, and renames aside only what that file holds.
       refuseLegacyBesideStore();
       migrationDone = true;
     }

@@ -817,11 +817,11 @@ describe('#305 F141, the review of #346 (3): a first stage killed after its writ
   // Only what the unified file holds: a list that holds anything else is
   // not renamed aside, and the command is refused for it beside the store.
   for (const [what, change] of [
-    ['one flag more', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true, 'k.v': true, 'x.y': true }))],
-    ['one flag fewer', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true }))],
-    ['no flag', () => fs.writeFileSync(at('confirm.json'), '')],
+    ['one flag more than the unified file', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true, 'k.v': true, 'x.y': true }))],
+    ['one flag fewer than the unified file', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true }))],
+    ['nothing, where the unified file holds two flags', () => fs.writeFileSync(at('confirm.json'), '')],
   ] as [string, () => void][]) {
-    it(`a confirm.json that holds ${what} than the unified file: it stays, and the command is refused for it`, () => {
+    it(`a confirm.json that holds ${what}: it stays, and the command is refused for it`, () => {
       projectEntry();
       killedAfterItsWrite(threeFiles(), ['aliases.json', 'confirm.json']);
       change();
