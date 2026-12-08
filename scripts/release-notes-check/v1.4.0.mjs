@@ -2299,5 +2299,60 @@ await check('Known issues: a legacy list holding a value that is not true is mig
   expect(JSON.parse(read(path.join(b.data, 'store', '_confirm.json')))['lg.cmd'] === false, 'the list was not migrated as it was');
 });
 
+await check('Known issues: with a pinned list that is not valid, a budget up to two bytes over the every-key page prints the floor page', () => {
+  const b = box('known-pinned-budget');
+  const p = b.proj();
+  for (let i = 0; i < 3; i++) b.r(['set', `project.p${i}`, `pinned value ${i} ${'lorem ipsum '.repeat(25)}`], { cwd: p });
+  for (let i = 0; i < 4; i++) b.r(['set', `arch.a${i}`, `arch value ${i} ${'dolor sit '.repeat(12)}`], { cwd: p });
+  b.r(['set', 'system.bootstrap.pinned', `not a list! ${'x'.repeat(300)}`], { cwd: p });
+  const FLOOR = 'still exceeds budget';
+  const page = (bytes) => {
+    expect(b.r(['config', 'set', 'bootstrap_max_response_bytes', String(bytes)], { cwd: p }).code === 0, `config set ${bytes}`);
+    // The page and the warning of the pinned list, which the budget counts with it and which goes to stderr.
+    const r = b.r(['context'], { cwd: p });
+    return r.out + r.err;
+  };
+  // The smallest budget whose page carries no floor notice: the notice is there below it and gone from it on.
+  let lo = 600;
+  let hi = 2400;
+  expect(page(lo).includes(FLOOR) && !page(hi).includes(FLOOR), 'the floor notice is not where the search expects it');
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (page(mid).includes(FLOOR)) lo = mid; else hi = mid;
+  }
+  const first = page(hi);
+  const size = Buffer.byteLength(first, 'utf8');
+  expect(['project.p0', 'project.p2', 'arch.a0', 'arch.a3'].every(k => first.includes(k)), `the page at ${hi} does not list every key`);
+  expect(hi - size === 3, `the every-key page is ${size} bytes and first prints at a budget of ${hi}`);
+  expect(Buffer.byteLength(page(hi - 1), 'utf8') > size, 'the floor page is not the larger one');
+});
+
+await check('Known issues: a regular file named store in the data directory, beside a legacy data.json, ends a command with ENOTDIR', () => {
+  const b = box('known-store-file');
+  fs.mkdirSync(b.data, { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'data.json'), JSON.stringify({ entries: { lg: { v: 'kept' } }, aliases: {}, confirm: {} }));
+  fs.writeFileSync(path.join(b.data, 'store'), 'x');
+  const r = b.r(['get', '-G']);
+  expect(r.code !== 0 && (r.out + r.err).includes('ENOTDIR'), `get -G: ${show(r)}`);
+  expect(read(path.join(b.data, 'data.json')).includes('kept') && read(path.join(b.data, 'store')) === 'x', 'a file was changed');
+});
+
+await check('Known issues: the MCP tools have no exact form; reverie_set and reverie_remove read a name through the aliases', async () => {
+  const b = box('known-mcp-exact');
+  const p = b.proj();
+  b.r(['set', 'ex.oth', 'keep'], { cwd: p });
+  b.r(['alias', 'set', 'exal', 'ex.oth'], { cwd: p });
+  const s = mcp(p, b.env);
+  try {
+    const set = await s.call('reverie_set', { key: 'exal', value: 'through the alias', exact: true });
+    const got = b.r(['get', '--exact', 'ex.oth', '-p'], { cwd: p });
+    expect(!set.isError && got.out.trim() === 'through the alias', `reverie_set: ${set.text} / ${show(got)}`);
+    const rm = await s.call('reverie_remove', { key: 'exal', exact: true });
+    expect(!rm.isError && !fs.existsSync(store(p, 'ex.oth.json')), `reverie_remove: ${rm.text}`);
+  } finally {
+    s.close();
+  }
+});
+
 console.log(`\n${counts.PASS} passed, ${counts.FAIL} failed, ${counts.SKIP} skipped. Scratch: ${ROOT}`);
 process.exit(counts.FAIL > 0 ? 1 : 0);
