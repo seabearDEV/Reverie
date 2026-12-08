@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-08: #344's third round (b1bcc7d, d869751: secondStageMidway removed) and its pass are on #305 under F140. The link hole is closed and the tool itself runs or loses nothing; NOT CLEAN (W1-W4, O1, O2: project.inFlight), so #344 STAYS A DRAFT. A fourth round, text and tests only, is put to the owner: ASK BEFORE TOUCHING #344. #342 READY, the owner merges; then git rebase --onto main 71af401 fix/305-rest, retarget #344. Next: F141's PR (it carries the pass's checks), F142's PR; then security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
+  "value": "2026-12-08: #344 is READY (fix/305-rest 8feab0a, base fix/305-exact): third round (secondStageMidway removed), its pass, and a fourth round of text and tests, all on #305 under F140. #342 READY: the owner merges it FIRST; then git rebase --onto main 71af401 fix/305-rest, force-push (ask), retarget #344; only then is #344 merged. #345 (dependabot, release action): hold till after the tag. NEXT: F141's PR, off fix/305-rest: it must show the checks the third pass left (W3, W4, O1, O2: project.inFlight and F141's record). Then F142's PR; then security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796751044213
+    "updated": 1796753032576
   }
 }
