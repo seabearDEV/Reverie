@@ -161,9 +161,11 @@ const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<st
  *
  * Such a directory was taken for the store, so the legacy files were renamed
  * aside unmigrated, and an entry only the legacy list flagged ran unasked.
- * The migration never leaves one: it writes both lists and every entry
- * before it puts the directory in place. A failed first write does (1.3.0
- * left a `_README.md`), and so do `mkdir` and `data reset`.
+ * A migration writes both lists and every entry before it puts the
+ * directory in place, so it leaves one only for a legacy store with no
+ * entry, alias or flag, between its two renames (below). A failed first
+ * write leaves one too (1.3.0 left a `_README.md`), and so do `mkdir` and
+ * `data reset`.
  *
  * The review of #344: this was "holds only what `rvr` seeds", and anything
  * else in the directory made it a store. With a `.DS_Store`, a write's
@@ -184,10 +186,16 @@ const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<st
  *
  * The migration's second stage puts the directory in place and then renames
  * the unified `data.json` aside, so on a legacy store with no entry, alias
- * or flag a command arriving between the two is refused once (the review's
- * C: 5 of 10,400 concurrent reads, six to twenty at once). Nothing is lost,
- * and the next command answers. Two rounds skipped the refusal for that
- * state, and each skip let another state through with it:
+ * or flag a command arriving between the two is refused (the review's C:
+ * 10 of 19,578 concurrent reads, six to twenty at once, in the pass on
+ * #344's third round). The tool loses nothing by it. Once the migrating
+ * command has made its second rename the next command answers, and the
+ * refusal's "remove the directory" then names the store: followed after a
+ * write, it loses that write. If the migrating command is killed between
+ * the two, every command is refused until the directory is removed; the
+ * store is then migrated, once the lock the killed command left has
+ * cleared (ten seconds). Two rounds skipped the refusal for that state,
+ * and each skip let another state through with it:
  * - "a legacy store that holds nothing": with two empty lists beside the
  *   directory and the entries renamed aside as `data.json.backup` (what
  *   1.3.0's failed first stage left, F139), a read unified the lists into

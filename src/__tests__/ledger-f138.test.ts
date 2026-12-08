@@ -385,9 +385,11 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
   //   happened": a `data.json` that is a link to a file that is gone gives
   //   the same error, and the entry the legacy list flagged ran.
   //
-  // So the skip is gone (owner, 2026-12-08), and that command is refused
-  // once: nothing is lost, and the next one answers. F141's PR asks the
-  // question under the store's lock, where no command arrives in between.
+  // So the skip is gone (owner, 2026-12-08), and that command is refused.
+  // The tool loses nothing by it. Once the migrating command has made its
+  // second rename the next command answers; if it is killed before that,
+  // every command is refused until the directory is removed. F141's PR asks
+  // the question under the store's lock, where no command arrives in between.
   const seeded = () => {
     fs.mkdirSync(store());
     for (const [name, bytes] of Object.entries({ '_README.md': 'x', '_aliases.json': '{}', '_confirm.json': '{}', '_epoch.json': '{"epoch":0}' })) put(name, bytes);
@@ -416,6 +418,24 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
       expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
       expect(fs.existsSync(inStore('x.json')), 'nothing was written into the directory').toBe(false);
       expect(fs.existsSync(ran())).toBe(false);
+    }, 60_000);
+  }
+
+  // The confirmation pass on the third round: the rows above set the legacy
+  // files beside the seeded directory alone. With the skip put back for the
+  // empty unified file beside a directory with no name in it, or beside one
+  // that holds its seeds and something else, they all stayed green.
+  for (const [what, make, others] of [
+    ['a directory with no name in it', () => fs.mkdirSync(store()), undefined],
+    ['a directory that holds its seeds and a .DS_Store', () => { seeded(); put('.DS_Store', 'x'); }, ['.DS_Store']],
+  ] as [string, () => void, string[] | undefined][]) {
+    it(`the empty unified file beside ${what}: refused`, () => {
+      projectEntry();
+      make();
+      writeLegacy({ 'data.json': EMPTY_UNIFIED });
+      const held = fs.readdirSync(store());
+      for (const args of [['get', '-G'], ['run', 'k.v'], ['set', '-G', 'x', '1']]) refused(rvr(args), ['data.json'], args.join(' '), others);
+      expectUntouched({ 'data.json': EMPTY_UNIFIED }, held);
     }, 60_000);
   }
 
@@ -493,20 +513,28 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
   // (92 of 9,000 concurrent reads on an empty legacy store were refused
   // without it). The second rename is made to land in that window by a
   // preload (helpers/legacyFileChanges.ts): no outside write lands there.
-  it('a migration that ends while the directory is looked at: the command is answered, not refused', () => {
-    seeded();
-    writeLegacy({ 'data.json': EMPTY_UNIFIED });
-    const r = spawnSync('bun', ['--preload', HOOK, CLI, 'get', '-G'], {
-      cwd: proj, env: { ...env(), LEGACY_CHANGE_FILE: path.join('store', '_confirm.json'), LEGACY_CHANGE_AT: 'store-look', LEGACY_CHANGE: 'second-stage-ends' }, input: '', timeout: KILL_MS, killSignal: 'SIGKILL',
-    });
-    const all = r.stdout.toString() + r.stderr.toString();
-    expect(fs.existsSync(at('data.json')), 'the preload renamed the file aside').toBe(false);
-    expect(fs.existsSync(at('data.json.backup'))).toBe(true);
-    expect(r.status, all).toBe(0);
-    expect(all).not.toContain('The global store is not available');
-    ok(['set', '-G', 'x', '1']);
-    expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
-  }, 60_000);
+  // With a `.DS_Store` in the directory too: the pass on the third round
+  // kept the second look only for a directory that holds nothing else, and
+  // the first test stayed green.
+  for (const [what, make] of [
+    ['', seeded],
+    [', a .DS_Store in it', () => { seeded(); put('.DS_Store', 'x'); }],
+  ] as [string, () => void][]) {
+    it(`a migration that ends while the directory is looked at${what}: the command is answered, not refused`, () => {
+      make();
+      writeLegacy({ 'data.json': EMPTY_UNIFIED });
+      const r = spawnSync('bun', ['--preload', HOOK, CLI, 'get', '-G'], {
+        cwd: proj, env: { ...env(), LEGACY_CHANGE_FILE: path.join('store', '_confirm.json'), LEGACY_CHANGE_AT: 'store-look', LEGACY_CHANGE: 'second-stage-ends' }, input: '', timeout: KILL_MS, killSignal: 'SIGKILL',
+      });
+      const all = r.stdout.toString() + r.stderr.toString();
+      expect(fs.existsSync(at('data.json')), 'the preload renamed the file aside').toBe(false);
+      expect(fs.existsSync(at('data.json.backup'))).toBe(true);
+      expect(r.status, all).toBe(0);
+      expect(all).not.toContain('The global store is not available');
+      ok(['set', '-G', 'x', '1']);
+      expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
+    }, 60_000);
+  }
 });
 
 describe('#305 F138: what is unchanged beside a legacy store', () => {
