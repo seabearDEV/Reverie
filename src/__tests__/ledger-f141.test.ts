@@ -534,6 +534,30 @@ describe('#305 F141: a migration between its last two renames', () => {
     ok(['set', '-G', 'x', '1']);
   }, 60_000);
 
+  // A lock that cannot be made is no lock taken either: nothing is told from
+  // the files alone, and nothing to move is named. The store was read, and
+  // the entry the legacy list flags ran.
+  it.skipIf(process.getuid?.() === 0)('a data directory that takes no write: refused as while the lock is held, and what stopped it is said', () => {
+    projectEntry();
+    ok(['set', '-G', 'mine', 'v']);
+    const files = { 'confirm.json': JSON.stringify({ 'k.v': true }) };
+    writeLegacy(files);
+    fs.chmodSync(dataDir, 0o555);
+    try {
+      for (const args of [['get', '-G', 'mine'], ['run', 'k.v'], ['run', 'k.v', '-y']]) {
+        const r = rvr(args);
+        expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+        expect(r.stderr, args.join(' ')).toContain(`✗ The global store is not available: legacy store files (confirm.json in ${dataDir}) are beside the store directory ${store()}, and the store's lock could not be taken, so it is not known whether a migration is finishing there. What stopped it: EACCES`);
+        expect(r.stderr, args.join(' ')).not.toMatch(/\b(re)?mov(e|ing)\b/i);
+        expect(fs.existsSync(ran()), args.join(' ')).toBe(false);
+      }
+    } finally {
+      fs.chmodSync(dataDir, 0o755);
+    }
+    expect(fs.readFileSync(at('confirm.json'), 'utf8')).toBe(files['confirm.json']);
+    expect(aside()).toEqual([]);
+  }, 60_000);
+
   // In 1 of 26 texts kept from real runs the legacy file was gone between
   // the check and the message, which listed the files again: it named none
   // ("( in <dir>)") and carried F139's hint to rename `data.json.backup`
