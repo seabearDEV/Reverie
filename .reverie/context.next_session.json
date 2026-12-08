@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-08 night: #342 (f55b53b) and #344 (a4c5b7e) MERGED; F126-F140 ticked on #305. Open boxes: F141, F142. #345 (dependabot, release action): hold till after the tag. NEXT, one session each, each its own PR off main with the full runs: F141 (refuse any legacy file beside any store directory; it must show the checks #344's third pass left: F141's record on #305, and project.inFlight), then F142 (`exact` for the MCP write tools). Then security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
+  "value": "2026-12-08 late: F141's PR is #346 (draft, head 3af257d, CI green). OWED on it (rule 4): the independent review (started in that session; if this note is all you have, run it again: its brief is the diff and F141's record on #305, nothing else), ONE fix round, ONE confirmation pass, each recorded on #305 under F141 and in the PR body; then gh pr ready 346; the owner merges; tick F141. FOR THE OWNER: F143 on #305 (a legacy .codexcli.json beside a .reverie/ is passed over without a word and its flags are not taken: refuse, warn or Known issue?). Then F142 (exact for the MCP write tools), then the security audit (Leg B), gate fuzz long, the tag. #345 (dependabot): hold till after the tag. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796754522972
+    "updated": 1796759215197
   }
 }
