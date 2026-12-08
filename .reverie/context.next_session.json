@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-07 night: #342 READY (fix/305-exact 71af401, base main): the owner merges. #344 DRAFT on it (fix/305-rest ae5e257): reviewed, two fix rounds (second on the owner's yes, d989f33); the confirmation pass on the second round was started: if #305 has no record of its result, run it again (629e34c..ae5e257), then gh pr ready 344. DECIDED, NOT STARTED, each its own PR off fix/305-rest: F141 = refuse any legacy file beside any store directory, plus the stale-lock guard; F142 = `exact` for the MCP write tools (blocks the tag). Design notes for both: project.inFlight. After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344. Then: security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
+  "value": "2026-12-07 night: #342 READY (fix/305-exact 71af401, base main): the owner merges. #344 DRAFT, NOT TO BE MERGED (fix/305-rest ae5e257): the pass on its second fix round found the regression fixed and one new hole (a data.json link to a missing file beside an empty store/ is let through; recorded on #305 under F140). A third round needs the owner's yes; the two ways to do it are in project.inFlight. Then a confirmation pass, then gh pr ready 344. DECIDED, NOT STARTED, each its own PR off fix/305-rest, one session each: F141 = refuse any legacy file beside any store directory, plus the stale-lock guard; F142 = `exact` for the MCP write tools (blocks the tag). After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344. Then: security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796706438210
+    "updated": 1796707667318
   }
 }
