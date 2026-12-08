@@ -17,6 +17,8 @@
  * a project store can migrate a legacy one).
  */
 
+import { HANDOFF_KEY } from './handoff';
+
 /** An alias map: alias name → entry key. */
 export type AliasMap = Readonly<Record<string, string>>;
 
@@ -215,6 +217,14 @@ function decideGateNames(written: string, key: string, globalAliases?: AliasMap)
 export function resolveName(view: NameView, ctx: NameContext, written: string, onLookup?: OnAliasLookup): Resolution {
   const name = dropColon(written);
   const { maps, scope } = plan(ctx);
+  // #305 F135: the handoff key is never looked up as an alias, in any
+  // context, and no map is read for it. The front page names
+  // `get context.next_session` and the handoff guidance names
+  // `reply context.next_session <text>`; with an alias of that name, which
+  // a clone can ship, the read showed another entry and the note went to
+  // that entry's thread, where no banner shows it. No write adds such an
+  // alias (assertAliasNamesFree), and lint fails on one that is there.
+  if (name === HANDOFF_KEY) return { name, key: name, scope, gateNames: [name] };
   const key = lookUpSeen(view, ctx, name);
   if (key !== name) onLookup?.(name, key);
   // Project aliases were in play unless the lookup was global-only. That

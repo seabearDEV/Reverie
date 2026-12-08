@@ -18,12 +18,13 @@ import {
 
 export { findProjectFile, clearProjectFileCache } from './utils/paths';
 import { saveJsonSorted } from './utils/saveJsonSorted';
-import { createDirectoryStore, migrateFileToDirectory } from './utils/directoryStore';
+import { createDirectoryStore, getStoreLockKey, migrateFileToDirectory } from './utils/directoryStore';
+import { STORE_LOCK_WAIT_MS, withFileLock } from './utils/fileLock';
 import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
-import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, noStoreBesideLegacy, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -886,24 +887,59 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
  * Beside a store directory it warns, once per process: that store is read as
  * it is. Nothing is migrated into a store that exists (the files are renamed
  * aside), so none of it is missed, and here the files stay as they are.
+ *
+ * #305 F138: a store directory that holds no entry, alias, flag or reply is
+ * no such store, nor is one that cannot be listed (noStoreBesideLegacy). A
+ * failed first write left one (1.3.0, after a migration that was killed),
+ * and the legacy files beside it were renamed aside unmigrated: the entries
+ * were out of the store, and an entry only the legacy list flagged ran
+ * unasked. With a legacy file beside it, whether that file reads or not,
+ * this throws as above; nothing is migrated into the directory, and moving
+ * it out of the way is the way out.
  */
 function refusesLegacyMigration(): boolean {
-  const file = unreadableLegacyFile(getDataDirectory());
-  if (file === undefined) return false;
+  const dataDir = getDataDirectory();
   const storeDir = getGlobalStoreDirPath();
+  const noStore = noStoreBesideLegacy(dataDir, storeDir);
+  if (noStore !== undefined) throw new LegacyMigrationRefusal(noStore);
+  const file = unreadableLegacyFile(dataDir);
+  if (file === undefined) return false;
   if (!fs.existsSync(storeDir)) throw new LegacyMigrationRefusal(file);
   console.warn(`[Reverie] Warning: ${legacyFileWarning(file, storeDir)}`);
   return true;
 }
 
+/**
+ * The first stage: the legacy files into one unified `data.json`.
+ *
+ * #305 F140: under the store's lock, as the second stage is. It read the
+ * legacy files, wrote the unified file and renamed the lists aside with a
+ * lock around the write alone. Of two commands migrating at once, the one
+ * that read the entries before the other wrote, and the lists after the
+ * other had renamed them, took the lists for absent and wrote a unified
+ * file with no alias and no flag over the other's. When the command in the
+ * second stage then died, the next one migrated that file, and every entry
+ * the list had flagged ran unasked. Under the lock a second command reads
+ * nothing until the first has written and renamed, and then finds the
+ * unified file.
+ *
+ * With no legacy file there is nothing to do, and no lock is taken: a lock
+ * that is held, or a directory that takes none, is then the second stage's
+ * to report, as before.
+ */
 function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
+  if (!hasLegacyFile(getDataDirectory())) return null;
+  return withFileLock(getStoreLockKey(getGlobalStoreDirPath()), migrateToUnifiedFileLocked, STORE_LOCK_WAIT_MS);
+}
+
+function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | null {
   const unifiedPath = getUnifiedDataFilePath();
 
   // If unified file already exists, check if it's the new format
   try {
     const stat = fs.statSync(unifiedPath);
     const raw = fs.readFileSync(unifiedPath, 'utf8');
-    const parsed = (raw?.trim() ? JSON.parse(raw) : {}) as Record<string, unknown>;
+    const parsed = legacyObject(unifiedPath, raw);
     if ('entries' in parsed && typeof parsed.entries === 'object') {
       // Already in new format — return parsed data to prime the store cache
       return {
@@ -1003,11 +1039,27 @@ function readJsonFileOr<T>(filePath: string): T {
     if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return {} as T;
     throw err;
   }
-  const parsed: unknown = content.trim() ? JSON.parse(content) : {};
-  // JSON that is no object (the review's C): a `confirm.json` that had
-  // become `null` or `[]` since the look was migrated as a list with no flag.
+  return legacyObject(filePath, content) as T;
+}
+
+/**
+ * A legacy file's text as its object; an empty file is an empty one. It
+ * throws with the file's name: the refusal that stops the migration repeats
+ * the message, and a parse error alone named no file (#305 F138, the
+ * confirmation pass on its second round). JSON that is no object throws too
+ * (the review's C): a `confirm.json` that had become `null` or `[]` since
+ * the look was migrated as a list with no flag.
+ */
+function legacyObject(filePath: string, text: string): Record<string, unknown> {
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${filePath} is not valid JSON`);
+  }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${filePath} does not hold a JSON object`);
-  return parsed as T;
+  return parsed as Record<string, unknown>;
 }
 
 function backupOldFile(filePath: string): void {

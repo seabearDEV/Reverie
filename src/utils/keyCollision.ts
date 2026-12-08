@@ -24,7 +24,7 @@ import { flattenObject } from './objectPath';
 import { NAME_MAX_BYTES, TEMP_SUFFIX_BYTES } from './atomicWrite';
 import { isJsonMode } from './output';
 
-export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName' | 'tooLong';
+export type KeyCollisionKind = 'case' | 'fold' | 'form' | 'parent' | 'child' | 'alias' | 'aliasName' | 'handoffAlias' | 'tooLong';
 
 /**
  * #305 F12: the longest key a write stores, in UTF-8 bytes. Its file,
@@ -239,6 +239,11 @@ function describeCollision(c: KeyCollision): string {
       : `it names the entry '${entry}' (they differ only by case, or are one file on this filesystem)`;
     return `Refusing to add the alias ${key}: ${names}, and an alias is looked up before an entry, so it would stand in `
       + `for that entry wherever the name is used. Pick another name for the alias.`;
+  }
+  if (c.kind === 'handoffAlias') {
+    // #305 F135: the handoff key is read as itself, whatever the alias maps hold.
+    return `Refusing to add the alias ${key}: that name is the handoff's key, which is never looked up as an alias, `
+      + `so the alias would do nothing. Pick another name for the alias.`;
   }
   if (c.kind === 'aliasName') {
     // #305 L43 (#300): the mirror of 'alias' — an entry written under the

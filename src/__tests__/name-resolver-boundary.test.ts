@@ -149,6 +149,7 @@ describe('one name resolver', () => {
       'commands/data-management.ts',  // export payload; import preview diff; import's merge base (the written store's own map)
       'commands/entries.ts',          // `get -a`, the --json alias listing, the labels a listing shows (-G: the global map, #305 L41)
       'commands/info.ts',             // the alias count
+      'commands/lint.ts',             // each store's map, handed to handoffAliases: an alias named after the handoff key (#305 F135)
       'commands/search.ts',           // `find` over aliases
       'completions.ts',               // tab completion
       'index.ts',                     // `alias list`

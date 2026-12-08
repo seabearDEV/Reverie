@@ -5,8 +5,8 @@ import { controlCharacterReplyFiles, foldReplyKey, repliesPhrase, scanReplies } 
 import { replyStoreDir } from '../utils/replyStoreDirs';
 import { HANDOFF_KEY } from '../utils/handoff';
 import type { UnreadableFile } from '../utils/unreadable';
-import { aliasesOverEntriesIn } from '../alias';
-import type { AliasOverEntry } from '../utils/aliasNames';
+import { aliasesOverEntriesIn, loadAliases } from '../alias';
+import { handoffAliases, type AliasOverEntry, type HandoffAlias } from '../utils/aliasNames';
 import { projectTrackedPairs, TRACKED_PAIR_FIX } from '../utils/trackedKeys';
 import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
@@ -186,6 +186,21 @@ function aliasOverEntryFix(p: AliasOverEntry): string {
   const bin = getBinaryName();
   const g = p.aliasStore === 'global' ? ' -G' : '';
   return `\`${keyCommand(`${bin} alias remove`, p.alias, g)}\`, or \`${keyCommand(`${bin} alias rename`, p.alias, g, ' <new name>')}\`.`;
+}
+
+/** #305 F135: an alias named after the handoff key, which is never looked up as one. */
+function handoffAliasHeadline(n: number): string {
+  return `${n} alias${n === 1 ? ' is' : 'es are'} named after the handoff key, which is never looked up as an alias`;
+}
+
+function describeHandoffAlias(a: HandoffAlias): string {
+  return `the ${a.store} alias '${HANDOFF_KEY}' (-> ${printableName(a.target)})`;
+}
+
+function handoffAliasFix(a: HandoffAlias): string {
+  const bin = getBinaryName();
+  const g = a.store === 'global' ? ' -G' : '';
+  return `\`${keyCommand(`${bin} alias remove`, HANDOFF_KEY, g)}\`, or \`${keyCommand(`${bin} alias rename`, HANDOFF_KEY, g, ' <new name>')}\`.`;
 }
 
 function aliasOverEntryHeadline(n: number): string {
@@ -488,6 +503,13 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   // Fails the command, as the other pairs a write refuses do.
   const overEntries = aliasesOverEntriesIn(scope);
 
+  // #305 F135: an alias named after the handoff key, in a store lint looks
+  // at. The name is never looked up as an alias, so the alias does nothing;
+  // it used to send the handoff's reads and notes to its target. No write
+  // adds one. Fails the command, as the other names a write refuses do.
+  const handoffAliasStores: ('project' | 'global')[] = options.global || !hasProjectStore() ? ['global'] : ['project', 'global'];
+  const handoffNamed = handoffAliases(handoffAliasStores.map(store => ({ store, aliases: loadAliases(store) })));
+
   // #215 step 3: a modify/delete conflict leaves no markers, so nothing
   // above sees it. A broken merge, like the pairs: it fails the command.
   const deletions = storeDeletions(options.global);
@@ -518,6 +540,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     if (orphans.length > 0) payload.orphanedReplies = orphans.map(t => ({ ...t, fix: orphanFix(replies.inGlobal, [t.key]) }));
     if (deletions.length > 0) payload.modifyDeleteConflicts = deletions.map(d => ({ file: displayPath(d.path), deletedBy: d.deletedBy, fix: deletionFix(replies.inGlobal, [d]) }));
     if (controlNames.length > 0) payload.controlCharacters = controlNames.map(c => ({ kind: c.kind, name: c.name, ...(c.target !== undefined && { target: c.target }), file: displayPath(c.path) }));
+    if (handoffNamed.length > 0) payload.handoffAliases = handoffNamed.map(a => ({ alias: HANDOFF_KEY, aliasStore: a.store, target: a.target }));
     if (entryPairs.length > 0) {
       payload.entryNamespacePairs = entryPairs;
       for (const pair of entryPairs) {
@@ -539,6 +562,8 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
       failJson('INVALID_INPUT', `${deletionHeadline(deletions.length)}: ${deletions.map(describeDeletion).join('; ')}. ${deletionFix(replies.inGlobal, deletions)}`);
     } else if (controlNames.length > 0) {
       failJson('INVALID_INPUT', `${controlCharacterHeadline(controlNames.length)}: ${controlNames.map(describeControlCharacterName).join('; ')}. ${CONTROL_CHARACTER_FIX}`);
+    } else if (handoffNamed.length > 0) {
+      failJson('INVALID_INPUT', `${handoffAliasHeadline(handoffNamed.length)}: ${handoffNamed.map(a => `${describeHandoffAlias(a)} (${handoffAliasFix(a)})`).join('; ')}`);
     }
     return;
   }
@@ -611,6 +636,18 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     console.log(`    ${color.gray(CONTROL_CHARACTER_FIX)}`);
     console.log('');
     if (unreadable.length === 0 && allCasePairs.length === 0 && entryPairs.length === 0 && overEntries.length === 0 && orphans.length === 0 && deletions.length === 0) recordErrorCode('INVALID_INPUT');
+    process.exitCode = 1;
+  }
+
+  if (handoffNamed.length > 0) {
+    console.log(color.red(color.bold(`\n${handoffAliasHeadline(handoffNamed.length)}:\n`)));
+    for (const a of handoffNamed) {
+      console.log(`  ${color.red(describeHandoffAlias(a))}`);
+      console.log(`    ${color.gray(`'${HANDOFF_KEY}' always means the handoff, so this alias does nothing. Fix: ${handoffAliasFix(a)}`)}`);
+    }
+    console.log('');
+    // Any finding before this one has recorded its code; only the unreadable files' differs.
+    if (unreadable.length === 0) recordErrorCode('INVALID_INPUT');
     process.exitCode = 1;
   }
 

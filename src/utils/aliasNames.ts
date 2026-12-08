@@ -22,6 +22,7 @@ import { KeyCollisionError, printableName, quotedName } from './keyCollision';
 import { entryNamedBy, entryOpenedBy } from './entryIdentity';
 import { listUnreadableFiles } from './unreadable';
 import { aliasTarget } from './nameResolver';
+import { HANDOFF_KEY } from './handoff';
 
 /** The entry keys of the store a write does not write; none outside a project when the global store is written. */
 export function otherStoreEntryKeys(written: 'project' | 'global'): string[] {
@@ -47,6 +48,10 @@ export function assertAliasNamesFree(names: Iterable<string>, entryKeys: Iterabl
   const keys = new Set(entryKeys);
   for (const f of listUnreadableFiles()) if (f.kind === 'entry' && f.key !== undefined) keys.add(f.key);
   for (const name of names) {
+    // #305 F135: the handoff key is never looked up as an alias, so one of
+    // that name would do nothing. Before the entry check: this is so with a
+    // handoff post and without one.
+    if (name === HANDOFF_KEY) throw new KeyCollisionError({ kind: 'handoffAlias', key: name, existing: [] });
     const entry = entryNamedBy(name, keys);
     if (entry !== undefined) throw new KeyCollisionError({ kind: 'alias', key: name, existing: [entry] });
   }
@@ -80,6 +85,7 @@ export interface StoreAliases {
  * default-scope name reads.
  */
 export function aliasHiding(key: string, maps: readonly StoreAliases[]): { store: 'project' | 'global'; target: string } | undefined {
+  if (key === HANDOFF_KEY) return undefined;   // #305 F135: never looked up as an alias, so none hides it
   for (const { store, aliases } of maps) {
     const target = aliasTarget(aliases, key);
     if (target !== undefined && target !== key) return { store, target };
@@ -138,6 +144,7 @@ export function aliasesOverEntries(
   for (const { store: aliasStore, aliases } of maps) {
     for (const alias of Object.keys(aliases).sort()) {
       if (looked.has(alias)) continue;
+      if (alias === HANDOFF_KEY) continue;   // #305 F135: never looked up, so it hides nothing (handoffAliases lists it)
       const target = aliases[alias];
       if (target === alias) continue;
       for (const { store: entryStore, keys, byCase } of indexed) {
@@ -157,6 +164,24 @@ export function aliasOverEntryMessage(p: AliasOverEntry): string {
   return `'${p.alias}' is a ${p.aliasStore} alias (-> ${printableName(p.target)}) and also names ${entry} in the ${p.entryStore} store. `
     + `An alias is looked up before an entry, so '${p.alias}' means ${quotedName(p.target)}, and that entry cannot be reached by this name. `
     + `Remove the alias, or give it another name (\`alias rename\`).`;
+}
+
+/** An alias named after the handoff key (#305 F135): a merge, a hand edit or an older Reverie left one. */
+export interface HandoffAlias {
+  store: 'project' | 'global';
+  target: string;
+}
+
+/**
+ * #305 F135: each alias of `maps` named after the handoff key. It is never
+ * looked up, so it does nothing; before, it sent the handoff's reads and
+ * notes to its target. No write adds one, and lint fails on one.
+ */
+export function handoffAliases(maps: readonly StoreAliases[]): HandoffAlias[] {
+  return maps.flatMap(({ store, aliases }) => {
+    const target = aliasTarget(aliases, HANDOFF_KEY);
+    return target === undefined ? [] : [{ store, target }];
+  });
 }
 
 /** The warning code for such a pair, on every surface. */
