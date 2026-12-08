@@ -23,7 +23,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
-import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, storeDirHoldsNothing, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -886,11 +886,21 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
  * Beside a store directory it warns, once per process: that store is read as
  * it is. Nothing is migrated into a store that exists (the files are renamed
  * aside), so none of it is missed, and here the files stay as they are.
+ *
+ * #305 F138: a store directory that holds nothing is no such store. A failed
+ * first write left one (1.3.0, after a migration that was killed), and the
+ * legacy files beside it were renamed aside unmigrated: the entries were out
+ * of the store, and an entry only the legacy list flagged ran unasked. With
+ * a legacy file beside it, whether that file reads or not, this throws as
+ * above; nothing is migrated into the directory, and removing it is the way
+ * out.
  */
 function refusesLegacyMigration(): boolean {
-  const file = unreadableLegacyFile(getDataDirectory());
-  if (file === undefined) return false;
+  const dataDir = getDataDirectory();
   const storeDir = getGlobalStoreDirPath();
+  if (hasLegacyFile(dataDir) && storeDirHoldsNothing(storeDir)) throw new LegacyMigrationRefusal({ dataDir, emptyStore: storeDir });
+  const file = unreadableLegacyFile(dataDir);
+  if (file === undefined) return false;
   if (!fs.existsSync(storeDir)) throw new LegacyMigrationRefusal(file);
   console.warn(`[Reverie] Warning: ${legacyFileWarning(file, storeDir)}`);
   return true;

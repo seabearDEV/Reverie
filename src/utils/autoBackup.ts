@@ -3,7 +3,7 @@ import path from 'path';
 import { getDataDirectory, findProjectStoreDir } from './paths';
 import { debug } from './debug';
 import { assertNotTestCheckout } from './directoryStore';
-import { LegacyMigrationRefusal, unreadableLegacyFile } from './legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, storeDirHoldsNothing, unreadableLegacyFile } from './legacyStore';
 import { getConfigSetting } from '../config';
 import { assertProjectScope, type Scope } from '../store';
 
@@ -75,6 +75,9 @@ function backupGlobalStore(label: string): string | null {
   // into, and takes no backup first: the refusal the store would give, given
   // before anything is copied. Beside a store directory the legacy files are
   // copied as they are, below.
+  // F138: nor is one whose directory holds nothing beside a legacy file.
+  const emptyStore = path.join(dataDir, 'store');
+  if (hasLegacyFile(dataDir) && storeDirHoldsNothing(emptyStore)) throw new LegacyMigrationRefusal({ dataDir, emptyStore });
   const unreadable = unreadableLegacyFile(dataDir);
   if (unreadable !== undefined && !fs.existsSync(path.join(dataDir, 'store'))) throw new LegacyMigrationRefusal(unreadable);
 

@@ -33,16 +33,22 @@ export interface FailedLegacyMigration {
   failure: unknown;
 }
 
+/** A legacy store beside a store directory that holds nothing: the data directory, and that directory. */
+export interface EmptyStoreBesideLegacy {
+  dataDir: string;
+  emptyStore: string;
+}
+
 /**
  * The global store cannot be opened: the legacy store cannot be migrated, or
- * was not (#305 F138), and there is no store directory yet. Its message is
- * the whole story, with the code IO on every surface (isStoreIoError). It
+ * was not (#305 F138), and there is no store directory yet, or one that
+ * holds nothing. Its message is the whole story, with the code IO on every surface (isStoreIoError). It
  * carries no `code` of its own: callers take an `E…` code for a write the
  * filesystem refused, and let another store stand in.
  */
 export class LegacyMigrationRefusal extends Error {
-  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration) {
-    super('failure' in cause ? notMigratedMessage(cause) : unreadableMessage(cause));
+  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration | EmptyStoreBesideLegacy) {
+    super('failure' in cause ? notMigratedMessage(cause) : 'emptyStore' in cause ? emptyStoreMessage(cause) : unreadableMessage(cause));
     this.name = 'LegacyMigrationRefusal';
   }
 }
@@ -70,12 +76,69 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
   return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.`;
 }
 
-/** Is one of the legacy files there, whatever it is: a file, a directory, a link to nothing? */
-export function hasLegacyFile(dataDir: string): boolean {
-  return LEGACY_FILES.some(name => {
+function emptyStoreMessage(found: EmptyStoreBesideLegacy): string {
+  const files = legacyFilesIn(found.dataDir).join(', ');
+  return `The global store is not available: the store directory ${found.emptyStore} holds no entry, alias or flag, and the legacy store beside it (${files} in ${found.dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ${found.emptyStore} and run the command again: the legacy store is then migrated, with its flags.`;
+}
+
+/** The legacy files that are there, whatever each is: a file, a directory, a link to nothing. */
+function legacyFilesIn(dataDir: string): string[] {
+  return LEGACY_FILES.filter(name => {
     try {
       fs.lstatSync(path.join(dataDir, name));
       return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Is one of the legacy files there, whatever it is: a file, a directory, a link to nothing? */
+export function hasLegacyFile(dataDir: string): boolean {
+  return legacyFilesIn(dataDir).length > 0;
+}
+
+/** What a store directory is seeded with (directoryStore's ensureStoreSeeds and its epoch): none of it is the user's. */
+const STORE_SEEDS: ReadonlySet<string> = new Set(['_README.md', '.gitignore', '_epoch.json']);
+/** The alias map and the confirmation list: nothing, while each is an empty object. */
+const STORE_LISTS: ReadonlySet<string> = new Set(['_aliases.json', '_confirm.json']);
+const STORE_REPLIES = '_replies';
+
+/**
+ * #305 F138: does the store directory hold no entry, alias, flag or reply?
+ * True for an empty directory, and for one that holds only its seeds, empty
+ * lists and an empty reply directory: what a failed first write leaves
+ * (1.3.0 left a `_README.md`), what `mkdir` makes, and what a store emptied
+ * by `data reset` is.
+ *
+ * Beside a legacy file such a directory is no store that was migrated: the
+ * migration writes both lists and every entry before it puts the directory
+ * in place. It was taken for one, so the legacy files were renamed aside
+ * unmigrated, and an entry only the legacy list flagged ran unasked.
+ *
+ * False for no directory, for one that cannot be listed, and for anything
+ * else in it (an entry file, a list that holds something or cannot be read,
+ * a name this does not know): that is a store, read as it is.
+ */
+export function storeDirHoldsNothing(storeDir: string): boolean {
+  let names: string[];
+  try {
+    names = fs.readdirSync(storeDir);
+  } catch {
+    return false;
+  }
+  return names.every(name => {
+    if (STORE_SEEDS.has(name)) return true;
+    const file = path.join(storeDir, name);
+    try {
+      if (name === STORE_REPLIES) return fs.lstatSync(file).isDirectory() && fs.readdirSync(file).length === 0;
+      if (!STORE_LISTS.has(name)) return false;
+      // Looked at before it is read: a FIFO's read waits for a writer.
+      if (!fs.lstatSync(file).isFile()) return false;
+      const text = fs.readFileSync(file, 'utf8');
+      if (!text.trim()) return true;
+      const parsed: unknown = JSON.parse(text);
+      return isPlainObject(parsed) && Object.keys(parsed).length === 0;
     } catch {
       return false;
     }
