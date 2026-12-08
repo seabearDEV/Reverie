@@ -195,3 +195,47 @@ describe('#305 F139: the first stage of the legacy migration fails', () => {
     expect(fs.existsSync(at('data.json')), 'data.json renamed aside').toBe(false);
   }, 60_000);
 });
+
+describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => {
+  /** An empty store directory, the two lists, and the entries renamed aside as `data.json.backup`. */
+  function leftBehind(): Record<string, string> {
+    const { 'data.json': entries, ...lists } = entriesOnly();
+    fs.mkdirSync(store());
+    fs.writeFileSync(path.join(store(), '_README.md'), 'left by a migration that did not finish\n');
+    writeLegacy(lists);
+    fs.writeFileSync(at('data.json.backup'), entries);
+    return { ...lists, 'data.json.backup': entries };
+  }
+
+  it('the refusal names data.json.backup, and renaming it back before the directory is removed migrates the store whole', () => {
+    projectEntry();
+    const files = leftBehind();
+
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`holds no entry, alias or flag, and the legacy store beside it (aliases.json, confirm.json in ${dataDir}) was not migrated.`);
+    expect(r.stderr).toContain(`No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and that file is replaced. Remove ${store()} and run the command again`);
+    for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
+    expect(fs.existsSync(ran()), 'nothing ran').toBe(false);
+
+    // As the message says.
+    fs.renameSync(at('data.json.backup'), at('data.json'));
+    fs.rmSync(store(), { recursive: true });
+    expectWhole();
+  }, 60_000);
+
+  it('with an entries file there, or no file renamed aside, the refusal is as it was', () => {
+    projectEntry();
+    leftBehind();
+    fs.writeFileSync(at('entries.json'), JSON.stringify({ a: { b: 'echo here' } }));
+    const withEntries = rvr(['get', '-G']);
+    expect(withEntries.status, withEntries.all).toBe(1);
+    expect(withEntries.stderr).toContain('was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ');
+
+    fs.rmSync(at('entries.json'));
+    fs.rmSync(at('data.json.backup'));
+    const noneAside = rvr(['get', '-G']);
+    expect(noneAside.status, noneAside.all).toBe(1);
+    expect(noneAside.stderr).toContain('was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ');
+  }, 60_000);
+});

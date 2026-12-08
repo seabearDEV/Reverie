@@ -77,8 +77,28 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
 }
 
 function emptyStoreMessage(found: EmptyStoreBesideLegacy): string {
-  const files = legacyFilesIn(found.dataDir).join(', ');
-  return `The global store is not available: the store directory ${found.emptyStore} holds no entry, alias or flag, and the legacy store beside it (${files} in ${found.dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ${found.emptyStore} and run the command again: the legacy store is then migrated, with its flags.`;
+  const present = legacyFilesIn(found.dataDir);
+  const files = present.join(', ');
+  return `The global store is not available: the store directory ${found.emptyStore} holds no entry, alias or flag, and the legacy store beside it (${files} in ${found.dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${entriesAsideHint(found.dataDir, present)}Remove ${found.emptyStore} and run the command again: the legacy store is then migrated, with its flags.`;
+}
+
+/** The files that hold a legacy store's entries. */
+const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
+
+/**
+ * #305 F139: what to do first when the legacy files beside the empty store
+ * directory are the lists alone and a file of entries was renamed aside. A
+ * migration whose first stage failed left that (1.3.0, on a `data.json` that
+ * holds entries only): `data.json.backup` is the only copy of the entries,
+ * and the migration this message asks for would go on without them and
+ * replace that file with its own. Empty when there is nothing to say.
+ */
+function entriesAsideHint(dataDir: string, present: readonly string[]): string {
+  if (present.some(name => ENTRY_FILES.includes(name))) return '';
+  const aside = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
+  if (aside.length === 0) return '';
+  const [are, one] = aside.length > 1 ? ['are', 'one'] : ['is', 'it'];
+  return `No data.json or entries.json is among them, and ${aside.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and that file is replaced. `;
 }
 
 /** The legacy files that are there, whatever each is: a file, a directory, a link to nothing. */
