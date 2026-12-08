@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-07 late: #342 READY (fix/305-exact 71af401, base main; two reviews, two fix rounds, confirmation pass done; CI green): the owner merges. #344 DRAFT on it (fix/305-rest 798c63d: F135, F137, F138 rest, F140, Known issues x12): its one review was started; if #305 has no record of it, run it again; then one fix round, one confirmation pass, gh pr ready. After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344, tick boxes on #305 (reopened; close it by hand after #344). New this session: F140 (two commands migrating at once left a flagless data.json; older; fixed in #344). Then: security audit (Leg B), gate fuzz long, tag. State: project.inFlight. Owner: npm run install-local (F101).",
+  "value": "2026-12-07 night: #342 READY (fix/305-exact 71af401, base main): the owner merges. #344 DRAFT on it (fix/305-rest 629e34c: F135, F137, F138 rest, F140, Known issues x14): reviewed, fix round 8d2f33f done; its confirmation pass was started: if #305 has no record of the result, run it again (798c63d..629e34c), then gh pr ready 344. After #342 merges: git rebase --onto main 71af401 fix/305-rest, retarget #344, tick boxes on #305. OWNER TO DECIDE: F141 (legacy list beside a live store: flags dropped silently; warn / refuse / carry flags; own PR), F140's stale-lock residue, the MCP Known-issues line. Then: security audit (Leg B), gate fuzz long, tag. State: project.inFlight. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796699096751
+    "updated": 1796702282681
   }
 }
