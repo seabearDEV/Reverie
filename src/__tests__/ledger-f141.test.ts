@@ -837,6 +837,31 @@ describe('#305 F141, the review of #346 (3): a first stage killed after its writ
     }, 60_000);
   }
 
+  // Those renames have the first stage's guard too: a list that another
+  // program rewrites once it has been read as the same is not renamed aside
+  // with what the unified file does not hold.
+  it('a list rewritten in place after it was read as the same: none is renamed aside, and the next command is refused for it', () => {
+    projectEntry();
+    killedAfterItsWrite(threeFiles(), ['aliases.json', 'confirm.json']);
+    const rewritten = threeFiles()['aliases.json'].replace('a.b', 'a.c');
+
+    const r = rvr(['run', 'k.v'], { file: 'confirm.json', at: 'migration', change: 'aliases-rewritten' });
+    expect(fs.readFileSync(at('aliases.json'), 'utf8'), `the preload rewrote the list: ${r.all}`).toBe(rewritten);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`${at('aliases.json')} changed while the legacy store was being read`);
+    expect(aside(), 'only what the killed stage had renamed').toEqual(['entries.json.backup']);
+    expect(fs.existsSync(at('confirm.json')), 'the list that was the same is not renamed either').toBe(true);
+    expect(fs.existsSync(store()), 'no store was made').toBe(false);
+
+    // The next command: the list that now holds something else stays, and is refused beside the store.
+    const next = rvr(['run', 'k.v']);
+    expect(next.status, next.all).toBe(1);
+    expect(next.stderr).toContain(legacy(['aliases.json']));
+    expect(fs.readFileSync(at('aliases.json'), 'utf8')).toBe(rewritten);
+    expect(fs.existsSync(at('aliases.json.backup'))).toBe(false);
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
   it('a directory put in place before those renames: none is made, and the command is refused for every file', () => {
     projectEntry();
     killedAfterItsWrite(threeFiles(), ['aliases.json', 'confirm.json']);
