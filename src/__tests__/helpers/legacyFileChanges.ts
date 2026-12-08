@@ -8,7 +8,10 @@
 // LEGACY_CHANGE_AT:
 // - `look`: before the look's own read of it, after its stat
 //   (utils/legacyStore, unreadableLegacyFile);
-// - `migration`: before the first stage's read of it (store.ts).
+// - `migration`: before the first stage's read of it (store.ts);
+// - `store-look`: before the read of a list in the store directory, while
+//   that directory is looked at beside a legacy file (utils/legacyStore,
+//   heldAt). The file is then one in it: `store/_confirm.json`.
 // LEGACY_CHANGE:
 // - `cut`: cut-off JSON from then on;
 // - `cut-once`: cut-off JSON for that one read, the file whole again after;
@@ -21,15 +24,19 @@
 //   releases after. While the lock is held by the command under test it
 //   does nothing, where a command would wait (#305 F140).
 // - `target-gone`: the file is a symbolic link, and its target is removed.
+// - `second-stage-ends`: what another command's second stage does last. The
+//   unified `data.json` is renamed aside, the store directory in place.
 import fs from 'fs';
 import path from 'path';
 
 const dataDir = process.env.RVR_DATA_DIR ?? '';
 const target = path.join(dataDir, process.env.LEGACY_CHANGE_FILE ?? '');
-const at = process.env.LEGACY_CHANGE_AT === 'look' ? /unreadableLegacyFile/ : /readJsonFileOr|migrateToUnifiedFile/;
+const at = process.env.LEGACY_CHANGE_AT === 'look' ? /unreadableLegacyFile/
+  : process.env.LEGACY_CHANGE_AT === 'store-look' ? /heldAt/
+    : /readJsonFileOr|migrateToUnifiedFile/;
 const change = process.env.LEGACY_CHANGE ?? '';
-// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`, or `rvr-f140-`.
-if (!/^rvr-f(138r|140)-/.test(path.basename(path.dirname(dataDir)))) {
+// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`, or `rvr-f138-`, `rvr-f140-`.
+if (!/^rvr-f(138r?|140)-/.test(path.basename(path.dirname(dataDir)))) {
   throw new Error(`legacyFileChanges: not a test's data directory: ${dataDir}`);
 }
 
@@ -88,6 +95,8 @@ function firstStage(): void {
     }
   } else if (change === 'target-gone') {
     fs.rmSync(fs.realpathSync(target));
+  } else if (change === 'second-stage-ends') {
+    fs.renameSync(path.join(dataDir, 'data.json'), path.join(dataDir, 'data.json.backup'));
   } else {
     throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change}`);
   }

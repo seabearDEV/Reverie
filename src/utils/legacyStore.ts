@@ -179,9 +179,26 @@ const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<st
  * runtime error, the legacy file renamed aside, and the entry ran once the
  * mode was restored; the second ended every command with an uncaught ENOTDIR.
  *
- * Undefined with no legacy file, with no store directory (the migration
- * makes one), and for what the migration's second stage leaves for a moment
- * (secondStageMidway, the review's C).
+ * Undefined with no legacy file and with no store directory (the migration
+ * makes one). No other state is let through.
+ *
+ * The migration's second stage puts the directory in place and then renames
+ * the unified `data.json` aside, so on a legacy store with no entry, alias
+ * or flag a command arriving between the two is refused once (the review's
+ * C: 5 of 10,400 concurrent reads, six to twenty at once). Nothing is lost,
+ * and the next command answers. Two rounds skipped the refusal for that
+ * state, and each skip let another state through with it:
+ * - "a legacy store that holds nothing": with two empty lists beside the
+ *   directory and the entries renamed aside as `data.json.backup` (what
+ *   1.3.0's failed first stage left, F139), a read unified the lists into
+ *   an empty `data.json`, and the second stage renamed it over
+ *   `data.json.backup`, the only copy of the entries;
+ * - "the unified file on its own, its sections empty, or gone since it was
+ *   listed": a `data.json` that is a link to a file that is gone gives the
+ *   same ENOENT, so the empty directory was read as the store, and the
+ *   entry the legacy list flagged ran.
+ * Whether a migration is midway is asked under the store's lock (F141), or
+ * not at all.
  */
 export function noStoreBesideLegacy(dataDir: string, storeDir: string): EmptyStoreBesideLegacy | undefined {
   if (!hasLegacyFile(dataDir)) return undefined;
@@ -200,10 +217,9 @@ export function noStoreBesideLegacy(dataDir: string, storeDir: string): EmptySto
   }
   // Looked at again, after the directory: a migration that was finishing
   // when this began has renamed its file aside by now, and there is no
-  // legacy file left to refuse for.
-  const present = legacyFilesIn(dataDir);
-  if (present.length === 0) return undefined;
-  if (others.length === 0 && secondStageMidway(dataDir, present)) return undefined;
+  // legacy file left to refuse for. By lstat, so a link that leads nowhere
+  // is a legacy file that is there.
+  if (!hasLegacyFile(dataDir)) return undefined;
   return others.length > 0 ? { dataDir, emptyStore: storeDir, others } : { dataDir, emptyStore: storeDir };
 }
 
@@ -249,57 +265,6 @@ function holdsJsonObject(file: string): boolean {
     return fs.lstatSync(file).isFile() && isPlainObject(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch {
     return false;
-  }
-}
-
-/**
- * The review of #344 (C): is this what the migration's second stage leaves
- * for a moment? It puts the store directory in place and then renames the
- * unified `data.json` aside. On a legacy store with no entry, alias or flag
- * the directory holds nothing, so a command arriving between the two was
- * refused (26 of 1,200 concurrent reads). There is nothing in that file to
- * lose or to ask for, and letting the command through does what the
- * migrating command is about to do.
- *
- * Only that state: `data.json` the one legacy file, a unified file whose
- * sections are empty, and no `data.json.backup` for the rename to replace.
- * This was "a legacy store that holds nothing", whatever its files (the
- * confirmation pass on that round): with two empty lists beside the
- * directory and the entries renamed aside as `data.json.backup` (what
- * 1.3.0's failed first stage left, F139), the command went on, unified the
- * lists into an empty `data.json`, and the second stage renamed it over
- * `data.json.backup`, the only copy of the entries. A read did it.
- */
-function secondStageMidway(dataDir: string, present: readonly string[]): boolean {
-  if (present.length !== 1 || present[0] !== 'data.json') return false;
-  const file = path.join(dataDir, 'data.json');
-  try {
-    // Looked at before it is read: a FIFO's read waits for a writer.
-    if (!fs.statSync(file).isFile()) return false;
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!isPlainObject(parsed) || !isPlainObject(parsed.entries)) return false;
-    const empty = ['entries', 'aliases', 'confirm'].every(section => {
-      const held = parsed[section];
-      return held === undefined || (isPlainObject(held) && Object.keys(held).length === 0);
-    });
-    if (!empty) return false;
-  } catch (err) {
-    // Gone since it was listed: the rename aside has just happened.
-    return isGone(err);
-  }
-  try {
-    // lstat: a link named data.json.backup that leads nowhere is there too.
-    fs.lstatSync(`${file}.backup`);
-  } catch (err) {
-    return isGone(err);
-  }
-  // A backup is there. It is the one this migration has just made when
-  // `data.json` is gone by now; with both there, the rename would replace it.
-  try {
-    fs.lstatSync(file);
-    return false;
-  } catch (err) {
-    return isGone(err);
   }
 }
 
