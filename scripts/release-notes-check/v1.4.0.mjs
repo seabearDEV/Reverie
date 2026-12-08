@@ -1586,6 +1586,48 @@ await check('Runs (#305 F138): beside a store directory that holds nothing, a le
   expect(kept.code === 0 && kept.out.trim() === 'kept', `the legacy entry was not migrated: ${show(kept)}`);
 });
 
+await check('Runs (#305 F141): beside a store that holds data, a legacy store is not renamed aside unmigrated', () => {
+  const b = box('legacy-live-store');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f141');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  /** A data directory whose store holds an entry, written by `run`, and beside it a legacy list that flags the project's entry. */
+  const legacy = (name, run) => {
+    const d = path.join(b.dir, name);
+    const made = run(['set', '-G', 'g.x', 'kept'], { cwd: p, env: { RVR_DATA_DIR: d } });
+    expect(made.code === 0 && fs.existsSync(path.join(d, 'store')), `no store was made: ${show(made)}`);
+    fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+    return d;
+  };
+  if (OLD) {
+    const od = legacy('old-data', b.o);
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: od } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    expect(!fs.existsSync(path.join(od, 'confirm.json')) && fs.existsSync(path.join(od, 'confirm.json.backup')), '1.3.0 did not rename the legacy file aside');
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data', b.r);
+  const env = { RVR_DATA_DIR: d };
+  const before = read(path.join(d, 'confirm.json'));
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    const message = r.json?.error?.message ?? '';
+    expect(r.ecode === 'IO' && message.includes('holds a store') && message.includes(`move confirm.json out of ${d}`) && message.includes(`move ${path.join(d, 'store')} aside`), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(read(path.join(d, 'confirm.json')) === before && !fs.readdirSync(d).some(n => n.endsWith('.backup')), 'the legacy file was changed or renamed aside');
+  expect(!fs.existsSync(path.join(d, 'store', 'x.json')), 'a refused write wrote');
+  // The directory moved aside, as the message says: the legacy list is migrated, and its flag gates the project's entry.
+  fs.renameSync(path.join(d, 'store'), path.join(b.dir, 'store-aside'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the directory is moved aside, the entry did not ask: ${show(asked)}`);
+  // The other way: the file moved out, the store is read as it was.
+  const d2 = legacy('new-data-kept', b.r);
+  fs.renameSync(path.join(d2, 'confirm.json'), path.join(b.dir, 'confirm-moved-out.json'));
+  const kept = b.r(['get', '-G', 'g.x', '-p'], { cwd: p, env: { RVR_DATA_DIR: d2 } });
+  expect(kept.code === 0 && kept.out.trim() === 'kept', `with the file moved out the store was not read: ${show(kept)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
