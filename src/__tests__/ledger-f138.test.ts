@@ -280,6 +280,7 @@ const NO_STORE: [string, () => void, string[]][] = [
   ['a directory named as an entry', () => fs.mkdirSync(inStore('x.json'), { recursive: true }), ['x.json']],
   ['an entry file that does not parse', () => put('x.json', '{"value": '), ['x.json']],
   ['a name in _replies/ that is no reply', () => put('_replies/notes.txt', 'mine\n'), ['_replies']],
+  ['a reply-named file in _replies/ that holds no JSON object', () => put('_replies/mine@20261201T101010123Z-n-ada-0a1b2c.json', '[]'), ['_replies']],
 ];
 
 describe('#305 F138, the review of #344: a directory that holds no entry, alias, flag or reply is no store, whatever else it holds', () => {
@@ -357,37 +358,63 @@ describe('#305 F138, the review of #344: a directory that holds no entry, alias,
   }, 60_000);
 });
 
-describe('#305 F138, the review of #344 (C): a legacy store that holds nothing has nothing to refuse for', () => {
-  // The second stage puts the directory in place before it renames the legacy
-  // file aside. A command arriving in between, on a legacy store with no
-  // entry, alias or flag, met a directory that holds nothing beside a legacy
-  // file, and was refused: nothing is lost, and nothing is flagged, either way.
-  const EMPTY: [string, Record<string, string>][] = [
-    ['a unified data.json with three empty sections', { 'data.json': JSON.stringify({ entries: {}, aliases: {}, confirm: {} }) }],
-    ['an empty data.json', { 'data.json': '' }],
-    ['three files that each hold {}', { 'entries.json': '{}', 'aliases.json': '{}', 'confirm.json': '{}' }],
+describe('#305 F138, the review of #344 (C): what the second stage leaves for a moment is not refused', () => {
+  // The second stage puts the directory in place before it renames the
+  // unified file aside. A command arriving in between, on a legacy store with
+  // no entry, alias or flag, met a directory that holds nothing beside a
+  // legacy file, and was refused. That state alone is let through: the
+  // unified `data.json` on its own, its sections empty, and no
+  // `data.json.backup` for the rename to replace.
+  //
+  // The first answer let any legacy store that holds nothing through (the
+  // confirmation pass on that round): with two empty lists beside the
+  // directory and the entries in `data.json.backup`, a read replaced that
+  // file. ledger-f139.test.ts has that state.
+  const seeded = () => {
+    fs.mkdirSync(store());
+    for (const [name, bytes] of Object.entries({ '_README.md': 'x', '_aliases.json': '{}', '_confirm.json': '{}', '_epoch.json': '{"epoch":0}' })) put(name, bytes);
+  };
+  const EMPTY_UNIFIED = JSON.stringify({ aliases: {}, confirm: {}, entries: {} });
+
+  it('a unified data.json with three empty sections, beside the directory the migration has just put in place: read, not refused', () => {
+    projectEntry();
+    seeded();
+    writeLegacy({ 'data.json': EMPTY_UNIFIED });
+    const r = ok(['get', '-G']);
+    expect(r.all).not.toContain('The global store is not available');
+    ok(['set', '-G', 'x', '1']);
+    expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
+  }, 60_000);
+
+  const STILL_REFUSED: [string, Record<string, string>, string[]][] = [
+    ['an empty data.json', { 'data.json': '' }, ['data.json']],
+    ['a data.json that holds {}', { 'data.json': '{}' }, ['data.json']],
+    ['three files that each hold {}', { 'entries.json': '{}', 'aliases.json': '{}', 'confirm.json': '{}' }, ['entries.json', 'aliases.json', 'confirm.json']],
+    ['two lists that hold {}', { 'aliases.json': '{}', 'confirm.json': '{}' }, ['aliases.json', 'confirm.json']],
+    ['the empty unified file and a list beside it', { 'data.json': EMPTY_UNIFIED, 'confirm.json': '{}' }, ['data.json', 'confirm.json']],
+    ['a unified file with one flag and nothing else', { 'data.json': JSON.stringify({ aliases: {}, confirm: { 'k.v': true }, entries: {} }) }, ['data.json']],
+    ['a legacy store with one flag and nothing else', { 'entries.json': '{}', 'confirm.json': JSON.stringify({ 'k.v': true }) }, ['entries.json', 'confirm.json']],
   ];
-  for (const [what, files] of EMPTY) {
-    it(`${what}, beside a directory the migration has just put in place: read, not refused`, () => {
+  for (const [what, files, named] of STILL_REFUSED) {
+    it(`${what}: refused, as before`, () => {
       projectEntry();
-      ok(['get', '-G']);                       // makes nothing
-      fs.mkdirSync(store());
-      for (const [name, bytes] of Object.entries({ '_README.md': 'x', '_aliases.json': '{}', '_confirm.json': '{}', '_epoch.json': '{"epoch":0}' })) put(name, bytes);
+      seeded();
       writeLegacy(files);
-      const r = ok(['get', '-G']);
-      expect(r.all).not.toContain('The global store is not available');
-      ok(['set', '-G', 'x', '1']);
-      expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
+      refused(rvr(['get', '-G']), named, 'get -G');
+      refused(rvr(['run', 'k.v']), named, 'run k.v');
+      for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
+      expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
     }, 60_000);
   }
 
-  it('a legacy store with one flag and nothing else is still refused beside it', () => {
+  it('the empty unified file with a data.json.backup beside it: refused, and the backup is as it was', () => {
     projectEntry();
-    fs.mkdirSync(store());
-    const files = { 'entries.json': '{}', 'confirm.json': JSON.stringify({ 'k.v': true }) };
-    writeLegacy(files);
-    refused(rvr(['run', 'k.v']), ['entries.json', 'confirm.json'], 'run k.v');
-    expectUntouched(files, []);
+    seeded();
+    writeLegacy({ 'data.json': EMPTY_UNIFIED });
+    fs.writeFileSync(at('data.json.backup'), '{"c": "the only copy"}');
+    refused(rvr(['get', '-G']), ['data.json'], 'get -G');
+    expect(fs.readFileSync(at('data.json.backup'), 'utf8')).toBe('{"c": "the only copy"}');
+    expect(fs.readFileSync(at('data.json'), 'utf8')).toBe(EMPTY_UNIFIED);
   }, 60_000);
 });
 

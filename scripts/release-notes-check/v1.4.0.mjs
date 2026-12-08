@@ -2346,6 +2346,9 @@ await check('Known issues: a regular file named store in the data directory ends
   fs.writeFileSync(path.join(b.data, 'store'), 'x');
   const r = b.r(['get', '-G']);
   expect(r.code !== 0 && (r.out + r.err).includes('ENOTDIR'), `get -G: ${show(r)}`);
+  const j = b.r(['--json', 'get', '-G']);
+  expect(j.ecode === 'RUNTIME' && /ENOTDIR/.test(j.json?.error?.message ?? ''), `get -G --json: ${show(j)}`);
+  expect(b.r(['--version']).code === 0, 'a command that reaches no store failed');
   expect(read(path.join(b.data, 'store')) === 'x', 'the file was changed');
 });
 

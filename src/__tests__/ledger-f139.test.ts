@@ -245,6 +245,49 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
     expect(fs.existsSync(ran())).toBe(false);
   }, 60_000);
 
+  // The confirmation pass on #344's fix round: that round skipped the refusal
+  // for a legacy store that holds nothing. With lists that hold nothing the
+  // skip applied here, the lists were unified into an empty data.json, and
+  // the second stage renamed it over data.json.backup: a read replaced the
+  // only copy of the entries.
+  for (const [what, bytes] of [['{}', '{}'], ['nothing (0 bytes)', '']] as const) {
+    it(`with lists that hold ${what}: still refused, and data.json.backup is not replaced`, () => {
+      projectEntry();
+      leftBehind();
+      fs.writeFileSync(at('aliases.json'), bytes);
+      fs.writeFileSync(at('confirm.json'), bytes);
+      const aside = fs.readFileSync(at('data.json.backup'), 'utf8');
+      expect(aside).toContain('plain');
+
+      for (const args of [['get', '-G'], ['run', 'k.v'], ['set', '-G', 'x', '1']]) {
+        const r = rvr(args);
+        expect(fs.readFileSync(at('data.json.backup'), 'utf8'), `${args.join(' ')}: data.json.backup`).toBe(aside);
+        expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+        expect(r.stderr, args.join(' ')).toContain('and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first.');
+      }
+      expect(fs.existsSync(at('data.json')), 'no unified file was written').toBe(false);
+      expect(fs.readFileSync(at('aliases.json'), 'utf8')).toBe(bytes);
+      expect(fs.readFileSync(at('confirm.json'), 'utf8')).toBe(bytes);
+
+      // As the message says: the entries are back in the store.
+      fs.renameSync(at('data.json.backup'), at('data.json'));
+      fs.rmSync(store(), { recursive: true });
+      expect(ok(['get', '-G', 'c', '-p']).stdout.trim()).toBe('plain');
+    }, 60_000);
+  }
+
+  it('with lists that hold {} and entries.json.backup: still refused, with the hint', () => {
+    projectEntry();
+    leftBehind();
+    fs.renameSync(at('data.json.backup'), at('entries.json.backup'));
+    fs.writeFileSync(at('aliases.json'), '{}');
+    fs.writeFileSync(at('confirm.json'), '{}');
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain('and entries.json.backup is there: if it holds the entries');
+    expect(fs.readdirSync(dataDir).filter(n => n === 'data.json' || n === 'data.json.backup')).toEqual([]);
+  }, 60_000);
+
   it('with an entries file there, or no file renamed aside, the refusal is as it was', () => {
     projectEntry();
     leftBehind();
