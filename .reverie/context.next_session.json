@@ -1,7 +1,7 @@
 {
-  "value": "2026-12-08: #344 is READY (fix/305-rest 8feab0a, base fix/305-exact): third round (secondStageMidway removed), its pass, and a fourth round of text and tests, all on #305 under F140. #342 READY: the owner merges it FIRST; then git rebase --onto main 71af401 fix/305-rest, force-push (ask), retarget #344; only then is #344 merged. #345 (dependabot, release action): hold till after the tag. NEXT: F141's PR, off fix/305-rest: it must show the checks the third pass left (W3, W4, O1, O2: project.inFlight and F141's record). Then F142's PR; then security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
+  "value": "2026-12-08 night: #342 (f55b53b) and #344 (a4c5b7e) MERGED; F126-F140 ticked on #305. Open boxes: F141, F142. #345 (dependabot, release action): hold till after the tag. NEXT, one session each, each its own PR off main with the full runs: F141 (refuse any legacy file beside any store directory; it must show the checks #344's third pass left: F141's record on #305, and project.inFlight), then F142 (`exact` for the MCP write tools). Then security audit (Leg B), gate fuzz long, tag. Owner: npm run install-local (F101).",
   "meta": {
     "created": 1777392524252,
-    "updated": 1796753032576
+    "updated": 1796754522972
   }
 }
