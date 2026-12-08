@@ -16,6 +16,10 @@
 // - `migrated`: what another command's first stage does. The unified
 //   `data.json` is written, and `entries.json`, `aliases.json` and
 //   `confirm.json` are renamed aside.
+// - `migrated-under-lock`: the same, done as a command does it: only once
+//   it holds the store's lock (`store.lock`, made with O_EXCL), which it
+//   releases after. While the lock is held by the command under test it
+//   does nothing, where a command would wait (#305 F140).
 // - `target-gone`: the file is a symbolic link, and its target is removed.
 import fs from 'fs';
 import path from 'path';
@@ -24,8 +28,8 @@ const dataDir = process.env.RVR_DATA_DIR ?? '';
 const target = path.join(dataDir, process.env.LEGACY_CHANGE_FILE ?? '');
 const at = process.env.LEGACY_CHANGE_AT === 'look' ? /unreadableLegacyFile/ : /readJsonFileOr|migrateToUnifiedFile/;
 const change = process.env.LEGACY_CHANGE ?? '';
-// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`.
-if (!path.basename(path.dirname(dataDir)).startsWith('rvr-f138r-')) {
+// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`, or `rvr-f140-`.
+if (!/^rvr-f(138r|140)-/.test(path.basename(path.dirname(dataDir)))) {
   throw new Error(`legacyFileChanges: not a test's data directory: ${dataDir}`);
 }
 
@@ -39,6 +43,16 @@ function object(name: string): Record<string, unknown> {
     return JSON.parse(read(path.join(dataDir, name), 'utf8') as string) as Record<string, unknown>;
   } catch {
     return {};
+  }
+}
+
+/** What a command's first stage does: the unified file written, then the files it came from renamed aside. */
+function firstStage(): void {
+  const separate = fs.existsSync(path.join(dataDir, 'entries.json'));
+  const unified = { entries: object(separate ? 'entries.json' : 'data.json'), aliases: object('aliases.json'), confirm: object('confirm.json') };
+  fs.writeFileSync(path.join(dataDir, 'data.json'), JSON.stringify(unified));
+  for (const name of ['entries.json', 'aliases.json', 'confirm.json']) {
+    if (fs.existsSync(path.join(dataDir, name))) fs.renameSync(path.join(dataDir, name), path.join(dataDir, `${name}.backup`));
   }
 }
 
@@ -57,8 +71,21 @@ function object(name: string): Record<string, unknown> {
       fs.writeFileSync(target, whole);
     }
   } else if (change === 'migrated') {
-    fs.writeFileSync(path.join(dataDir, 'data.json'), JSON.stringify({ entries: object('entries.json'), aliases: object('aliases.json'), confirm: object('confirm.json') }));
-    for (const name of ['entries.json', 'aliases.json', 'confirm.json']) fs.renameSync(path.join(dataDir, name), path.join(dataDir, `${name}.backup`));
+    firstStage();
+  } else if (change === 'migrated-under-lock') {
+    const lock = path.join(dataDir, 'store.lock');
+    let held = false;
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx'));
+      held = true;
+    } catch { /* the command under test holds it */ }
+    if (held) {
+      try {
+        firstStage();
+      } finally {
+        fs.rmSync(lock);
+      }
+    }
   } else if (change === 'target-gone') {
     fs.rmSync(fs.realpathSync(target));
   } else {

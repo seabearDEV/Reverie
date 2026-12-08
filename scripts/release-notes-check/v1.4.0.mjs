@@ -1483,6 +1483,8 @@ await check('Runs (#305 F138): while a legacy store cannot be migrated, no comma
   }
   expect(!fs.existsSync(mark), 'the entry ran');
   expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy store');
+  // #305 F140: the first stage waits on that lock too, so no unified file is written and no list is renamed.
+  expect(!fs.existsSync(path.join(d, 'data.json')) && !fs.readdirSync(d).some(n => n.endsWith('.backup')), `the first stage ran without the lock: ${fs.readdirSync(d).join(' ')}`);
   // The lock released: the store is migrated, and its flag gates the project's entry.
   fs.rmSync(path.join(d, 'store.lock'));
   const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
@@ -2335,6 +2337,24 @@ await check('Known issues: a regular file named store in the data directory, bes
   const r = b.r(['get', '-G']);
   expect(r.code !== 0 && (r.out + r.err).includes('ENOTDIR'), `get -G: ${show(r)}`);
   expect(read(path.join(b.data, 'data.json')).includes('kept') && read(path.join(b.data, 'store')) === 'x', 'a file was changed');
+});
+
+await check('Known issues: while the global store is refused, reverie_context with scope "project" carries no warning of it', async () => {
+  const b = box('known-context-project-scope');
+  const p = b.proj();
+  b.r(['set', 'pg.k', 'v'], { cwd: p });
+  fs.mkdirSync(b.data, { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'entries.json'), JSON.stringify({ lg: { v: 'kept' } }));
+  fs.writeFileSync(path.join(b.data, 'confirm.json'), '{"lg.v": ');
+  const s = mcp(p, b.env);
+  try {
+    const whole = await s.call('reverie_context', {});
+    const project = await s.call('reverie_context', { scope: 'project' });
+    expect(/warning: The global store is not available/.test(whole.text), `the default scope carries no warning: ${whole.text.slice(0, 300)}`);
+    expect(!project.isError && !/The global store is not available/.test(project.text) && project.text.includes('pg.k'), `scope project: ${project.text.slice(0, 300)}`);
+  } finally {
+    s.close();
+  }
 });
 
 await check('Known issues: the MCP tools have no exact form; reverie_set and reverie_remove read a name through the aliases', async () => {
