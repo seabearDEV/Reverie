@@ -12,12 +12,13 @@ import { printError, printSuccess } from './helpers';
 import { handleError } from '../storage';
 import { isJsonMode, setResult, addWarning } from '../utils/output';
 import { getBinaryName } from '../utils/binaryName';
-import { jsonName } from '../utils/keyCollision';
+import { jsonName, printableName, quotedName } from '../utils/keyCollision';
+import { shownValueLine } from '../utils/wordWrap';
 import { isEncrypted } from '../utils/crypto';
 import { REPLIES_DIR } from '../utils/replies';
 import { isSystemError, toStoreWriteError } from '../utils/storeWriteError';
 import {
-  StoreFileChangedError, StoreUnreadableError, displayPath, gitCommand, keyCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
+  StoreFileChangedError, StoreUnreadableError, displayPath, getCommand, gitCommand, keyCommand, rmCommand, markUnreadableShown, outsideWorkTreeWayOut, type UnreadableFile,
 } from '../utils/unreadable';
 
 export interface ResolveOptions {
@@ -37,16 +38,26 @@ function shownFile(c: Conflict): UnreadableFile {
   return { kind, path: c.path, ...(c.kind === 'entry' || c.kind === 'deleted' ? { key: c.key } : {}), reason: 'conflict' };
 }
 
+/**
+ * A side as a message names it, with what its marker called it. #305 F131:
+ * outside a git work tree that label is text either side could have written,
+ * so one holding a control character is spelled `$'…'`, as a name is.
+ */
 function sideName(c: EntryConflict | SidecarConflict, side: Side): string {
   const label = c.labels[side];
-  return label !== undefined ? `${side} (${label})` : side;
+  return label !== undefined ? `${side} (${printableName(label)})` : side;
 }
 
-/** A value as stored, every line indented: never interpolated, an encrypted one never shown. */
+/**
+ * A value as stored, every line indented: never interpolated, an encrypted
+ * one never shown. A line that holds a terminal control is spelled `$'…'`
+ * (shownValueLine), as a value's line is on the other text surfaces (#305
+ * F131): a side is what a merge brought in. `--json` gives the value exactly.
+ */
 function valueLines(value: unknown, indent: string): string[] {
   if (typeof value === 'string' && isEncrypted(value)) return [`${indent}[encrypted]`];
   const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return text.split(/\r\n|\r|\n/).map(line => `${indent}${line}`);
+  return text.split(/\r\n|\r|\n/).map(line => `${indent}${shownValueLine(line)}`);
 }
 
 function sideJson(c: EntryConflict, side: Side): Record<string, unknown> {
@@ -172,7 +183,7 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
     if (written !== undefined) {
       const other: Side = side === 'ours' ? 'theirs' : 'ours';
       warn(`${sideName(c, side)} of '${c.key}' was written before the error below${written.note !== undefined
-        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it` : ''}. `
+        ? `, and the other side, ${sideName(c, other)}, stays a note in its thread: \`${getCommand(scopeFlag(c), c.key)}\` shows it` : ''}. `
         + `Once the error is dealt with, mark the file resolved: ${written.note !== undefined ? gitAddWithNote(c) : gitAdd(c)}.`);
     }
     throw replyWriteError(err, c);
@@ -182,7 +193,7 @@ function keepEntry(c: EntryConflict, side: Side): unknown {
   const result: Record<string, unknown> = { key: outcome.key, store: outcome.store, kept: side };
   if (outcome.note) result.note = { file: outcome.note.file, by: outcome.note.by, created: new Date(outcome.note.created).toISOString() };
   const said = outcome.note
-    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${keyCommand(`${bin} get${scopeFlag(c)}`, c.key)}\` shows it.`
+    ? `The other side, ${sideName(c, other)}, is a note in its thread: \`${getCommand(scopeFlag(c), c.key)}\` shows it.`
     : 'Both sides held the same value, so no note was needed.';
   // The note is a new file under `_replies/`: committed with the post, or it stays on this clone.
   const add = outcome.note ? gitAddWithNote(c) : gitAdd(c);
@@ -216,7 +227,7 @@ function showDeleted(c: Extract<Conflict, { kind: 'deleted' }>, side: Side | und
   const changed: Side = c.deletedBy === 'ours' ? 'theirs' : 'ours';
   const message = `${displayPath(c.path)} has a modify/delete conflict: ${c.deletedBy} deleted '${c.key}' and ${changed} changed it. `
     + `There are no two values to choose between, so \`${bin} resolve\` writes nothing here. Which to keep is the user's call: `
-    + `keep the entry with ${gitAdd(c)}, or drop it with \`${keyCommand(`${bin} rm${scopeFlag(c)}`, c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
+    + `keep the entry with ${gitAdd(c)}, or drop it with \`${rmCommand(scopeFlag(c), c.key)}\`, then \`${gitCommand('rm', [c.path])}\`.`;
   if (side !== undefined) {
     printError(message, 'INVALID_INPUT');
     return undefined;
@@ -234,7 +245,8 @@ function mergeSidecarFile(c: SidecarConflict, side: Side | undefined): unknown {
   const n = Object.keys(r.merged).length;
   const what = c.kind === 'aliases' ? `${n} alias${n === 1 ? '' : 'es'}` : `${n} flag${n === 1 ? '' : 's'}, every one either side had`;
   const result: Record<string, unknown> = { file: displayPath(c.path), store: c.store, kind: c.kind, merged: c.kind === 'aliases' ? r.merged : Object.keys(r.merged) };
-  const quote = (names: string[]): string => names.map(n => `'${n}'`).join(', ');
+  // #305 F131: an alias name a side holds is whatever its file gave: one holding a control character is spelled.
+  const quote = (names: string[]): string => names.map(n => quotedName(n)).join(', ');
   const removers = (['ours', 'theirs'] as const).filter(sd => r.removed[sd].length > 0);
   const nRemoved = r.removed.ours.length + r.removed.theirs.length;
   // A removal one side made since the merge base, the other side's copy unchanged: taken, as git takes it.

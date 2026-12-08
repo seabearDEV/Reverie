@@ -186,7 +186,7 @@ describe('sides that cannot be rebuilt', () => {
     const err = refusal('k');
     expect(err.code).toBe('STORE_UNREADABLE');
     expect(err.message).toBe(`Cannot rebuild both sides of ${file('k.json')}: its conflict markers do not give two valid store files, and there is no git work tree to ask. `
-      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G k <value>\`.`);
+      + `Which side to keep is the user's call: copy the value to keep from the file, delete the file by hand, then \`${getBinaryName()} set -G --exact k <value>\`.`);
     expect(fs.readFileSync(file('k.json'), 'utf8')).toBe(raw);
   });
 
@@ -346,7 +346,7 @@ describe('only the conflict that was read is replaced', () => {
     // The store is a repository of its own, the cwd outside it: `git -C` (#305 F51).
     const p = file('k.json');
     expect(said[0]).toBe(`warning: ours (HEAD) of 'k' was written before the error below, and the other side, theirs (feat), stays a note in its thread: `
-      + `\`${getBinaryName()} get -G k\` shows it. Once the error is dealt with, mark the file resolved: \`git -C ${path.dirname(p)} add ./k.json ./_replies\`.`);
+      + `\`${getBinaryName()} get -G --exact k\` shows it. Once the error is dealt with, mark the file resolved: \`git -C ${path.dirname(p)} add ./k.json ./_replies\`.`);
     expect(said.slice(1).join('\n')).toMatch(/_epoch\.json.*ENOSPC/);
     expect(process.exitCode).toBe(1);
   });
@@ -470,16 +470,31 @@ describe('merging a conflicted sidecar', () => {
   });
 
   it('outside git, from the markers: a flag line anywhere in the file stays flagged (#305 L65)', () => {
-    // The merged side's own marker-shaped lines put the flags under a nested
-    // object on both sides; the sides alone would keep only `__x`.
+    // A flag line in neither side (here a diff3 base section, which a merged
+    // side's own lines can imitate): the sides alone would drop `deploy`.
     seed({ entries: { a: 'x', b: 'y', deploy: 'z' } });
     fs.writeFileSync(file('_confirm.json'),
-      '{\n  "__x": {\n<<<<<<< HEAD\n  "a": true,\n  "b": true,\n  "deploy": true\n=======\n  "a": true,\n  "b":  true\n>>>>>>> feat\n  }\n}\n');
+      '{\n<<<<<<< HEAD\n  "a": true\n||||||| base\n  "a": true,\n  "deploy": true\n=======\n  "b":  true\n>>>>>>> feat\n}\n');
     const c = readConflict('_confirm', 'global') as SidecarConflict;
     expect(c.from).toBe('markers');
-    expect(Object.keys(c.ours)).toEqual(['__x']);
+    expect(Object.keys({ ...c.ours, ...c.theirs }).sort()).toEqual(['a', 'b']);
     expect(Object.keys(mergeSidecar(c, undefined).merged)).toEqual(expect.arrayContaining(['a', 'b', 'deploy']));
-    expect(onDisk().confirm).toMatchObject({ a: true, b: true, deploy: true });
+    expect(onDisk().confirm).toEqual({ a: true, b: true, deploy: true });
+  });
+
+  it('a side that holds anything but true is no list, and nothing is merged (#305 F128)', () => {
+    // L65's shape: marker-shaped lines put the flags under a nested object on
+    // both sides. It was merged from its flag lines, with a flag `__x`; a
+    // `data export confirm` file as a side has no such lines, and its flags
+    // were dropped. Neither is a list now: the file stays, and every run asks.
+    seed({ entries: { a: 'x', b: 'y', deploy: 'z' } });
+    const nested = '{\n  "__x": {\n<<<<<<< HEAD\n  "a": true,\n  "b": true,\n  "deploy": true\n=======\n  "a": true,\n  "b":  true\n>>>>>>> feat\n  }\n}\n';
+    const exported = `<<<<<<< HEAD\n{"a": true}\n=======\n${JSON.stringify({ $reverie: { type: 'confirm' }, confirm: { a: true, deploy: true } })}\n>>>>>>> feat\n`;
+    for (const raw of [nested, exported, '<<<<<<< HEAD\n{"a": true}\n=======\n{"a": true, "deploy": false}\n>>>>>>> feat\n']) {
+      fs.writeFileSync(file('_confirm.json'), raw);
+      expect(() => readConflict('_confirm', 'global')).toThrow('its conflict markers do not give two valid store files');
+      expect(fs.readFileSync(file('_confirm.json'), 'utf8')).toBe(raw);
+    }
   });
 
   it('a sidecar merged again since it was read: refused', () => {

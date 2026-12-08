@@ -174,7 +174,7 @@ describe('a thread in the global store names the global scope (review of #331, R
     expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
     await globalReplies('tools.git', 5);
     await replies('arch.api', ['note', 'note', 'note', 'note', 'note']);
-    expect(rvr(['get', 'tools.git']).stdout).toMatch(/ set -G tools\.git <value> --fold`\.\n$/);
+    expect(rvr(['get', 'tools.git']).stdout).toMatch(/ set -G --exact tools\.git <value> --fold`\.\n$/);
     const stale = rvr(['stale', '100']).stdout;
     expect(stale).toMatch(/tools\.git\s+5 replies \[global\]\n/);
     expect(stale).toMatch(/arch\.api\s+5 replies\n/);
@@ -204,8 +204,8 @@ describe('a thread in the global store names the global scope (review of #331, R
     fs.mkdirSync(outside);
     expect(rvr(['set', '-G', 'tools.git', 'global value']).status).toBe(0);
     await globalReplies('tools.git', 5);
-    expect(rvr(['get', 'tools.git'], '', outside).stdout).toMatch(/ set -G tools\.git <value> --fold`\.\n$/);
-    expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G <key>`.* set -G <key> <value> --fold`\.\n/);
+    expect(rvr(['get', 'tools.git'], '', outside).stdout).toMatch(/ set -G --exact tools\.git <value> --fold`\.\n$/);
+    expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G --exact <key>`.* set -G --exact <key> <value> --fold`\.\n/);
 
     const s = await (session = await openMcpSession({ cwd: outside, env: env() }));
     expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);
@@ -239,7 +239,7 @@ describe('due for a fold', () => {
     expect(page).toMatch(/arch\.api: the api \(5 replies, last \S+ by ada-e814, fold due\)/);
     expect(page).toMatch(/arch\.other: o \(1 reply, last \S+ by ada-e814\)\n/);
     // get says so under the thread: text, -p (stderr), JSON.
-    expect(rvr(['get', 'arch.api']).stdout).toMatch(/\(note\): note \d+\nDue for a fold: rewrite the entry .* set arch\.api <value> --fold`\.\n$/);
+    expect(rvr(['get', 'arch.api']).stdout).toMatch(/\(note\): note \d+\nDue for a fold: rewrite the entry .* set --exact arch\.api <value> --fold`\.\n$/);
     const plain = rvr(['get', 'project.status', '-p']);
     expect(plain.stdout).toBe('v1\n');
     expect(plain.stderr).toContain("note: Due for a fold: rewrite the entry to take in what these replies settled, then `");

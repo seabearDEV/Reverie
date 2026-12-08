@@ -1,0 +1,197 @@
+// #305 F139: F138 where only the first stage of the legacy migration fails.
+//
+// A `data.json` that holds entries only (the layout before the unified
+// file), beside `aliases.json` and `confirm.json`, with `data.json.lock`
+// held: by a command killed while it wrote the unified file, for the ten
+// seconds the lock stays fresh, or on a volume with no room. The first stage
+// failed and the second ran all the same: it read `data.json` as a unified
+// file with no `entries`, made an empty store directory and renamed the file
+// aside. An entry the legacy list flagged ran unasked, with no warning, and
+// the next command's migration replaced `data.json.backup`, the only copy
+// of the entries.
+//
+// The second stage no longer runs after a first stage that failed, so the
+// F138 refusal answers: the global store is not available (IO), nothing is
+// renamed, and the next command migrates the store whole.
+//
+// Spawns the built dist (assumes `bun run build` has run) with a private
+// HOME and RVR_DATA_DIR; every spawn has a kill timeout.
+
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { assertDistHonorsDataDir } from './helpers/spawnGuard';
+import { openMcpSession } from './helpers/mcpSession';
+
+const CLI = path.resolve('dist/index.js');
+const KILL_MS = 10_000;
+
+let root: string;
+let proj: string;
+let dataDir: string;
+const at = (name: string) => path.join(dataDir, name);
+const store = () => at('store');
+/** What a flagged entry leaves behind when it runs. */
+const ran = () => path.join(root, 'ran');
+
+function env(): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = {
+    ...process.env, HOME: path.join(root, 'home'), RVR_DATA_DIR: dataDir, RVR_COMMITTER: 'ada@example.com', RVR_AGENT_NAME: 'test-agent', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  for (const name of ['RVR_NO_PROJECT', 'RVR_PROJECT', 'RVR_PROJECT_DIR', 'RVR_SESSION', 'RVR_OUTPUT', 'XDG_CONFIG_HOME', 'DEBUG']) delete e[name];
+  return e as NodeJS.ProcessEnv;
+}
+
+function rvr(args: string[]) {
+  const r = spawnSync('bun', [CLI, ...args], { cwd: proj, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+  return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), all: r.stdout.toString() + r.stderr.toString(), status: r.status };
+}
+
+function ok(args: string[]): ReturnType<typeof rvr> {
+  const r = rvr(args);
+  expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(0);
+  return r;
+}
+
+/** The store from before the unified file: `data.json` holds the entries and nothing else, the two lists are files of their own. */
+const entriesOnly = (): Record<string, string> => ({
+  'data.json': JSON.stringify({ a: { b: `touch ${ran()}` }, c: 'plain' }),
+  'aliases.json': JSON.stringify({ al: 'a.b' }),
+  'confirm.json': JSON.stringify({ 'a.b': true, 'k.v': true }),
+});
+/** The same store with its entries in `entries.json`. */
+const threeFiles = (): Record<string, string> => ({
+  'entries.json': JSON.stringify({ a: { b: `touch ${ran()}` }, c: 'plain' }),
+  'aliases.json': JSON.stringify({ al: 'a.b' }),
+  'confirm.json': JSON.stringify({ 'a.b': true, 'k.v': true }),
+});
+
+function writeLegacy(files: Record<string, string>): void {
+  for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(at(name), bytes);
+}
+
+/** The project entry that only the legacy list flags. Written before any legacy file is there: the write would migrate it. */
+function projectEntry(): void {
+  ok(['set', 'k.v', `touch ${ran()}`]);
+  expect(fs.existsSync(store()), 'a project write makes no global store').toBe(false);
+}
+
+const lock = () => at('data.json.lock');
+/** The lock of the unified file, as a command writing that file holds it: fresh for the whole test. */
+function holdLock(): void {
+  fs.writeFileSync(lock(), '');
+  const later = new Date(Date.now() + 600_000);
+  fs.utimesSync(lock(), later, later);
+}
+
+const NOT_MIGRATED = (): string => `The global store is not available: the legacy store in ${dataDir} was not migrated, and nothing reads or writes an empty store in its place.`;
+
+/** Each legacy file as written, none renamed aside, no store directory, and nothing run. */
+function expectUntouched(files: Record<string, string>): void {
+  for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
+  expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
+  expect(fs.existsSync(store()), 'no store directory').toBe(false);
+  expect(fs.existsSync(ran()), 'nothing ran').toBe(false);
+}
+
+/** The store migrated whole: both entries, the alias, both flags, and every flagged name asking. */
+function expectWhole(): void {
+  expect(ok(['get', '-G', 'a.b', '-p']).stdout.trim()).toBe(`touch ${ran()}`);
+  expect(ok(['get', '-G', 'c', '-p']).stdout.trim()).toBe('plain');
+  expect(JSON.parse(fs.readFileSync(path.join(store(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+  expect(JSON.parse(fs.readFileSync(path.join(store(), '_aliases.json'), 'utf8'))).toEqual({ al: 'a.b' });
+  for (const args of [['run', 'k.v'], ['run', '-G', 'a.b'], ['run', 'al']]) {
+    const asked = rvr(args);
+    expect(asked.status, `${args.join(' ')}: ${asked.all}`).toBe(1);
+    expect(asked.stderr, args.join(' ')).toContain('requires confirmation');
+  }
+  expect(fs.existsSync(ran())).toBe(false);
+}
+
+beforeAll(() => {
+  assertDistHonorsDataDir();
+});
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rvr-f139-')));
+  proj = path.join(root, 'proj');
+  dataDir = path.join(root, 'data');
+  fs.mkdirSync(path.join(proj, '.reverie'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'home'));
+  fs.mkdirSync(dataDir);
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('#305 F139: the first stage of the legacy migration fails', () => {
+  it('a data.json of entries only, its lock held: the entry the legacy list flags does not run, no store is made, nothing is renamed', async () => {
+    projectEntry();
+    const files = entriesOnly();
+    writeLegacy(files);
+    holdLock();
+
+    for (const args of [['run', 'k.v'], ['run', 'k.v', '-y'], ['run', '-G', 'a.b', '-y'], ['run', 'al', '-y'], ['get', '-G'], ['set', '-G', 'x', '1'], ['data', 'export', 'confirm', '-G']]) {
+      const r = rvr(['--json', ...args]);
+      const error = (JSON.parse(r.stdout) as { error?: { code: string; message: string } }).error;
+      expect(error?.code, `${args.join(' ')}: ${r.all}`).toBe('IO');
+      expect(error?.message, args.join(' ')).toStartWith(NOT_MIGRATED());
+    }
+    expectUntouched(files);
+
+    const session = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      for (const [tool, args] of [['reverie_run', { key: 'k.v' }], ['reverie_run', { key: 'a.b', scope: 'global', force: true }], ['reverie_export', { type: 'confirm', scope: 'global' }]] as const) {
+        const r = await session.call(tool, args);
+        expect(r.isError, tool).toBe(true);
+        expect(r.content.map(c => c.text).join('\n'), tool).toStartWith(NOT_MIGRATED());
+      }
+      expectUntouched(files);
+    } finally {
+      session.close();
+    }
+
+    // The lock released: both stages run, and the store is whole.
+    fs.rmSync(lock());
+    expectWhole();
+    expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup')).sort()).toEqual(['aliases.json.backup', 'confirm.json.backup', 'data.json.backup']);
+  }, 120_000);
+
+  it('the three files from before data.json, the lock of the file the first stage writes held: refused the same way', () => {
+    projectEntry();
+    const files = threeFiles();
+    writeLegacy(files);
+    holdLock();
+
+    for (const args of [['run', 'k.v'], ['run', '-G', 'a.b', '-y'], ['get', '-G']]) {
+      const r = rvr(['--json', ...args]);
+      const error = (JSON.parse(r.stdout) as { error?: { code: string; message: string } }).error;
+      expect(error?.code, `${args.join(' ')}: ${r.all}`).toBe('IO');
+      expect(error?.message, args.join(' ')).toStartWith(NOT_MIGRATED());
+    }
+    expectUntouched(files);
+
+    fs.rmSync(lock());
+    expectWhole();
+  }, 60_000);
+
+  it('beside a store that holds an entry, the same failure changes nothing: the store is read, and no legacy file is renamed while the lock is held', () => {
+    ok(['set', '-G', 'g.x', 'kept']);
+    const files = entriesOnly();
+    writeLegacy(files);
+    holdLock();
+
+    expect(ok(['get', '-G', 'g.x', '-p']).stdout.trim()).toBe('kept');
+    ok(['set', '-G', 'g.y', 'written']);
+    for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
+    expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
+
+    // The lock released: as ever beside a store that exists, the legacy files are renamed aside, and none is migrated into it.
+    fs.rmSync(lock());
+    expect(ok(['get', '-G', 'g.y', '-p']).stdout.trim()).toBe('written');
+    expect(rvr(['get', '-G', 'a.b']).status).toBe(1);
+    expect(fs.existsSync(at('data.json')), 'data.json renamed aside').toBe(false);
+  }, 60_000);
+});

@@ -53,7 +53,18 @@ mkdir -p /tmp/rvr-next && cp dist/rvr-macos-arm64 /tmp/rvr-next/rvr   # named rv
 bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command -v rvr)"
 ```
 
-Expect `0 failed, 0 skipped`. A FAIL means the notes or the binary is wrong: correct one of them before tagging. After CI publishes, the check runs again against the released binary (see the per-release smoke below).
+Expect `0 failed`. A FAIL means the notes or the binary is wrong: correct one of them before tagging.
+
+No one disk runs every check: some need a disk that keeps two spellings of a name apart, others one that folds them. On a Mac's own volume v1.4.0's check skips two. Run it once more with its scratch directories on a case-sensitive image, where those two run and four others skip (three need a disk that folds names, one a file of another account that this one can hard-link):
+
+```bash
+hdiutil create -size 3g -fs "Case-sensitive APFS" -volname rvrcs /tmp/rvrcs.dmg
+hdiutil attach /tmp/rvrcs.dmg -mountpoint /tmp/rvrcs -nobrowse && mkdir /tmp/rvrcs/tmp
+TMPDIR=/tmp/rvrcs/tmp bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command -v rvr)"
+hdiutil detach /tmp/rvrcs
+```
+
+Every SKIP of one run must be a PASS of the other. After CI publishes, the check runs again against the released binary (see the per-release smoke below).
 
 ## Docs
 

@@ -3,6 +3,7 @@ import path from 'path';
 import { getDataDirectory, findProjectStoreDir } from './paths';
 import { debug } from './debug';
 import { assertNotTestCheckout } from './directoryStore';
+import { LegacyMigrationRefusal, unreadableLegacyFile } from './legacyStore';
 import { getConfigSetting } from '../config';
 import { assertProjectScope, type Scope } from '../store';
 
@@ -70,6 +71,13 @@ function backupGlobalStore(label: string): string | null {
   const backupDir = path.join(dataDir, '.backups');
   assertNotTestCheckout(backupDir);   // #274
 
+  // #305 F129: a global store that cannot be opened is not reset or imported
+  // into, and takes no backup first: the refusal the store would give, given
+  // before anything is copied. Beside a store directory the legacy files are
+  // copied as they are, below.
+  const unreadable = unreadableLegacyFile(dataDir);
+  if (unreadable !== undefined && !fs.existsSync(path.join(dataDir, 'store'))) throw new LegacyMigrationRefusal(unreadable);
+
   ensureBackupDir(backupDir, true);   // #285: a link to a directory is followed here
 
   const backupSubDir = path.join(backupDir, `${label}-${timestamp()}`);
@@ -88,6 +96,11 @@ function backupGlobalStore(label: string): string | null {
     for (const file of legacyFiles) {
       const src = path.join(dataDir, file);
       if (fs.existsSync(src)) {
+        // #305 F129: where a copy opens its source, a FIFO's copy waits for a
+        // writer. Refused as a directory's copy fails, so the reset or import
+        // that asked for the backup aborts (beside a store directory: with
+        // none, the refusal above came first). A symbolic link is followed, as before.
+        if (!fs.statSync(src).isFile()) throw new Error(`Refusing to back up a legacy store file that is not a regular file: ${src}`);
         const dest = path.join(backupSubDir, file);
         fs.copyFileSync(src, dest);
         fs.chmodSync(dest, 0o600);

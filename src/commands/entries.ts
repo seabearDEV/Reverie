@@ -19,7 +19,7 @@ import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, confirmSetCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -489,7 +489,9 @@ export function stillGatedNote(key: string, removed: boolean): { message: string
   const said: string[] = [];
   if (held.length > 0) {
     const where = held.map(h => `'${h.key}' in the ${h.scope} list`).join(' and ');
-    const fix = held.map(h => `\`${keyCommand(`${bin} confirm remove${h.scope === 'global' ? ' -G' : ''}`, h.key)}\``).join(', ');
+    // #341 (#305 F126): named with --exact. Read through the aliases, a flag's
+    // name that is also an alias of another entry cleared that entry's flag.
+    const fix = held.map(h => `\`${confirmRemoveCommand(h.scope === 'global' ? ' -G' : '', h.key)}\``).join(', ');
     const lead = removed
       ? `The flag listed as ${quotedName(key)} was removed, but ${quotedName(key)} still requires confirmation`
       : `${quotedName(key)} still requires confirmation`;
@@ -658,7 +660,7 @@ export function flagEntry(key: string, scope?: Scope): { message: string; warnin
       : undefined;
   const warning = why === undefined ? undefined
     : `${why}, so the flag is in this project's list: it applies only in this project, and a global rename run from another project will not carry it. `
-      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${keyCommand(`${getBinaryName()} confirm set -G`, set.key)}\` lists it there.`;
+      + `Once ${set.moved === 'globalUnreadable' ? 'that file is repaired' : 'the global store can be written'}, \`${confirmSetCommand(' -G', set.key)}\` lists it there.`;
   return {
     message: `${named} now requires confirmation to run.${where}${alsoListed}`,
     ...(warning ? { warning } : {}),
@@ -1207,7 +1209,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
     const found = getValueWithStore(key, lookupScope);
     const val = found?.value;
     // #305 L42: said also when the alias's target is missing, while the entry it hides is there.
-    warnAliasOverEntry(options.typedName ?? key, lookupScope);
+    // Not with --exact (#341): the name was read as the key, and no alias stood in front of it.
+    if (!options.exact) warnAliasOverEntry(options.typedName ?? key, lookupScope);
     if (found === undefined || val === undefined) {
       // #305 L13: the name may be an alias in a map that cannot be read.
       const maps = unreadableAliasMapsFor(lookupScope);
@@ -1278,7 +1281,7 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
   const found = getValueWithStore(key, lookupScope);
   const value = found?.value;
   // #305 L42, as above.
-  warnAliasOverEntry(options.typedName ?? key, lookupScope);
+  if (!options.exact) warnAliasOverEntry(options.typedName ?? key, lookupScope);
 
   if (found === undefined || value === undefined) {
     // #305 L13, as above.
@@ -1586,7 +1589,14 @@ export async function removeEntry(key: string, force = false, global?: boolean):
   for (const left of replies?.left ?? []) printWarning(replyLeftNote(left));
   const kept = flagsListedUnder(key, scope);
   if (kept.length > 0) {
-    printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. Clear ${kept.length === 1 ? 'it' : 'them'} with \`${getBinaryName()} confirm remove\` once nothing uses ${kept.length === 1 ? 'it' : 'them'}.`);
+    // #305 F126: the command, with the name and --exact. Named without the
+    // key, it was completed with it, and read through an alias made since
+    // (`alias set k oth` is accepted once `k` is gone) it cleared the flag
+    // of the alias's entry, which then ran unasked.
+    const g = scope === 'global' ? ' -G' : '';
+    const clear = kept.length === 1 ? confirmRemoveCommand(g, kept[0]) : confirmRemoveAnyCommand(g);
+    printWarning(`The confirmation flag${kept.length === 1 ? '' : 's'} listed under ${kept.map(k => `'${k}'`).join(', ')} stay${kept.length === 1 ? 's' : ''}: a flag gates its name in every project. `
+      + `Clear ${kept.length === 1 ? 'it' : 'each'} with \`${clear}\` once nothing uses it.`);
   }
   // #305 L32: a global alias of what was removed from the project is left; say so.
   const removeGlobalAlias = (alias: string) => `\`${keyCommand(`${getBinaryName()} alias remove -G`, alias)}\``;

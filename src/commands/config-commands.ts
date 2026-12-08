@@ -4,6 +4,14 @@ import { printError } from './helpers';
 import { debug } from '../utils/debug';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult } from '../utils/output';
+import { printableName, quotedName } from '../utils/keyCollision';
+
+/**
+ * #305 F131: a setting's value as a line of text prints it. The one free
+ * text setting (`committer`) may hold a control character: spelled `$'…'`,
+ * as a name is. `--json` gives the value as it is.
+ */
+const shown = (value: unknown): string => printableName(String(value));
 
 export function handleConfig(setting?: string, value?: string, options?: { list?: boolean }) {
   debug('handleConfig called', { setting, value, options });
@@ -34,7 +42,7 @@ export function handleConfig(setting?: string, value?: string, options?: { list?
     console.log();
 
     for (const [key, val] of Object.entries(config)) {
-      console.log(`${color.green(key.padEnd(15))}: ${val}`);
+      console.log(`${color.green(key.padEnd(15))}: ${shown(val)}`);
     }
 
     console.log(`\nUse \`${getBinaryName()} config --help\` to see available options`);
@@ -45,10 +53,10 @@ export function handleConfig(setting?: string, value?: string, options?: { list?
   if (!value) {
     const currentValue = getConfigSetting(setting);
     if (currentValue !== null) {
-      console.log(`${color.green(setting)}: ${currentValue}`);
+      console.log(`${color.green(setting)}: ${shown(currentValue)}`);
       return { [setting]: currentValue };
     }
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
 
@@ -59,7 +67,7 @@ export function handleConfig(setting?: string, value?: string, options?: { list?
     return undefined;
   }
   resetColorCache();
-  console.log(`Updated ${color.green(setting)} to: ${value}`);
+  console.log(`Updated ${color.green(setting)} to: ${shown(value)}`);
   return { [setting]: value };
 }
 
@@ -77,7 +85,7 @@ function printWriteFailure(error: unknown): void {
 export function configSet(setting: string, value: string): { key: string; value: string; previous: unknown } | undefined {
   debug('configSet called', { setting, value });
   if (!isConfigKey(setting)) {
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
   try {
@@ -89,8 +97,8 @@ export function configSet(setting: string, value: string): { key: string; value:
       return undefined;
     }
     resetColorCache();
-    console.log(`Changing ${setting} from ${previous} to ${value}`);
-    console.log(`${setting} set to ${value}`);
+    console.log(`Changing ${setting} from ${shown(previous)} to ${shown(value)}`);
+    console.log(`${setting} set to ${shown(value)}`);
     return { key: setting, value, previous };
   } catch (error) {
     printWriteFailure(error);
@@ -105,7 +113,7 @@ export function configSet(setting: string, value: string): { key: string; value:
 export function configUnset(setting: string): { key: string; value: unknown; previous: unknown } | undefined {
   debug('configUnset called', { setting });
   if (!isConfigKey(setting)) {
-    printError(`Setting '${setting}' does not exist`, 'NOT_FOUND');
+    printError(`Setting ${quotedName(setting)} does not exist`, 'NOT_FOUND');
     return undefined;
   }
   try {
@@ -117,7 +125,7 @@ export function configUnset(setting: string): { key: string; value: unknown; pre
     }
     resetColorCache();
     const value = getConfigSetting(setting);
-    console.log(`${setting} reset to its default: ${String(value)} (was ${String(previous)})`);
+    console.log(`${setting} reset to its default: ${shown(value)} (was ${shown(previous)})`);
     return { key: setting, value, previous };
   } catch (error) {
     printWriteFailure(error);

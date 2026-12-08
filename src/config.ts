@@ -7,6 +7,7 @@ import { withFileLock, STORE_LOCK_WAIT_MS } from './utils/fileLock';
 import { debug } from './utils/debug';
 import { getBinaryName } from './utils/binaryName';
 import { DEFAULT_BOOTSTRAP_GIST_CHARS } from './utils/contextBudget';
+import { printableName, quotedName } from './utils/keyCollision';
 
 // Define the type for configuration
 interface Config {
@@ -129,10 +130,21 @@ function configMtime(configPath: string): number | null {
 
 interface StoredConfig { raw: RawConfig; text: string }
 
-/** config.json as stored, or null when there is none. Throws when it does not hold a JSON object. */
+/**
+ * config.json as stored, or null when there is none. Throws when it does not hold a JSON object.
+ *
+ * #305 F129: and when it is a FIFO, a socket or a device. A FIFO's read waits
+ * for a writer, so every command hung on one here. It is refused as a
+ * directory's read fails: the caller reports it and uses the defaults, and a
+ * write refuses. A directory still fails at its read, and a symbolic link is
+ * still followed (one to nothing is no file): the data directory is the
+ * user's own.
+ */
 function readStoredConfig(configPath: string): StoredConfig | null {
   let text: string;
   try {
+    const st = fs.statSync(configPath);
+    if (!st.isFile() && !st.isDirectory()) throw new Error(`Refusing to read a config file that is not a regular file: ${configPath}`);
     text = fs.readFileSync(configPath, 'utf8');
   } catch (err) {
     if (isEnoent(err)) return null;
@@ -425,8 +437,11 @@ function isConfigKey(key: string): key is keyof Config {
 /** A refused change: nothing was written. `code` is the envelope error code. */
 export type ConfigChangeResult = { ok: true } | { ok: false; code: 'INVALID_INPUT' | 'NOT_FOUND'; message: string };
 
+// #305 F131: a refusal names the key or the value it was given spelled `$'…'`
+// when it holds a control character (printableName, quotedName), as `find`
+// names its term: printed raw, it reached the terminal.
 const unknownKey = (key: string): ConfigChangeResult =>
-  ({ ok: false, code: 'NOT_FOUND', message: `Unknown configuration key: ${key}` });
+  ({ ok: false, code: 'NOT_FOUND', message: `Unknown configuration key: ${printableName(key)}` });
 const invalid = (message: string): ConfigChangeResult => ({ ok: false, code: 'INVALID_INPUT', message });
 
 // Get a specific configuration setting (its effective value)
@@ -435,7 +450,7 @@ export function getConfigSetting(key: string): string | boolean | number | null 
   if (isConfigKey(key)) {
     return config[key];
   }
-  console.error(`Unknown configuration key: ${key}`);
+  console.error(`Unknown configuration key: ${printableName(key)}`);
   return null;
 }
 
@@ -452,31 +467,31 @@ export function setConfigSetting(key: string, value: string | boolean): ConfigCh
   } else if (key === 'theme') {
     const val = String(value);
     if (!(VALID_THEMES as readonly string[]).includes(val)) {
-      return invalid(`Invalid theme: '${val}'. Must be one of: ${VALID_THEMES.join(', ')}`);
+      return invalid(`Invalid theme: ${quotedName(val)}. Must be one of: ${VALID_THEMES.join(', ')}`);
     }
     next = { theme: val };
   } else if (key === 'max_backups') {
     const num = Number(value);
     if (!Number.isInteger(num) || num < 0) {
-      return invalid(`Invalid max_backups: '${value}'. Must be a non-negative integer (0 to disable rotation).`);
+      return invalid(`Invalid max_backups: ${quotedName(String(value))}. Must be a non-negative integer (0 to disable rotation).`);
     }
     next = { max_backups: num };
   } else if (key === 'import_max_bytes') {
     const num = Number(value);
     if (!Number.isInteger(num) || num <= 0) {
-      return invalid(`Invalid import_max_bytes: '${value}'. Must be a positive integer (bytes).`);
+      return invalid(`Invalid import_max_bytes: ${quotedName(String(value))}. Must be a positive integer (bytes).`);
     }
     next = { import_max_bytes: num };
   } else if (key === 'bootstrap_max_response_bytes') {
     const num = Number(value);
     if (!Number.isInteger(num) || num <= 0) {
-      return invalid(`Invalid bootstrap_max_response_bytes: '${value}'. Must be a positive integer (bytes).`);
+      return invalid(`Invalid bootstrap_max_response_bytes: ${quotedName(String(value))}. Must be a positive integer (bytes).`);
     }
     next = { bootstrap_max_response_bytes: num };
   } else if (key === 'bootstrap_gist_chars') {
     const num = Number(value);
     if (!Number.isInteger(num) || num <= 0) {
-      return invalid(`Invalid bootstrap_gist_chars: '${value}'. Must be a positive integer (characters).`);
+      return invalid(`Invalid bootstrap_gist_chars: ${quotedName(String(value))}. Must be a positive integer (characters).`);
     }
     next = { bootstrap_gist_chars: num };
   } else if (key === 'committer') {
@@ -484,7 +499,7 @@ export function setConfigSetting(key: string, value: string | boolean): ConfigCh
     // handle (utils/committer.ts). This file is never committed.
     const val = String(value).trim();
     if (!val || val.length > COMMITTER_MAX_CHARS) {
-      return invalid(`Invalid committer: '${String(value)}'. Give an email address or a name, 1 to ${COMMITTER_MAX_CHARS} characters (\`${getBinaryName()} config unset committer\` clears it).`);
+      return invalid(`Invalid committer: ${quotedName(String(value))}. Give an email address or a name, 1 to ${COMMITTER_MAX_CHARS} characters (\`${getBinaryName()} config unset committer\` clears it).`);
     }
     next = { committer: val };
   } else {

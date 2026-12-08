@@ -206,7 +206,7 @@ console.log(`scratch:        ${ROOT}${APFS ? ' (case-insensitive APFS)' : ''}\n`
 
 // ── Upgrading ────────────────────────────────────────────────────────────
 
-await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID_INPUT until rm <key>', () => {
+await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID_INPUT until rm --exact <key>', () => {
   const b = box('mixed-rm');
   const p = b.proj();
   b.r(['set', 'arch.api', 'v1'], { cwd: p });
@@ -218,8 +218,8 @@ await check('Upgrading: a 1.3.0 rm and rename leave a thread; lint fails INVALID
   expect(replies(p).some((f) => f.startsWith('arch.api@')) && replies(p).some((f) => f.startsWith('arch.db@')), `threads not left: ${replies(p)}`);
   const lint = b.r(['--json', 'lint'], { cwd: p });
   expect(lint.code === 1 && lint.ecode === 'INVALID_INPUT', `lint: ${show(lint)}`);
-  b.r(['rm', 'arch.api', '-f'], { cwd: p });
-  b.r(['rm', 'arch.db', '-f'], { cwd: p });
+  b.r(['rm', '--exact', 'arch.api', '-f'], { cwd: p });
+  b.r(['rm', '--exact', 'arch.db', '-f'], { cwd: p });
   expect(replies(p).length === 0, `threads left after rm: ${replies(p)}`);
   const again = b.r(['lint'], { cwd: p });
   expect(again.code === 0, `lint after rm: ${show(again)}`);
@@ -268,7 +268,7 @@ await check('Upgrading: _epoch.json — .gitignore added on the next write; trac
   expect(!git(p, 'status', '--porcelain').includes('_epoch'), `epoch still in status: ${git(p, 'status', '--porcelain')}`);
 });
 
-await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid one (rm)', () => {
+await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid one (rm --exact)', () => {
   const b = box('lint-unreadable');
   const p = b.proj();
   b.r(['set', 'c.one', '1'], { cwd: p });
@@ -276,7 +276,7 @@ await check('Upgrading: lint fails on a conflicted file (resolve) and an invalid
   fs.writeFileSync(store(p, 'c.one.json'), MARKERS);
   fs.writeFileSync(store(p, 'c.two.json'), '{"value": "tru');
   const lint = b.r(['lint'], { cwd: p });
-  expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
+  expect(lint.code === 1 && /resolve c\.one/.test(lint.out + lint.err) && /rm --exact c\.two/.test(lint.out + lint.err), `lint: ${show(lint)}`);
   const j = b.r(['--json', 'lint'], { cwd: p });
   expect(j.ecode === 'STORE_UNREADABLE', `lint --json: ${show(j)}`);
   if (OLD) expect(b.o(['lint'], { cwd: p }).code === 0, '1.3.0 lint did not pass');
@@ -1348,6 +1348,190 @@ await check('Runs (#241, #303, #215): a project false cannot unflag; unreadable 
   expect(b.r(['--json', 'run', 'pk.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION', 'unreadable confirmation list: run did not ask');
 });
 
+await check('Runs (#305 F128): a _confirm.json holding anything but true is refused: every run asks, lint fails, no command rewrites it', () => {
+  const b = box('gate-list-values');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f128');
+  b.r(['set', 'fl.cmd', `touch ${mark}`, '--confirm'], { cwd: p });
+  b.r(['set', 'pl.cmd', `touch ${mark}`], { cwd: p });
+  // A `data export confirm` file in the list's place.
+  const exported = path.join(b.dir, 'confirm-export.json');
+  expect(b.r(['data', 'export', 'confirm', '-o', exported], { cwd: p }).code === 0, 'data export confirm');
+  fs.copyFileSync(exported, store(p, '_confirm.json'));
+  if (OLD) {
+    expect(b.o(['run', 'fl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), '1.3.0 did not read the export file as a list that flags nothing');
+    fs.rmSync(mark);
+  }
+  for (const key of ['fl.cmd', 'pl.cmd']) {
+    expect(b.r(['--json', 'run', key], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `an export file as the list: run ${key} did not ask`);
+  }
+  const named = b.r(['get', 'pl.cmd'], { cwd: p });
+  expect(/_confirm\.json is not a valid store file/.test(named.err), `get did not name the file: ${show(named)}`);
+  const lint = b.r(['lint'], { cwd: p });
+  expect(lint.code === 1 && /_confirm\.json is not a valid store file/.test(lint.out + lint.err), `lint: ${show(lint)}`);
+  // A false beside a flag.
+  const list = JSON.stringify({ 'fl.cmd': true, 'pl.cmd': false });
+  fs.writeFileSync(store(p, '_confirm.json'), list);
+  if (OLD) {
+    expect(b.o(['run', 'pl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), '1.3.0 did not read a false as no flag');
+    fs.rmSync(mark);
+  }
+  expect(b.r(['--json', 'run', 'pl.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), 'a false in the list: run did not ask');
+  for (const args of [['confirm', 'remove', 'pl.cmd'], ['confirm', 'set', 'pl.cmd'], ['set', 'pl.cmd', '--no-confirm']]) {
+    const w = b.r(['--json', ...args], { cwd: p });
+    expect(w.ecode === 'STORE_UNREADABLE' && read(store(p, '_confirm.json')) === list, `${args.join(' ')}: ${show(w)}`);
+  }
+  // The repair is by hand: the line deleted.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+  expect(b.r(['run', 'pl.cmd'], { cwd: p }).code === 0 && fs.existsSync(mark), 'after the repair, the unflagged entry did not run');
+  fs.rmSync(mark);
+  expect(b.r(['--json', 'run', 'fl.cmd'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), 'after the repair, the flagged entry did not ask');
+  expect(b.r(['confirm', 'remove', 'fl.cmd'], { cwd: p }).code === 0, 'after the repair, confirm remove');
+});
+
+await check('Runs (#305 F134): data export confirm and all refuse a confirmation list that cannot be read', () => {
+  const b = box('export-list');
+  const p = b.proj();
+  b.r(['set', 'fl.cmd', 'echo hi', '--confirm'], { cwd: p });
+  const out = path.join(b.dir, 'export.json');
+  const left = () => fs.readdirSync(b.dir).filter(f => f.startsWith('export'));
+  // A truncated list.
+  fs.writeFileSync(store(p, '_confirm.json'), '{"fl.cmd": ');
+  if (OLD) {
+    const old = b.o(['data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+    expect(old.code === 0 && JSON.stringify(JSON.parse(read(out)).confirm) === '{}', `1.3.0 did not export the truncated list as an empty one: ${show(old)}`);
+    fs.rmSync(out);
+  }
+  for (const args of [['confirm'], ['all'], ['all', '--split']]) {
+    const r = b.r(['--json', 'data', 'export', ...args, '-P', '-o', out], { cwd: p });
+    expect(r.ecode === 'STORE_UNREADABLE' && left().length === 0, `data export ${args.join(' ')}: ${show(r)} ${left().join(' ')}`);
+  }
+  // A false beside a flag (F128): refused too, not exported without it.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true, x: false }));
+  const f = b.r(['--json', 'data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+  expect(f.ecode === 'STORE_UNREADABLE' && left().length === 0, `a false in the list: ${show(f)}`);
+  // The entries are exported as before.
+  expect(b.r(['data', 'export', 'entries', '-P', '-o', out], { cwd: p }).code === 0 && fs.existsSync(out), 'data export entries');
+  fs.rmSync(out);
+  // Repaired, the export holds the flag.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+  const ok = b.r(['data', 'export', 'confirm', '-P', '-o', out], { cwd: p });
+  expect(ok.code === 0 && JSON.parse(read(out)).confirm['fl.cmd'] === true, `after the repair: ${show(ok)}`);
+});
+
+await check('Runs (#305 F129): a legacy store whose confirm.json cannot be read is not migrated without its flags', () => {
+  const b = box('legacy-list');
+  const mark = path.join(b.dir, 'ran-f129');
+  const FILES = ['entries.json', 'aliases.json', 'confirm.json'];
+  /** A data directory from before the store directory, its confirmation list truncated. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'entries.json'), JSON.stringify({ lg: { cmd: `touch ${mark}` } }));
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), '{"lg.cmd": ');
+    return d;
+  };
+  if (OLD) {
+    const old = b.o(['run', '-G', 'lg.cmd'], { env: { RVR_DATA_DIR: legacy('old-data') } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not migrate the entry without its flag and run it: ${show(old)}`);
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  const before = FILES.map(f => read(path.join(d, f)));
+  for (const args of [['run', '-G', 'lg.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { env });
+    expect(r.ecode === 'IO' && /confirm\.json is not valid JSON/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy files');
+  expect(FILES.every((f, i) => read(path.join(d, f)) === before[i]), 'a legacy file changed');
+  // Repaired: the whole store is migrated, the flag included.
+  fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'lg.cmd': true }));
+  const asked = b.r(['--json', 'run', '-G', 'lg.cmd'], { env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the repair, the migrated entry did not ask: ${show(asked)}`);
+});
+
+await check('Runs (#305 F138): while a legacy store cannot be migrated, no command reads an empty one in its place', () => {
+  const b = box('legacy-lock');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f138');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  /** A data directory from before the store directory, whose list flags the project's entry, and the store lock as a migrating command holds it. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'entries.json'), '{}');
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+    fs.writeFileSync(path.join(d, 'store.lock'), '');
+    const later = new Date(Date.now() + 120_000);
+    fs.utimesSync(path.join(d, 'store.lock'), later, later);
+    return d;
+  };
+  if (OLD) {
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: legacy('old-data') } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    expect(r.ecode === 'IO' && /was not migrated/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy store');
+  // The lock released: the store is migrated, and its flag gates the project's entry.
+  fs.rmSync(path.join(d, 'store.lock'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the lock is released, the entry did not ask: ${show(asked)}`);
+});
+
+await check('Runs (#305 F139): a first migration stage that fails is not followed by the second', () => {
+  const b = box('legacy-first-stage');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f139');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  const FILES = ['data.json', 'aliases.json', 'confirm.json'];
+  /** A data directory from before the unified file (data.json holds the entries alone), whose list flags the project's entry, and the lock of the unified file as a command writing it holds it. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'data.json'), JSON.stringify({ lg: { v: 'kept' } }));
+    fs.writeFileSync(path.join(d, 'aliases.json'), '{}');
+    fs.writeFileSync(path.join(d, 'confirm.json'), JSON.stringify({ 'fl.cmd': true }));
+    fs.writeFileSync(path.join(d, 'data.json.lock'), '');
+    const later = new Date(Date.now() + 600_000);
+    fs.utimesSync(path.join(d, 'data.json.lock'), later, later);
+    return d;
+  };
+  if (OLD) {
+    const od = legacy('old-data');
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: od } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    expect(!fs.existsSync(path.join(od, 'data.json')) && fs.existsSync(path.join(od, 'store')) && !fs.existsSync(path.join(od, 'store', 'lg.v.json')), '1.3.0 did not make an empty store and rename data.json aside');
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const env = { RVR_DATA_DIR: d };
+  const before = FILES.map(f => read(path.join(d, f)));
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    expect(r.ecode === 'IO' && /was not migrated/.test(r.json?.error?.message ?? ''), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(!fs.existsSync(path.join(d, 'store')), 'a store was made beside the legacy store');
+  expect(FILES.every((f, i) => read(path.join(d, f)) === before[i]) && !fs.readdirSync(d).some(n => n.endsWith('.backup')), 'a legacy file was changed or renamed aside');
+  // The lock released: the store is migrated whole, and its flag gates the project's entry.
+  fs.rmSync(path.join(d, 'data.json.lock'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the lock is released, the entry did not ask: ${show(asked)}`);
+  const kept = b.r(['get', '-G', 'lg.v', '-p'], { cwd: p, env });
+  expect(kept.code === 0 && kept.out.trim() === 'kept', `the legacy entry was not migrated: ${show(kept)}`);
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
@@ -1362,11 +1546,12 @@ await check('Flags (#244): rm and rename leave the old name\'s flag listed', () 
   b.r(['set', 'fl.k', 'echo k', '--confirm'], { cwd: p });
   const rm = b.r(['rm', 'fl.k', '-f'], { cwd: p });
   expect(/fl\.k/.test(rm.err + rm.out) && b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), `rm: ${show(rm)}`);
+  expect(/ confirm remove --exact fl\.k`/.test(rm.err + rm.out), `rm names no confirm remove --exact for the flag it leaves: ${show(rm)}`);
   b.r(['set', 'fl.r', 'echo r', '--confirm'], { cwd: p });
   b.r(['rename', 'fl.r', 'fl.s'], { cwd: p });
   const list = b.r(['confirm', 'list'], { cwd: p }).out;
   expect(list.includes('fl.r') && list.includes('fl.s'), `confirm list: ${list}`);
-  expect(b.r(['confirm', 'remove', 'fl.k'], { cwd: p }).code === 0 && !b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), 'confirm remove');
+  expect(b.r(['confirm', 'remove', '--exact', 'fl.k'], { cwd: p }).code === 0 && !b.r(['confirm', 'list'], { cwd: p }).out.includes('fl.k'), 'confirm remove --exact');
 });
 
 await check('Flags (#256, #255): a global-only entry\'s flag goes in the global list; a flag lists under the stored spelling', () => {
@@ -1892,6 +2077,42 @@ await check('New: 21 MCP tools, reverie_reply and reverie_config_unset among the
   b.r(['reply', 'context.next_session', 'first'], { cwd: p });
   b.r(['reply', 'context.next_session', 'second'], { cwd: p });
   expect(replies(p).filter((f) => f.startsWith('context.next_session@')).length === 1, 'an older handoff note of the same writer stayed');
+});
+
+await check('New (#341): --exact on set, rm, confirm remove, confirm set and get names the key itself, and the printed fixes carry it', () => {
+  const b = box('exact');
+  const p = b.proj();
+  const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
+  b.r(['set', 'ex.oth', 'keep me', '--confirm'], { cwd: p });
+  b.r(['set', 'ex.bad', 'v'], { cwd: p });
+  // An entry file that is not valid, and an alias of its name: a clone or a merge can bring both in.
+  fs.writeFileSync(store(p, 'ex.bad.json'), '{"value": "tru');
+  fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.bad': 'ex.oth', 'ex.al': 'ex.oth' }));
+  const lint = b.r(['lint'], { cwd: p });
+  expect(/ rm --exact /.test(lint.out + lint.err), `lint's fix names no rm --exact: ${show(lint)}`);
+  const rm = b.r(['rm', '--exact', 'ex.bad', '-f'], { cwd: p });
+  expect(rm.code === 0 && !fs.existsSync(store(p, 'ex.bad.json')) && value('ex.oth') === 'keep me', `rm --exact: ${show(rm)}`);
+  // No trailing colon dropped: `ex.oth:` is not the entry ex.oth.
+  b.r(['rm', '--exact', 'ex.oth:', '-f'], { cwd: p });
+  expect(fs.existsSync(store(p, 'ex.oth.json')), 'rm --exact ex.oth: removed ex.oth');
+  // set --exact: a new key is written; under an alias's name nothing is, and the alias's entry is left alone.
+  const set = b.r(['set', '--exact', 'ex.new', 'v'], { cwd: p });
+  expect(set.code === 0 && value('ex.new') === 'v', `set --exact: ${show(set)}`);
+  const under = b.r(['--json', 'set', '--exact', 'ex.al', 'other'], { cwd: p });
+  expect(under.json?.ok === false && /alias/.test(under.json?.error?.message ?? '') && value('ex.oth') === 'keep me' && !fs.existsSync(store(p, 'ex.al.json')), `set --exact under an alias's name: ${show(under)}`);
+  // confirm remove --exact: the flag of that name, not the one of the alias's entry.
+  fs.writeFileSync(store(p, '_confirm.json'), JSON.stringify({ 'ex.al': true, 'ex.oth': true }));
+  const cr = b.r(['confirm', 'remove', '--exact', 'ex.al'], { cwd: p });
+  const flags = JSON.parse(read(store(p, '_confirm.json')));
+  expect(cr.code === 0 && flags['ex.oth'] === true && !('ex.al' in flags), `confirm remove --exact: ${show(cr)} ${JSON.stringify(flags)}`);
+  expect(b.r(['--json', 'run', 'ex.oth'], { cwd: p }).ecode === 'REQUIRES_CONFIRMATION', 'ex.oth no longer asks');
+  // get --exact and confirm set --exact (#305 F133): the entry of that name, not the alias's.
+  fs.writeFileSync(store(p, 'ex.al.json'), JSON.stringify({ value: 'the entry itself' }));
+  const got = b.r(['get', '--exact', 'ex.al', '-p'], { cwd: p });
+  expect(got.code === 0 && got.out.trim() === 'the entry itself', `get --exact: ${show(got)}`);
+  const cs = b.r(['confirm', 'set', '--exact', 'ex.al'], { cwd: p });
+  const listed = JSON.parse(read(store(p, '_confirm.json')));
+  expect(cs.code === 0 && listed['ex.al'] === true, `confirm set --exact: ${show(cs)} ${JSON.stringify(listed)}`);
 });
 
 await check('New (#305): outside a git work tree, resolve shows both sides marked untrusted and keeps neither; _aliases refuses, _confirm merges', () => {

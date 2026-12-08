@@ -13,6 +13,7 @@ import {
   aliasesSeen,
   chainMemberContext,
   defaultScopeInProject,
+  exactName,
   gateNamesOf,
   referenceContext,
   repointAliases,
@@ -161,6 +162,17 @@ describe('the lookups it reports (printed under --debug)', () => {
   });
   it('the gate\'s global lookup drops a trailing colon once more, and reports that name', () => {
     expect(heard(AUTO, 'ga::', true)).toEqual(['ga -> k.g']);
+  });
+});
+
+describe('exactName (#341): a name typed with --exact', () => {
+  it('is the key itself: no alias map is read, no trailing colon dropped, and its gate name is the key', () => {
+    const v = view({ al: 'p.k', 'k:': 'p.k' }, { al: 'g.k' });
+    expect(exactName(undefined, 'al')).toEqual({ name: 'al', key: 'al', scope: 'auto', gateNames: ['al'] });
+    expect(exactName('global', 'k:')).toEqual({ name: 'k:', key: 'k:', scope: 'global', gateNames: ['k:'] });
+    expect(exactName('project', 'k::').key).toBe('k::');
+    // The same name read as any typed name goes through the maps.
+    expect(resolveName(v.view, typedContext(undefined), 'al').key).toBe('p.k');
   });
 });
 

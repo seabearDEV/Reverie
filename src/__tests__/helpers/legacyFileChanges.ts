@@ -1,0 +1,68 @@
+// Preloaded into a spawned CLI (`bun --preload`): one legacy file of the
+// data directory changes on disk between the migration's first look at it
+// and a later read, as another program writing it does. The change is real;
+// only its moment is set here, since no test can land a write inside those
+// few milliseconds from outside (#305, the review of F138's fix).
+//
+// LEGACY_CHANGE_FILE: the file's name in RVR_DATA_DIR.
+// LEGACY_CHANGE_AT:
+// - `look`: before the look's own read of it, after its stat
+//   (utils/legacyStore, unreadableLegacyFile);
+// - `migration`: before the first stage's read of it (store.ts).
+// LEGACY_CHANGE:
+// - `cut`: cut-off JSON from then on;
+// - `cut-once`: cut-off JSON for that one read, the file whole again after;
+// - `null`, `array`: JSON that is no object;
+// - `migrated`: what another command's first stage does. The unified
+//   `data.json` is written, and `entries.json`, `aliases.json` and
+//   `confirm.json` are renamed aside.
+// - `target-gone`: the file is a symbolic link, and its target is removed.
+import fs from 'fs';
+import path from 'path';
+
+const dataDir = process.env.RVR_DATA_DIR ?? '';
+const target = path.join(dataDir, process.env.LEGACY_CHANGE_FILE ?? '');
+const at = process.env.LEGACY_CHANGE_AT === 'look' ? /unreadableLegacyFile/ : /readJsonFileOr|migrateToUnifiedFile/;
+const change = process.env.LEGACY_CHANGE ?? '';
+// Only ever a test's own directory: `<tmp>/rvr-f138r-XXXXXX/data`.
+if (!path.basename(path.dirname(dataDir)).startsWith('rvr-f138r-')) {
+  throw new Error(`legacyFileChanges: not a test's data directory: ${dataDir}`);
+}
+
+type Read = (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => string | Buffer;
+const read = fs.readFileSync.bind(fs) as Read;
+const CUT = '{"a.b": tr';
+let fired = false;
+
+function object(name: string): Record<string, unknown> {
+  try {
+    return JSON.parse(read(path.join(dataDir, name), 'utf8') as string) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+(fs as unknown as { readFileSync: Read }).readFileSync = (file, ...rest) => {
+  if (fired || file !== target || !at.test(new Error().stack ?? '')) return read(file, ...rest);
+  fired = true;
+  if (change === 'cut') fs.writeFileSync(target, CUT);
+  else if (change === 'null') fs.writeFileSync(target, 'null');
+  else if (change === 'array') fs.writeFileSync(target, '[]');
+  else if (change === 'cut-once') {
+    const whole = read(target);
+    fs.writeFileSync(target, CUT);
+    try {
+      return read(file, ...rest);
+    } finally {
+      fs.writeFileSync(target, whole);
+    }
+  } else if (change === 'migrated') {
+    fs.writeFileSync(path.join(dataDir, 'data.json'), JSON.stringify({ entries: object('entries.json'), aliases: object('aliases.json'), confirm: object('confirm.json') }));
+    for (const name of ['entries.json', 'aliases.json', 'confirm.json']) fs.renameSync(path.join(dataDir, name), path.join(dataDir, `${name}.backup`));
+  } else if (change === 'target-gone') {
+    fs.rmSync(fs.realpathSync(target));
+  } else {
+    throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change}`);
+  }
+  return read(file, ...rest);
+};

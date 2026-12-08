@@ -1,0 +1,194 @@
+/**
+ * The single files a data directory held before the store directory
+ * (`store/`), and the rule their migration follows (#305 F129): all or
+ * nothing. If one of them is there and cannot be read as a JSON object,
+ * nothing is migrated, nothing is renamed aside and nothing is overwritten.
+ *
+ * The migration read each file as it came and took any failure for an empty
+ * file. A FIFO's read waits for a writer, so every command that reaches the
+ * global store hung. A `confirm.json` that was truncated, or a directory, was
+ * migrated as a list with no flag and renamed aside, and every entry it
+ * flagged then ran unasked, without a warning. A truncated `data.json` was
+ * overwritten with an empty store before it was renamed.
+ *
+ * No store or paths imports: store.ts asks before its migration, the global
+ * backup asks before it copies anything, and both name the data directory.
+ */
+import fs from 'fs';
+import path from 'path';
+
+/** In the order the migration reads them. */
+const LEGACY_FILES = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'] as const;
+
+/** A legacy file that is there and cannot be read as a JSON object, and what is wrong with it. */
+export interface UnreadableLegacyFile {
+  path: string;
+  /** Completes "`<path>` …": `is not a regular file`, `is not valid JSON`. */
+  why: string;
+}
+
+/** A migration that was tried and did not finish: the data directory, and what stopped it. */
+export interface FailedLegacyMigration {
+  dataDir: string;
+  failure: unknown;
+}
+
+/**
+ * The global store cannot be opened: the legacy store cannot be migrated, or
+ * was not (#305 F138), and there is no store directory yet. Its message is
+ * the whole story, with the code IO on every surface (isStoreIoError). It
+ * carries no `code` of its own: callers take an `E…` code for a write the
+ * filesystem refused, and let another store stand in.
+ */
+export class LegacyMigrationRefusal extends Error {
+  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration) {
+    super('failure' in cause ? notMigratedMessage(cause) : unreadableMessage(cause));
+    this.name = 'LegacyMigrationRefusal';
+  }
+}
+
+function unreadableMessage(file: UnreadableLegacyFile): string {
+  // A file that holds the confirmation flags is never skipped, so "move it
+  // away" is no way out for it: the list, and a `data.json`, which holds the
+  // list of a unified store (and cannot say which layout it is when it does
+  // not parse).
+  const name = path.basename(file.path);
+  const wayOut = name === 'confirm.json'
+    ? 'Repair it, or put a confirm.json that holds every confirmation flag in its place. It is not skipped: migrated without its flags, every entry it flags would run unasked.'
+    : name === 'data.json'
+      ? 'Repair it, or put a data.json that holds the store in its place. It is not skipped: it holds the confirmation flags, and without them every entry they flag would run unasked.'
+      : 'Repair it, or move it away and the legacy store is migrated without it.';
+  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}`;
+}
+
+function notMigratedMessage(failed: FailedLegacyMigration): string {
+  const reason = failed.failure instanceof Error ? failed.failure.message : String(failed.failure);
+  // What stopped it says what to do: a lock's own message says to try
+  // again. This said so for every failure, and running the command again
+  // clears no directory that takes no write and no key too long for a file
+  // name (#305 F138, its review, E).
+  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.`;
+}
+
+/** Is one of the legacy files there, whatever it is: a file, a directory, a link to nothing? */
+export function hasLegacyFile(dataDir: string): boolean {
+  return LEGACY_FILES.some(name => {
+    try {
+      fs.lstatSync(path.join(dataDir, name));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * The first legacy file in `dataDir` that is there and cannot be read as a
+ * JSON object: not a regular file (a FIFO, a socket, a directory), no read
+ * permission, invalid JSON, JSON that is not an object, or a unified
+ * `data.json` with a section that is not one. Undefined when each one that
+ * is there reads. An empty file is an empty object, as before.
+ * A symbolic link is followed, as before (the data directory is the user's
+ * own); one that leads to no file is there and cannot be read.
+ */
+export function unreadableLegacyFile(dataDir: string): UnreadableLegacyFile | undefined {
+  for (const name of LEGACY_FILES) {
+    const file = path.join(dataDir, name);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch (err) {
+      // A symbolic link that leads nowhere is there, and holds nothing to
+      // read. It was taken for no file, as `fs.existsSync` answers it: a
+      // `confirm.json` link whose target was gone migrated the store with no
+      // flag, and every entry the list flagged ran unasked.
+      if (isSymbolicLink(file)) return { path: file, why: leadsNowhere(err) ? 'is a symbolic link that leads to no file' : `is a symbolic link that cannot be followed (${systemReason(err)})` };
+      continue;   // nothing at the path
+    }
+    // Looked at before it is read: a FIFO's read waits for a writer.
+    if (!st.isFile()) return { path: file, why: 'is not a regular file' };
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      // Gone since the stat: another command's migration has renamed it
+      // aside, and it is no more there than one that never was (#305 F138,
+      // its review, D: one of several commands at once on a healthy legacy
+      // store failed on it). A link whose target went is still there.
+      if (isGone(err) && !isSymbolicLink(file)) continue;
+      return { path: file, why: `cannot be read (${systemReason(err)})` };
+    }
+    if (!text.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { path: file, why: 'is not valid JSON' };
+    }
+    if (!isPlainObject(parsed)) return { path: file, why: 'does not hold a JSON object' };
+    if (name === 'data.json') {
+      const section = brokenSection(parsed);
+      if (section !== undefined) return { path: file, why: `holds ${section === 'entries' ? 'an' : 'a'} "${section}" section that is not a JSON object` };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The first section of a unified `data.json` that is there and is not a JSON
+ * object. Its `confirm` as a number or as null was migrated as a list with
+ * no flag, and every entry the file flagged ran unasked; an array or a
+ * string became a list the store refuses. A section that is absent is an
+ * empty one, as before.
+ *
+ * Only a file the migration reads as unified has sections, by the
+ * migration's own test: an `entries` member that is an object (an array and
+ * null are objects to `typeof`, and it took them for one). Without it the
+ * whole file is the entries, from before the rename: `aliases`, `confirm`
+ * and a scalar `entries` are then entries of those names, and the flags come
+ * from `confirm.json`, which is looked at on its own.
+ */
+function brokenSection(data: Record<string, unknown>): string | undefined {
+  if (!('entries' in data) || typeof data.entries !== 'object') return undefined;
+  return ['entries', 'aliases', 'confirm'].find(section => section in data && !isPlainObject(data[section]));
+}
+
+function isSymbolicLink(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** A stat that found nothing at the end of the link: no target, a target under a file, or a link to itself. */
+function leadsNowhere(err: unknown): boolean {
+  const code = !!err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
+}
+
+function isGone(err: unknown): boolean {
+  return !!err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT';
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * What a process says once, beside a store directory: the store is read as
+ * it is. No legacy file is migrated into a store that exists (one that reads
+ * is renamed aside), so nothing is missed; here the files are left as they
+ * are, and moving the file away is what ends the warning.
+ */
+export function legacyFileWarning(file: UnreadableLegacyFile, storeDir: string): string {
+  return `the legacy store file ${file.path} ${file.why}. The store in ${storeDir} is read as it is: nothing is migrated into a store that exists, and no legacy file was renamed or overwritten. Move the file away to end this warning.`;
+}
+
+/** `permission denied, EACCES` from `EACCES: permission denied, open '<path>'`. */
+function systemReason(err: unknown): string {
+  const code = !!err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? err.code : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  const reason = message.replace(/^E[A-Z0-9]+: /, '').split(', ')[0];
+  return code !== undefined ? `${reason}, ${code}` : reason;
+}

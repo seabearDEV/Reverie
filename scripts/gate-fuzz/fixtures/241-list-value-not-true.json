@@ -1,5 +1,5 @@
 {
-  "about": "The project list holds a value that is not true under a name the global list flags: the global flag still gates inside the project (#241).",
+  "about": "The project list holds a value that is not true under a name the global list flags: the global flag still gates inside the project (#241). Since #305 F128 the project list is unreadable as well, so every run inside the project asks.",
   "stores": {
     "project": {
       "entries": {},

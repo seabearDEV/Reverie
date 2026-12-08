@@ -23,6 +23,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -164,6 +165,11 @@ export interface ScopedStore {
 
 let globalStore: ScopedStore | null = null;
 let migrationDone = false;
+// #305 F138: a global migration that was tried and did not finish, not tried
+// again within this command or MCP call (cleared by rescanStores and
+// clearStoreCaches, as the project store's is, L50). Each try waits the store
+// lock out, and one call reaches the global store several times.
+let globalMigrationRefusal: LegacyMigrationRefusal | null = null;
 
 /** Ensure the v1.10.0 global store directory exists. */
 function ensureGlobalStoreDirExists(): void {
@@ -177,6 +183,7 @@ function ensureGlobalStoreDirExists(): void {
 function getGlobalStore(): ScopedStore {
   if (!globalStore) {
     if (!migrationDone) {
+      if (globalMigrationRefusal) throw globalMigrationRefusal;
       // Two-stage migration chain:
       //   1. Legacy → unified: handles pre-v1.0 data (entries.json + aliases.json + confirm.json)
       //      and the pre-rename data.json format. Produces a unified data.json in the data dir.
@@ -197,23 +204,57 @@ function getGlobalStore(): ScopedStore {
       } catch (err) {
         debug(`Failed to ensure global data directory before migration: ${String(err)}`);
       }
+      // #305 F129: neither stage runs past a legacy file that cannot be read
+      // as a JSON object. The first read it, waited on a FIFO, and took any
+      // other failure for an empty file; the second migrates a `data.json`
+      // on its own, and with a store directory in place renames one aside.
+      // With no store directory this throws, and nothing above is latched:
+      // the next call looks again, so a long-lived process migrates as soon
+      // as the file is dealt with.
+      const refused = refusesLegacyMigration();
+      let failure: unknown;
+      let warning: string | undefined;
       try {
-        migrateToUnifiedFile();
+        if (!refused) migrateToUnifiedFile();
       } catch (err) {
         debug(`Legacy→unified migration error: ${String(err)}`);
+        failure = err;
       }
       try {
-        migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
+        // #305 F139: not after a first stage that failed. A `data.json` it
+        // did not unify (entries only, the layout before the unified file,
+        // with `data.json.lock` held) reads here as a unified file with no
+        // `entries`: this made an empty store directory and renamed the
+        // file aside, an entry the legacy list flagged ran unasked, and the
+        // next command's migration replaced `data.json.backup`, the only
+        // copy of the entries. With no store directory the refusal below
+        // answers, and the next call tries both stages again.
+        if (!refused && failure === undefined) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
       } catch (err) {
         debug(`Unified→directory migration error (global): ${String(err)}`);
-        // If migration failed and the store directory doesn't exist, the user's
-        // existing data.json would be invisible to the directory store. Warn so
-        // the failure is actionable rather than silently presenting an empty store.
-        if (!fs.existsSync(getGlobalStoreDirPath())) {
+        failure = err;
+        warning = String(err);
+      }
+      if (failure !== undefined && !fs.existsSync(getGlobalStoreDirPath())) {
+        // #305 F138: a migration that did not finish, for any reason (the
+        // lock another command's migration holds, a directory that takes no
+        // write, a process killed part-way), leaves the legacy store as the
+        // user's store. This went on with an empty one: an entry the legacy
+        // list flagged ran unasked, and the first write made a store
+        // directory, beside which the next command renamed the legacy files
+        // aside unmigrated. It throws as the refusal above does, with
+        // nothing latched, so the next call tries the migration again.
+        if (hasLegacyFile(getDataDirectory())) {
+          globalMigrationRefusal = new LegacyMigrationRefusal({ dataDir: getDataDirectory(), failure });
+          throw globalMigrationRefusal;
+        }
+        // With no legacy file there is nothing to lose (a new install whose
+        // data directory takes no write): the store is empty, and says why.
+        if (warning !== undefined) {
           console.warn(
             `[Reverie] Warning: store migration failed and no store directory was created. ` +
             `Your existing data may be inaccessible until migration succeeds. ` +
-            `Error: ${String(err)}`
+            `Error: ${warning}`
           );
         }
       }
@@ -762,6 +803,7 @@ export function clearStoreCaches(): void {
   projectStore = null;
   projectStoreDirPath = null;
   legacyMigrationFailed = null;
+  globalMigrationRefusal = null;
   migrationDone = false;
   clearProjectFileCache();
 }
@@ -782,6 +824,7 @@ export function clearStoreCaches(): void {
  */
 export function rescanStores(): void {
   legacyMigrationFailed = null;   // #305 L50: one try per call
+  globalMigrationRefusal = null;  // #305 F138: and one of the global store's
   for (const store of [globalStore, projectStore]) {
     if (!store) continue;
     store.clear();
@@ -831,6 +874,28 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
 
 // ── Migration ──────────────────────────────────────────────────────────
 
+/**
+ * #305 F129: does the legacy migration refuse (utils/legacyStore.ts)? All or
+ * nothing: one legacy file that cannot be read as a JSON object stops it.
+ *
+ * With no store directory the global store is not available, and this
+ * throws: the legacy store is the user's store, and a write that made an
+ * empty one beside it left the legacy files to be renamed aside, unmigrated,
+ * by the first command after the file was repaired.
+ *
+ * Beside a store directory it warns, once per process: that store is read as
+ * it is. Nothing is migrated into a store that exists (the files are renamed
+ * aside), so none of it is missed, and here the files stay as they are.
+ */
+function refusesLegacyMigration(): boolean {
+  const file = unreadableLegacyFile(getDataDirectory());
+  if (file === undefined) return false;
+  const storeDir = getGlobalStoreDirPath();
+  if (!fs.existsSync(storeDir)) throw new LegacyMigrationRefusal(file);
+  console.warn(`[Reverie] Warning: ${legacyFileWarning(file, storeDir)}`);
+  return true;
+}
+
 function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   const unifiedPath = getUnifiedDataFilePath();
 
@@ -868,7 +933,15 @@ function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   } catch (error) {
     // File doesn't exist — fall through to check old separate files
     if (!(error && typeof error === 'object' && 'code' in error && (error as { code: string }).code === 'ENOENT')) {
-      // Non-ENOENT error (parse failure, etc.) — fall through to migration
+      // #305 F138 (its review, B): anything else stops the migration. It
+      // fell through to the separate files, where `data.json` is the old
+      // entries file: a list that could not be read here, and could a
+      // moment later, had the unified file written and then renamed aside
+      // as that old file, with no store and no error. unreadableLegacyFile
+      // has passed each file by now, so this is one that changed since, a
+      // write that failed, or a lock that was held; the next call tries
+      // again.
+      throw error;
     }
   }
 
@@ -915,13 +988,26 @@ function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
   return null;
 }
 
+/**
+ * A legacy file's object: an empty one for a file that is not there or holds
+ * nothing. #305 F138: any other failure throws, and the migration stops on
+ * it (getGlobalStore). It was taken for an empty file. unreadableLegacyFile
+ * has looked at each file by now, so this is a file that changed between
+ * that look and this read.
+ */
 function readJsonFileOr<T>(filePath: string): T {
+  let content: string;
   try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return (content?.trim() ? JSON.parse(content) : {}) as T;
-  } catch {
-    return {} as T;
+    content = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return {} as T;
+    throw err;
   }
+  const parsed: unknown = content.trim() ? JSON.parse(content) : {};
+  // JSON that is no object (the review's C): a `confirm.json` that had
+  // become `null` or `[]` since the look was migrated as a list with no flag.
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${filePath} does not hold a JSON object`);
+  return parsed as T;
 }
 
 function backupOldFile(filePath: string): void {

@@ -20,6 +20,7 @@ The rules it models:
 - Either store's `_confirm.json` gates with a `true` value. The project's list applies only inside the project.
 - A name is gated when it matches a flag, case aside, or when it opens the same entry file as a flag. The fuzzer asks the filesystem which files match, as the gate does.
 - An unreadable `_confirm.json` gates every run. An unreadable `_aliases.json` contributes no aliases.
+- A `_confirm.json` that holds any value but `true` is unreadable (#305 F128): rvr writes no other value, so such a file is not one of its lists. A `data export confirm` file in the list's place is one. Before F128 a value that was not `true` was no flag (#241), and the rest of the list was read.
 - Aliases resolve one hop, by exact name.
   - The default scope layers the project's map over the global one.
   - `-G` and MCP `scope: "global"` read the global map only.
@@ -78,7 +79,7 @@ Two checks keep a run from passing because it saw nothing:
 - Aliases in both stores: aliases named after entries (legacy, still gated), aliases of aliases, and dangling ones. Two motifs:
   - a chain member named after a global flag, which the project aliases to its own entry;
   - one alias name in both maps, the global one pointing at a flagged entry.
-- Flags under any spelling, in either list. In about a third of worlds, one list holds a value that is not `true` (`false`, `"yes"`, `1`, `null`, `"true"`) under a name the other list flags; the other list's flag must still gate (#241). Now and then a non-true value sits under a random name too.
+- Flags under any spelling, in either list. In about one world in ten, a list holds a value that is not `true`: `false`, `"yes"`, `1`, `null` or `"true"` under a name the other list flags (#241's shape) or under a random name, or the list is a `data export confirm` file of itself. Every run that reads such a list must ask (F128). The rate is low on purpose: in such a world R6 is the only gate rule checked. The run prints how many worlds held one.
 - A plain global `canary` entry, for R0.
 - Irregular sidecars: a directory, a symlink to a valid map, a dangling symlink, unparseable JSON, an array, `null`, an empty file.
 
@@ -102,6 +103,8 @@ The hand-written worlds in `fixtures/` run before the random ones, each as a fix
 | `158-default-body` | a `:-` body runs a flagged command when its key is missing |
 | `158-chain-member-reference` | a later chain member reaches a flagged entry through `$(…)` |
 | `241-list-value-not-true` | a project `false` under a name the global list flags |
+| `305-f128-list-value-not-true` | a `false` under a name no entry has, beside an unflagged entry: its run asks |
+| `305-f128-export-file-as-list` | a `data export confirm` file in the global list's place: the entry it flags asks, and so does an unflagged one |
 | `279-alias-named-after-flag` | a project alias named after a flagged key, typed and referenced |
 | `279-alias-target-gate` | an alias to a flagged key |
 | `279-global-alias-target` | one alias name in both maps; the global target is flagged |

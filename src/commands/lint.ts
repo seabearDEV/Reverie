@@ -12,7 +12,7 @@ import { unmergedDeletions, type UnmergedDeletion } from '../utils/gitIndex';
 import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
-import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, setAnyCommand, setCommand } from '../utils/unreadable';
+import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, rmAnyCommand, rmCommand, setAnyCommand, setCommand } from '../utils/unreadable';
 import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
@@ -207,7 +207,7 @@ function entryNamespaceFix(global: boolean, entry?: string): string {
   const bin = getBinaryName();
   const g = global ? ' -G' : '';
   return `Listings and reads of the namespace show only the entry, and \`${bin} rename\` refuses it. `
-    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${entry !== undefined ? keyCommand(`${bin} rm${g}`, entry) : `${bin} rm${g} <entry>`}\` then removes both.`;
+    + `\`${bin} copy${g}\` what you want to keep to a free key; \`${entry !== undefined ? rmCommand(g, entry) : rmAnyCommand(g, '<entry>')}\` then removes both.`;
 }
 
 function entryNamespaceHeadline(n: number): string {
@@ -246,11 +246,10 @@ interface OrphanedThread {
 
 /** How to clear an orphaned thread through the store (owner decision 2026-11-30). */
 function orphanFix(global: boolean, keys: readonly string[]): string {
-  const bin = getBinaryName();
   // The global store's threads are reached with -G: outside a project a removal without it refuses.
   const g = global ? ' -G' : '';
   const one = keys.length === 1;
-  const rm = one ? keyCommand(`${bin} rm${g}`, keys[0]) : `${bin} rm${g} <key>`;
+  const rm = one ? rmCommand(g, keys[0]) : rmAnyCommand(g);
   const set = one ? setCommand(g, keys[0]) : setAnyCommand(g, keys);
   return `\`${rm}\` removes them; \`${set}\` gives them an entry again.`;
 }
@@ -318,12 +317,11 @@ function describeDeletion(d: UnmergedDeletion): string {
 
 function deletionFix(global: boolean, ds: UnmergedDeletion[]): string {
   const d = ds.length === 1 ? ds[0] : undefined;
-  const bin = getBinaryName();
   const g = global ? ' -G' : '';
   // #305 F23, F51: one word per path, and `git -C` from outside the work tree; placeholders as they are.
   const git = (verb: string): string => (d ? gitCommand(verb, [d.path]) : `git ${verb} <file>`);
   const base = d ? path.basename(d.path, '.json') : '<key>';
-  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${d ? keyCommand(`${bin} rm${g}`, base) : `${bin} rm${g} ${base}`}\`, then \`${git('rm')}\``;
+  const drop = base.startsWith('_') ? `\`${git('rm')}\`` : `\`${d ? rmCommand(g, base) : rmAnyCommand(g, base)}\`, then \`${git('rm')}\``;
   // #305 F102: a confirmation list is never dropped: every flag the side that changed it holds would go, and those entries run unasked.
   const isConfirm = (x: UnmergedDeletion): boolean => path.basename(x.path) === '_confirm.json';
   if (d && isConfirm(d)) return `No flag either side has may be dropped: keep the file with \`${git('add')}\` (dropping it would drop every flag in it).`;

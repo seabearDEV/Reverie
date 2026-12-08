@@ -3,7 +3,7 @@ import { color } from '../formatting';
 import { indentValue } from '../utils/wordWrap';
 import fs from 'fs';
 import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../alias';
-import { loadConfirmKeys } from '../confirm';
+import { loadConfirmKeys, assertConfirmListsExportable } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
 import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
@@ -13,6 +13,7 @@ import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '..
 import { isEncrypted, maskEncryptedValues } from '../utils/crypto';
 import { debug } from '../utils/debug';
 import { createAutoBackup } from '../utils/autoBackup';
+import { LegacyMigrationRefusal } from '../utils/legacyStore';
 import { resetSections, type ResetSection } from '../utils/resetSections';
 import { repliesPhrase, replyLeftNote, type ReplyFile } from '../utils/replies';
 import {
@@ -95,6 +96,8 @@ export function exportData(type: string, options: ExportOptions): { type: string
   }
   // Before the try: a refusal is reported by the wrapper, as for import and reset.
   const scope = resolveScope(options);
+  // #305 F134: before the first file is written, the entries and aliases files of `all --split` included.
+  if (type === 'confirm' || type === 'all') assertConfirmListsExportable(scope);
   try {
     const defaultDir = process.cwd();
     const timestamp = new Date().toISOString().replace(/:/g, '-').split('.')[0];
@@ -380,6 +383,8 @@ export async function importData(type: string, file: string, options: ImportOpti
         // #186 slice 10: the replies, as the apply decides them, on the store as it stands.
         replyPreview = previewReplies(entriesSection, repliesSection, !!options.merge, previewed, includesEncrypted);
       } catch (err) {
+        // #305 F129: but not a global store that cannot be opened, which is IO as everywhere.
+        if (err instanceof LegacyMigrationRefusal) throw err;
         // The file is what is wrong, not the store or the process.
         printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
         return;
@@ -400,6 +405,7 @@ export async function importData(type: string, file: string, options: ImportOpti
           if (entriesSection) validateImportEntries(entriesSection, includesEncrypted);
           previewReplies(entriesSection, repliesSection, false, target, includesEncrypted);
         } catch (err) {
+          if (err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: IO, not the file's fault
           printError(err instanceof Error ? err.message : String(err), 'INVALID_INPUT');
           return;
         }
@@ -455,7 +461,7 @@ export async function importData(type: string, file: string, options: ImportOpti
       try {
         createAutoBackup('pre-import', scope);
       } catch (err) {
-        if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
+        if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #296, #305 F129: a refusal, not a failed backup
         printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
         return;
       }
@@ -595,7 +601,7 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
     try {
       createAutoBackup('pre-reset', target);
     } catch (err) {
-      if (err instanceof ProjectResolutionError) throw err;   // #296: a refusal, not a failed backup
+      if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #296, #305 F129: a refusal, not a failed backup
       printError(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`);
       return;
     }

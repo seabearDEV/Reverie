@@ -275,11 +275,11 @@ export function validateResetType(type: string): boolean {
 }
 
 export function getInvalidDataTypeMessage(type: string): string {
-  return `Invalid type: ${type}. Must be 'entries', 'aliases', 'confirm', or 'all'`;
+  return `Invalid type: ${printableName(type)}. Must be 'entries', 'aliases', 'confirm', or 'all'`;
 }
 
 export function getInvalidResetTypeMessage(type: string): string {
-  return `Invalid type: ${type}. Must be 'entries', 'aliases', 'confirm', 'all', 'audit', or 'telemetry'`;
+  return `Invalid type: ${printableName(type)}. Must be 'entries', 'aliases', 'confirm', 'all', 'audit', or 'telemetry'`;
 }
 
 export async function confirmOrAbort(prompt: string): Promise<boolean> {

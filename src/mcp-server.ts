@@ -63,7 +63,8 @@ import { replyTo, ReplyRefusal, orphanedRepliesUnder, removeOrphanedThreads, ret
 // #305 F110: for its warnings, `resolve` registers what it says of a file it cannot rebuild (registerRebuildRefusal).
 import "./resolve";
 import { createAutoBackup } from "./utils/autoBackup";
-import { hasConfirm, loadConfirmKeys, flagsListedUnder } from "./confirm";
+import { LegacyMigrationRefusal } from "./utils/legacyStore";
+import { hasConfirm, loadConfirmKeys, flagsListedUnder, assertConfirmListsExportable } from "./confirm";
 import { renameKey, RenameRefusal, renameNotes } from "./rename";
 import { loadConfig, getConfigSetting, setConfigSetting, unsetConfigSetting, VALID_CONFIG_KEYS } from "./config";
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from "./utils/importSections";
@@ -72,7 +73,7 @@ import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationP
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
-import { indentValue } from "./utils/wordWrap";
+import { indentValue, shownLogValue } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
 import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
@@ -1587,15 +1588,17 @@ server.tool(
     try {
       if (!key) {
         const config = loadConfig();
-        const lines = Object.entries(config).map(([k, v]) => `${k}: ${v}`);
+        // #305 F131: a setting's value, spelled `$'…'` when it holds a control character, as the CLI prints it (spelledName: in every output mode).
+        const lines = Object.entries(config).map(([k, v]) => `${k}: ${spelledName(String(v))}`);
         return textResponse(lines.join("\n"));
       }
 
       const value = getConfigSetting(key);
       if (value === null) {
-        return errorResponse(`Unknown config key: '${key}'`, 'NOT_FOUND');
+        // #305 F131: the key it was given, spelled `$'…'` when it holds a control character, as the CLI names it.
+        return errorResponse(`Unknown config key: ${quotedName(key)}`, 'NOT_FOUND');
       }
-      return textResponse(`${key}: ${value}`);
+      return textResponse(`${key}: ${spelledName(String(value))}`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error getting config: ${String(err)}`);
@@ -1615,7 +1618,7 @@ server.tool(
     try {
       if (!(VALID_CONFIG_KEYS as readonly string[]).includes(key)) {
         return errorResponse(
-          `Unknown config key: '${key}'. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
+          `Unknown config key: ${quotedName(key)}. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
           'NOT_FOUND'
         );
       }
@@ -1624,7 +1627,7 @@ server.tool(
       const result = setConfigSetting(key, value);
       if (!result.ok) return errorResponse(result.message, result.code);
       resetColorCache();
-      return textResponse(`Config set: ${key} = ${value}`);
+      return textResponse(`Config set: ${key} = ${spelledName(value)}`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // config.json does not parse (#213), or the write failed: nothing was written.
@@ -1644,7 +1647,7 @@ server.tool(
     try {
       if (!(VALID_CONFIG_KEYS as readonly string[]).includes(key)) {
         return errorResponse(
-          `Unknown config key: '${key}'. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
+          `Unknown config key: ${quotedName(key)}. Valid keys: ${VALID_CONFIG_KEYS.join(", ")}`,
           'NOT_FOUND'
         );
       }
@@ -1652,7 +1655,7 @@ server.tool(
       const result = unsetConfigSetting(key);
       if (!result.ok) return errorResponse(result.message, result.code);
       resetColorCache();
-      return textResponse(`Config unset: ${key} = ${String(getConfigSetting(key))} (default)`);
+      return textResponse(`Config unset: ${key} = ${spelledName(String(getConfigSetting(key)))} (default)`);
     } catch (err) {
       if (err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(err instanceof Error ? err.message : String(err), 'IO');
@@ -1673,6 +1676,8 @@ server.tool(
   async ({ type, pretty, includeEncrypted, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
+      // #305 F134: a list that cannot be read is not exported as an empty one.
+      if (type === 'confirm' || type === 'all') assertConfirmListsExportable(scope);
       const indent = pretty ? 2 : 0;
       const envelopeScope: 'project' | 'global' = getEffectiveScope(scope);
       const maskEntries = (d: Record<string, unknown>) => includeEncrypted ? d : maskEncryptedValues(d);
@@ -1990,7 +1995,7 @@ server.tool(
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {
-          if (err instanceof ProjectResolutionError) throw err;
+          if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: a refusal, not a failed backup
           return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
         }
       }
@@ -2101,7 +2106,7 @@ server.tool(
       try {
         createAutoBackup('pre-reset', target);
       } catch (err) {
-        if (err instanceof ProjectResolutionError) throw err;
+        if (err instanceof ProjectResolutionError || err instanceof LegacyMigrationRefusal) throw err;   // #305 F129: a refusal, not a failed backup
         return errorResponse(`Aborting: auto-backup failed (${err instanceof Error ? err.message : String(err)}). No changes were made.`, 'IO');
       }
       const { kept, replies, repliesLeft } = resetSections(type, target);
@@ -2125,6 +2130,7 @@ import {
   contextLines,
   contextNotices,
   storeProblemWarnings,
+  GLOBAL_STORE_REFUSED,
   contextSignals,
   formatContextFooter,
   computeContextSizeReport,
@@ -2139,6 +2145,15 @@ import {
   handoffThreadLine,
   MCP_HINTS,
 } from "./commands/context";
+
+/**
+ * #305 F138 (its review, F): the line that says the global store is refused,
+ * for the two pages that print none of the store's warnings: the size
+ * report, and a store with nothing to list.
+ */
+function refusedStoreLines(problems: readonly { code: string; message: string }[]): string[] {
+  return problems.filter(p => p.code === GLOBAL_STORE_REFUSED).flatMap(p => [`warning: ${p.message}`, '']);
+}
 
 server.tool(
   "reverie_context",
@@ -2178,10 +2193,11 @@ server.tool(
         // it cannot read must still say so (reverie_context is exempt from
         // the wrapper's generic warning block because the bootstrap shows it).
         const unreadableBlock = bootstrapUnreadableLines(listUnreadableFiles());
+        const sizeProblems = storeProblemWarnings(scopeParam);
         const report = formatContextSizeReport(computeContextSizeReport(flat, effectiveTier, effectiveScope, MCP_HINTS, {
-          extraOverheadBytes: headerBytes, problems: storeProblemWarnings(scopeParam).map(p => p.message),
+          extraOverheadBytes: headerBytes, problems: sizeProblems.map(p => p.message),
         }));
-        return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), report].join('\n'));
+        return textResponse([header, '', ...(unreadableBlock.length > 0 ? [...unreadableBlock, ''] : []), ...refusedStoreLines(sizeProblems), report].join('\n'));
       }
 
       const aliases = loadAliases(effectiveScope);
@@ -2218,7 +2234,7 @@ server.tool(
       if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
         // #305 F55, F63: a store that holds something says what, and is no miss.
         const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
-        return textResponse(`${headerLine}\n\n${empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'}`);
+        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'].join('\n'));
       }
 
       emitGuardrailSignals(contextSignals(payload));
@@ -2398,21 +2414,26 @@ server.tool(
       for (const e of entries) {
         const time = new Date(e.ts).toISOString().replace('T', ' ').slice(0, 19);
         const status = e.success ? 'OK' : 'FAIL';
-        const keyStr = e.key ?? '(bulk)';
+        // #305 F131: as `audit` prints a row. A name holding a control character
+        // (the key a caller typed, the project, the agent, an alias's target) is
+        // spelled `$'…'`, and so is a line of a logged value or error that
+        // holds a terminal control. spelledName: a tool's text is text whatever
+        // output mode the server was started in.
+        const keyStr = spelledName(e.key ?? '(bulk)');
         const parts = [`${time}  ${e.src}  ${e.tool.padEnd(20)}  ${keyStr}  [${e.scope ?? 'auto'}]  ${status}`];
-        if (e.project) parts[0] += `  project=${e.project}`;
-        if (e.agent) parts[0] += `  agent=${e.agent}`;
+        if (e.project) parts[0] += `  project=${spelledName(e.project)}`;
+        if (e.agent) parts[0] += `  agent=${spelledName(e.agent)}`;
         lines.push(parts[0]);
 
-        if (e.before !== undefined) lines.push(`  - ${e.before}`);
-        if (e.after !== undefined) lines.push(`  + ${e.after}`);
-        if (e.error) lines.push(`  error: ${e.error}`);
+        if (e.before !== undefined) lines.push(`  - ${shownLogValue(e.before)}`);
+        if (e.after !== undefined) lines.push(`  + ${shownLogValue(e.after)}`);
+        if (e.error) lines.push(`  error: ${shownLogValue(e.error)}`);
 
         // Metrics tags (detailed only)
         if (detailed) {
           const tags: string[] = [];
           if (e.duration !== undefined) tags.push(`${e.duration}ms`);
-          if (e.aliasResolved) tags.push(`alias->${e.aliasResolved}`);
+          if (e.aliasResolved) tags.push(`alias->${spelledName(e.aliasResolved)}`);
           if (e.responseSize !== undefined) tags.push(`res=${e.responseSize}B`);
           if (e.requestSize !== undefined) tags.push(`req=${e.requestSize}B`);
           if (e.hit !== undefined) tags.push(e.hit ? 'hit' : 'miss');

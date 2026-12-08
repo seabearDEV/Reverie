@@ -165,6 +165,13 @@ function asEntrySide(raw: string | undefined): EntrySide | undefined {
   return side;
 }
 
+/**
+ * One side of a conflicted sidecar, or undefined when it is not a valid one:
+ * what the store would not read as that file, `resolve` does not merge
+ * either. For a confirmation list that is any value but `true` (#305 F128):
+ * a side that is a `data export confirm` file gave the flags `$reverie` and
+ * `confirm`, lost every flag inside it, and the merge said it kept them all.
+ */
 function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
   if (!raw.trim()) return {};
@@ -173,6 +180,7 @@ function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Re
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     const map = parsed as Record<string, unknown>;
     if (kind === 'aliases' && !Object.values(map).every(t => typeof t === 'string')) return undefined;
+    if (kind === 'confirm' && !Object.values(map).every(flag => flag === true)) return undefined;
     return kind === 'aliases' ? map as Record<string, string> : Object.fromEntries(Object.keys(map).map(k => [k, 'true']));
   } catch {
     return undefined;
@@ -706,12 +714,18 @@ function flagLines(raw: string): Record<string, string> {
   return flags;
 }
 
-/** One line per clash, for the refusal and the listing. */
+/**
+ * One line per clash, for the refusal and the listing. #305 F131: a side's
+ * alias names and targets are whatever its file gave, so one holding a
+ * control character is spelled `$'…'` in text (quotedName); JSON output
+ * names it as it is.
+ */
 export function describeClash(c: AliasClash): string {
-  const at = (t: string | undefined): string => (t === undefined ? 'removed it' : `points at '${t}'`);
+  const at = (t: string | undefined): string => (t === undefined ? 'removed it' : `points at ${quotedName(t)}`);
+  const names = (list: string[]): string => list.map(n => quotedName(n)).join(', ');
   return c.kind === 'name'
-    ? `alias '${c.name}': ours ${at(c.ours)}, theirs ${at(c.theirs)}`
-    : `entry '${c.target}': ours calls it ${c.ours.map(n => `'${n}'`).join(', ')}, theirs ${c.theirs.map(n => `'${n}'`).join(', ')}`;
+    ? `alias ${quotedName(c.name)}: ours ${at(c.ours)}, theirs ${at(c.theirs)}`
+    : `entry ${quotedName(c.target)}: ours calls it ${names(c.ours)}, theirs ${names(c.theirs)}`;
 }
 
 function clashMessage(conflict: SidecarConflict): string {

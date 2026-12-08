@@ -22,8 +22,7 @@ import { ReplyRefusal, isHandoffKey, threadTwinRefusal } from './reply';
 import { HANDOFF_KEY } from './utils/handoff';
 import { storedSpellingOf } from './utils/keyCollision';
 import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
-import { getBinaryName } from './utils/binaryName';
-import { displayPath, setAnyCommand, setCommand } from './utils/unreadable';
+import { displayPath, getAnyCommand, setAnyCommand, setCommand } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
 import { queryAuditLog } from './utils/audit';
 import { threadSummariesOf } from './utils/replyIndexes';
@@ -220,9 +219,13 @@ export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): 
   const allGlobal = due.length > 0 && due.every(d => d.store === 'global');
   const mixed = mixedStores(due);
   if (surface === 'cli') {
-    const bin = getBinaryName();
     const g = allGlobal ? ' -G' : '';
-    return `To fold one: read it with \`${bin} get${g} <key>\`, rewrite the entry to take in what its replies settled, `
+    // --exact on both steps (#341, #305 F133): the recipe reads a listed key
+    // and rewrites it, and both have to name that entry. With an alias of
+    // the key's name a plain `get` shows the alias's entry; with --exact on
+    // the set alone, the set then rewrote the listed one and folded replies
+    // the reader never saw.
+    return `To fold one: read it with \`${getAnyCommand(g)}\`, rewrite the entry to take in what its replies settled, `
       + `then \`${setAnyCommand(g, due.map(d => d.key), ' --fold')}\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
   }
   return allGlobal

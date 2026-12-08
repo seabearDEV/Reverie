@@ -84,7 +84,7 @@ EFFECTIVE USAGE:
 - Write back: when you learn something non-obvious, store it before the session ends.
 - Hand off: at session end, consider \`rvr reply context.next_session "<where things stand>"\` — the next session's \`rvr context\` leads with it as a banner, and it replaces your older note. Each note is a file of its own, so two committers never conflict on it (\`rvr set\` on the key still writes the post, and warns). Ephemeral; treated as stale after 7 days.
 - Audit freshness with \`rvr stale\` after \`rvr context\` when starting a new task. Entries tagged [untracked] or [Nd] are the most suspect — verify versions, URLs, and commands before trusting them.
-- A front-page line tagged "fold due" has replies its entry has not taken in. Read them with \`rvr get <key>\`, rewrite the entry to include what they settled, then \`rvr set <key> <value> --fold\`, which deletes them. \`rvr stale\` lists every thread due.
+- A front-page line tagged "fold due" has replies its entry has not taken in. Read them with \`rvr get --exact <key>\`, rewrite the entry to include what they settled, then \`rvr set --exact <key> <value> --fold\`, which deletes them (\`--exact\`: the key itself, never an alias of that name). \`rvr stale\` lists every thread due.
 - "Open questions" on the front page are keys looked up and missed in two sessions or more on this machine ("(local)"), and \`question\` replies nobody has answered yet. When you learn an answer, write the entry with \`rvr set\`, or reply to the question with \`rvr reply <key> "<answer>"\`.
 
 FIRST SESSION (fresh project):

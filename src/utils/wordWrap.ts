@@ -59,6 +59,17 @@ export function shownValueLines(text: string): string {
   return text.split(/(\r\n|\r|\n)/).map((part, i) => (i % 2 === 0 ? shownValueLine(part) : part)).join('');
 }
 
+/**
+ * #305 F131: shownValueLines for a log row, which prints the text in one
+ * piece: a carriage return on its own breaks the line as a newline does, as
+ * `get` shows it. Printed as it was, it returned the cursor, and what the
+ * value held after it overprinted the row with one of its own. A CRLF stays
+ * as it is.
+ */
+export function shownLogValue(text: string): string {
+  return shownValueLines(text).replace(/\r(?!\n)/g, '\n');
+}
+
 // Matching the ESC control character is the whole point here (ANSI SGR codes).
 // eslint-disable-next-line no-control-regex
 const ANSI_REGEX = /\x1b\[[0-9;]*m/g;

@@ -110,6 +110,9 @@ export function tally(stats, records, spec) {
   stats.worlds = (stats.worlds ?? 0) + 1;
   const irregular = ['project', 'global'].some(s => ['aliases', 'confirm'].some(k => spec.stores[s][k]?.$irregular));
   if (irregular) stats.irregularWorlds = (stats.irregularWorlds ?? 0) + 1;
+  // #305 F128: a list that parses and holds a value that is not `true`; every run that reads it asks.
+  const notTrue = ['project', 'global'].some(s => { const c = spec.stores[s].confirm; return c && !c.$irregular && Object.values(c).some(v => v !== true); });
+  if (notTrue) stats.notTrueWorlds = (stats.notTrueWorlds ?? 0) + 1;
   for (const { inv, res } of records) {
     stats.invocations = (stats.invocations ?? 0) + 1;
     const surface = `${inv.surface}${inv.kind === 'write' ? '-write' : isRead(inv) ? '-read' : ''}`;

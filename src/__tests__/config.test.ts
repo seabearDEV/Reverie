@@ -25,6 +25,8 @@ vi.mock('../utils/paths', () => ({
 }));
 
 const isRecord = (p: unknown) => String(p).endsWith('config.format');
+/** What stat answers for config.json: a regular file (#305 F129: the read looks before it reads), last modified at `mtimeMs`. */
+const fileStat = (mtimeMs: number) => ({ mtimeMs, isFile: () => true, isDirectory: () => false });
 
 /** config.json reads as `texts` in turn (the last one repeats); no #213 migration record exists. */
 function configFile(...texts: string[]): void {
@@ -49,7 +51,7 @@ describe('Config', () => {
     vi.clearAllMocks();
     clearConfigCache();
     console.error = vi.fn();
-    (fs.statSync as Mock).mockReturnValue({ mtimeMs: 1000 });
+    (fs.statSync as Mock).mockReturnValue(fileStat(1000));
   });
 
   afterEach(() => {
@@ -253,7 +255,7 @@ describe('Config', () => {
         configFile(
           JSON.stringify({ colors: true, theme: 'default' })
         );
-        (fs.statSync as Mock).mockReturnValue({ mtimeMs: Date.now() });
+        (fs.statSync as Mock).mockReturnValue(fileStat(Date.now()));
 
         setConfigSetting('theme', theme);
 
@@ -275,7 +277,7 @@ describe('Config', () => {
       configFile(
         JSON.stringify({ colors: false, theme: 'dark' })
       );
-      (fs.statSync as Mock).mockReturnValue({ mtimeMs: 1000 });
+      (fs.statSync as Mock).mockReturnValue(fileStat(1000));
 
       const first = loadConfig();
       const second = loadConfig();
@@ -288,8 +290,9 @@ describe('Config', () => {
     it('re-reads when mtime changes', () => {
       configFile(JSON.stringify({ _format: 2 }), JSON.stringify({ _format: 2, colors: false, theme: 'dark' }));
       (fs.statSync as Mock)
-        .mockReturnValueOnce({ mtimeMs: 1000 })
-        .mockReturnValueOnce({ mtimeMs: 2000 });
+        .mockReturnValueOnce(fileStat(1000))   // the first load: the mtime it caches
+        .mockReturnValueOnce(fileStat(1000))   // and its look before the read (#305 F129)
+        .mockReturnValueOnce(fileStat(2000));  // the second load: the mtime has changed
 
       const first = loadConfig();
       const second = loadConfig();
@@ -300,7 +303,7 @@ describe('Config', () => {
     });
 
     it('updates cache on saveConfig (write-through)', () => {
-      (fs.statSync as Mock).mockReturnValue({ mtimeMs: 2000 });
+      (fs.statSync as Mock).mockReturnValue(fileStat(2000));
 
       saveConfig({ colors: false, theme: 'dark', max_backups: 10 } as Parameters<typeof saveConfig>[0]);
       const loaded = loadConfig();

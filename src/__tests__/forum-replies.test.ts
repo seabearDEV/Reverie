@@ -387,7 +387,7 @@ describe('orphaned threads', () => {
     const r = json(['lint']);
     expect(r.status).toBe(1);
     expect(r.error?.code).toBe('INVALID_INPUT');
-    expect(r.result?.orphanedReplies).toEqual([{ key: 'gone.k', count: 2, fix: expect.stringContaining('rm gone.k') }]);
+    expect(r.result?.orphanedReplies).toEqual([{ key: 'gone.k', count: 2, fix: expect.stringContaining('rm --exact gone.k') }]);
     const t = rvr(['lint']);
     expect(t.status).toBe(1);
     expect(t.stdout).toContain("'gone.k' (2 replies)");
@@ -422,7 +422,7 @@ describe('orphaned threads', () => {
     ok(['reply', 'g.k', 'on the project post']);
     fs.unlinkSync(path.join(proj, '.reverie', 'g.k.json'));
     expect(json(['lint']).result?.orphanedReplies).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'g.k', fix: expect.stringContaining('rm g.k') }),
+      expect.objectContaining({ key: 'g.k', fix: expect.stringContaining('rm --exact g.k') }),
     ]));
     const r = json(['rm', '-f', 'g.k']);
     expect(r.result).toEqual({ key: 'g.k', removed: true, replies: 1, orphaned: true });
@@ -447,7 +447,7 @@ describe('orphaned threads', () => {
     ok(['reply', '-G', 'gg.k', 'x']);
     fs.unlinkSync(path.join(dataDir, 'store', 'gg.k.json'));
     const lint = json(['lint', '-G']);
-    expect(lint.result?.orphanedReplies).toEqual([expect.objectContaining({ key: 'gg.k', fix: expect.stringContaining('rm -G gg.k') })]);
+    expect(lint.result?.orphanedReplies).toEqual([expect.objectContaining({ key: 'gg.k', fix: expect.stringContaining('rm -G --exact gg.k') })]);
     expect(json(['rm', '-G', '-f', 'gg.k']).result).toEqual({ key: 'gg.k', removed: true, replies: 1, orphaned: true });
     expect(listed(globalReplies())).toEqual([]);
   });

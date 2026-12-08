@@ -639,7 +639,8 @@ export function validateImportEntries(obj: Record<string, unknown>, includesEncr
   walk(obj, '');
 
   if (invalid.length > 0) {
-    const list = invalid.map(k => JSON.stringify(k)).join(', ');
+    // #305 F131: jsonName, as every refusal that quotes a name (F106): a key in an import file may hold a C1 control or DEL.
+    const list = invalid.map(k => jsonName(k)).join(', ');
     throw new Error(`Import contains invalid entry keys: ${list}`);
   }
   if (masked.length > 0) {
@@ -685,10 +686,10 @@ export function validateImportAliases(obj: Record<string, unknown>): void {
   if (invalidNames.length > 0 || invalidTargets.length > 0) {
     const parts: string[] = [];
     if (invalidNames.length > 0) {
-      parts.push(`invalid alias names: ${invalidNames.map(k => JSON.stringify(k)).join(', ')}`);
+      parts.push(`invalid alias names: ${invalidNames.map(k => jsonName(k)).join(', ')}`);
     }
     if (invalidTargets.length > 0) {
-      parts.push(`invalid alias targets: ${invalidTargets.map(k => JSON.stringify(k)).join(', ')}`);
+      parts.push(`invalid alias targets: ${invalidTargets.map(k => jsonName(k)).join(', ')}`);
     }
     throw new Error(`Import contains ${parts.join('; ')}`);
   }
@@ -706,7 +707,7 @@ export function validateImportAliases(obj: Record<string, unknown>): void {
 export function validateImportConfirm(obj: Record<string, unknown>): void {
   const invalid = Object.getOwnPropertyNames(obj).filter(k => !isValidEntryKey(k));
   if (invalid.length > 0) {
-    const list = invalid.map(k => JSON.stringify(k)).join(', ');
+    const list = invalid.map(k => jsonName(k)).join(', ');
     throw new Error(`Import contains invalid confirm keys: ${list}`);
   }
   const invalidValues = Object.getOwnPropertyNames(obj).filter(k => obj[k] !== true);

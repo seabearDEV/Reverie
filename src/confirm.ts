@@ -4,7 +4,7 @@ import { debug } from './utils/debug';
 import { getGlobalStoreDirPath } from './utils/paths';
 import { Scope, loadConfirmMap, saveConfirmMap, updateConfirmMap, loadConfirmMapMerged, updateUnderBothLocks, inspectBothStores, hasProjectStore, type LockedStore, type UnifiedData } from './store';
 import { resolveScopeForWrite } from './projectResolution';
-import { StoreUnreadableError, assertSidecarsWritable } from './utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, unreadableSidecars } from './utils/unreadable';
 import { LockTimeoutError } from './utils/fileLock';
 import { entriesOpenedBy, keysOpeningSameEntry, opensEntryFile, storedSpellingOf } from './utils/entryIdentity';
 import { removeFlatKeysUnder } from './utils/objectPath';
@@ -15,6 +15,21 @@ export function loadConfirmKeys(scope?: Scope  ): Record<string, true> {
     return loadConfirmMapMerged();
   }
   return loadConfirmMap(scope);
+}
+
+/**
+ * #305 F134: refuse the export of a confirmation list that cannot be read.
+ * Such a list loads as empty, so the export held no flag and reported
+ * success: a store restored from that file ran every flagged entry unasked.
+ * `scope` as loadConfirmKeys takes it: with none the export merges both
+ * lists, so either one stops it. Called before the export writes anything.
+ */
+export function assertConfirmListsExportable(scope?: Scope): void {
+  const stores = !scope || scope === 'auto' ? ['project', 'global'] : [scope];
+  const lists = stores.flatMap(store => unreadableSidecars(store, ['confirm']));
+  if (lists.length === 0) return;
+  throw new StoreUnreadableError(lists, 'read',
+    'Refusing to export a confirmation list that cannot be read (a store restored from the export would hold none of its flags, and every entry it flags would run unasked)');
 }
 
 /** Replace the list wholesale (reset). A change to the list goes through updateConfirmMap (#254). */

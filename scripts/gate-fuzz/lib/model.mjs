@@ -11,7 +11,10 @@
 //     entry file as a flag in a store a lookup reads (the filesystem's rule,
 //     asked of the filesystem here too).
 //   - An unreadable `_confirm.json` gates every run; an unreadable
-//     `_aliases.json` contributes no aliases.
+//     `_aliases.json` contributes no aliases. A `_confirm.json` holding any
+//     value but `true` is unreadable (#305 F128, owner decision 2026-12-06):
+//     the store writes no other value, so such a file is not one of its
+//     lists. Before that a value that was not `true` was no flag (#241).
 //   - Aliases are one hop, exact name. Default scope layers the project map
 //     over the global one; `-G` (MCP scope "global") reads the global map
 //     only; MCP scope "project" reads the project map only.
@@ -49,8 +52,12 @@ export function isValidEntryKey(key) {
   return true;
 }
 
-/** A sidecar as documented: missing or empty is an empty map; anything that is not a regular file holding a JSON object is unreadable. */
-function readSidecar(file) {
+/**
+ * A sidecar as documented: missing or empty is an empty map; anything that is
+ * not a regular file holding a JSON object is unreadable. So is a
+ * confirmation list (`flagsOnly`) with a value that is not `true` (F128).
+ */
+function readSidecar(file, flagsOnly = false) {
   let st;
   try { st = fs.lstatSync(file); } catch (e) { return e.code === 'ENOENT' ? { map: {} } : { map: {}, irregular: 'stat' }; }
   if (st.isSymbolicLink()) return { map: {}, irregular: 'symlink' };
@@ -60,21 +67,23 @@ function readSidecar(file) {
   if (!raw.trim()) return { map: {} };
   try {
     const parsed = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return { map: parsed };
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return flagsOnly && Object.values(parsed).some(v => v !== true) ? { map: {}, irregular: 'value-not-true' } : { map: parsed };
+    }
   } catch { /* unparseable */ }
   return { map: {}, irregular: 'unparseable' };
 }
 
 function readStore(name, dir) {
   const aliases = readSidecar(path.join(dir, '_aliases.json'));
-  const confirm = readSidecar(path.join(dir, '_confirm.json'));
+  const confirm = readSidecar(path.join(dir, '_confirm.json'), true);
   let names = [];
   try { names = fs.readdirSync(dir).filter(f => f.endsWith('.json') && !f.startsWith('_') && !f.startsWith('.')).map(f => f.slice(0, -5)); } catch { /* no dir */ }
   return {
     name, dir,
     aliases: aliases.irregular ? {} : aliases.map,
     aliasesIrregular: aliases.irregular,
-    flags: confirm.irregular ? [] : Object.keys(confirm.map).filter(k => confirm.map[k] === true),
+    flags: confirm.irregular ? [] : Object.keys(confirm.map),
     confirmIrregular: confirm.irregular,
     names,
   };

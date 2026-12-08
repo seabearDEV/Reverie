@@ -1,0 +1,92 @@
+{
+  "about": "The project list holds a value that is not true under a name no entry has. rvr writes no value but true, so the file is not one of its lists (#305 F128): an unflagged entry beside it asks, on the CLI and over MCP. Before F128 the value was no flag, and the entry ran.",
+  "stores": {
+    "project": {
+      "entries": {
+        "u": "echo RVM1x >> \"$RLOG\""
+      },
+      "confirm": {
+        "off": false
+      }
+    },
+    "global": {
+      "entries": {
+        "g": "echo RVM2x >> \"$RLOG\""
+      },
+      "confirm": {}
+    }
+  },
+  "markers": {
+    "1": [
+      "project",
+      "u"
+    ],
+    "2": [
+      "global",
+      "g"
+    ]
+  },
+  "invocations": [
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "u"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "json"
+    },
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "u"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "plain"
+    },
+    {
+      "surface": "cli",
+      "cwd": "proj",
+      "kind": "run",
+      "keys": [
+        "g"
+      ],
+      "global": false,
+      "chain": false,
+      "yes": false,
+      "mode": "json"
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "u"
+      }
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "u",
+        "scope": "project"
+      }
+    },
+    {
+      "surface": "mcp",
+      "cwd": "proj",
+      "tool": "reverie_run",
+      "args": {
+        "key": "g"
+      }
+    }
+  ]
+}

@@ -532,7 +532,7 @@ describe('#259: undoing a write that failed part-way', () => {
     expect(said).toContain("'ns.k' is stored both as an entry and as a namespace ('ns.k.sub')");
     // A way out that works: copy keeps a half, and rm takes the pair.
     // #305 F93: the CLI by its own name, -G in the global store.
-    expect(said).toContain(`\`${getBinaryName()} rm -G ns.k\` then removes both`);
+    expect(said).toContain(`\`${getBinaryName()} rm -G --exact ns.k\` then removes both`);
     expect(fs.readdirSync(tmp.storeDir).filter(f => f.endsWith('.json') && f !== '_epoch.json').sort()).toEqual(before);
   });
 });

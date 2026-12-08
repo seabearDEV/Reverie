@@ -38,7 +38,7 @@ rvr run commands.deploy      # runs without confirmation
 
 ## Patches
 
-Fixed in **1.4.0** (#241, #264). Only `true` is taken from each list, so a flag in either list gates the key, and nothing in one list can turn the other's flag off.
+Fixed in **1.4.0** (#241, #264). A flag in either list gates the key, so nothing in one list can turn the other's flag off. A list that holds any value but `true` is not read as a list at all: every run asks until the file is repaired (#305 F128).
 
 ## Workarounds
 

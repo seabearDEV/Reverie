@@ -6,7 +6,7 @@ import { jsonName, printableName, quotedName } from './utils/keyCollision';
 import { resolveScopeForWrite, unusedProjectStore } from './projectResolution';
 import { StoreUnreadableError, assertSidecarsWritable, describeUnreadable, listUnreadableFiles, unreadableAliasMap, type UnreadableFile } from './utils/unreadable';
 import { flattenObject, storedKindAt } from './utils/objectPath';
-import { type AliasMap, type NameContext, type NameView, type Resolution, type StoreName, aliasListedIn, aliasTarget, aliasStoresSeen, aliasesPointingAt, aliasesSeen, defaultScopeInProject, readsProjectAliases, referenceContext, resolveName, typedContext, withAlias } from './utils/nameResolver';
+import { type AliasMap, type NameContext, type NameView, type Resolution, type StoreName, aliasListedIn, aliasTarget, aliasStoresSeen, aliasesPointingAt, aliasesSeen, defaultScopeInProject, exactName, readsProjectAliases, referenceContext, resolveName, typedContext, withAlias } from './utils/nameResolver';
 
 /**
  * The resolver's view of the stores as they stand now (utils/nameResolver).
@@ -85,9 +85,13 @@ export function resolveNameNow(ctx: NameContext, written: string): Resolution {
   return resolveName(nameView(), ctx, written, (name, target) => debug(`Alias resolved: "${name}" -> "${target}"`));
 }
 
-/** What a name typed with `scope` (CLI -G, an MCP scope; undefined or 'auto': the default) means. */
-export function resolveTypedName(written: string, scope?: Scope): Resolution {
-  return resolveNameNow(typedContext(scope), written);
+/**
+ * What a name typed with `scope` (CLI -G, an MCP scope; undefined or 'auto':
+ * the default) means. `exact` (#341, the CLI's `--exact`): the key itself,
+ * and no store is read to say so.
+ */
+export function resolveTypedName(written: string, scope?: Scope, exact = false): Resolution {
+  return exact ? exactName(scope, written) : resolveNameNow(typedContext(scope), written);
 }
 
 /** What a `${name}` / `$(name)` in an entry stored in `from` means (#280). */

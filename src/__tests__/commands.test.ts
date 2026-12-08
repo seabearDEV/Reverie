@@ -233,7 +233,8 @@ describe('Commands', () => {
 
     // Mock existsSync to return true (for export/import/config file operations)
     (fs.existsSync as Mock).mockReturnValue(true);
-    (fs.statSync as Mock).mockReturnValue({ mtimeMs: 1000 });
+    // config.json, a regular file (#305 F129: the config read looks before it reads).
+    (fs.statSync as Mock).mockReturnValue({ mtimeMs: 1000, isFile: () => true, isDirectory: () => false });
 
     // Set up store state with default test data
     storeState.entries = {
