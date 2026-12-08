@@ -402,24 +402,28 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
   };
   const EMPTY_UNIFIED = JSON.stringify({ aliases: {}, confirm: {}, entries: {} });
 
-  const REFUSED: [string, Record<string, string>, string[]][] = [
+  // What each is promised of the migration to come (the review of #346, 5):
+  // no flag where no file there holds one, and a unified `data.json` is
+  // migrated alone, whatever the list beside it holds.
+  const NO_FLAG = 'the legacy store is then migrated, with no flag: there is no confirm.json.';
+  const REFUSED: [string, Record<string, string>, string[], string?][] = [
     ['a unified data.json with three empty sections (what a second stage killed between its two renames leaves)', { 'data.json': EMPTY_UNIFIED }, ['data.json']],
-    ['an empty data.json', { 'data.json': '' }, ['data.json']],
-    ['a data.json that holds {}', { 'data.json': '{}' }, ['data.json']],
+    ['an empty data.json', { 'data.json': '' }, ['data.json'], NO_FLAG],
+    ['a data.json that holds {}', { 'data.json': '{}' }, ['data.json'], NO_FLAG],
     ['three files that each hold {}', { 'entries.json': '{}', 'aliases.json': '{}', 'confirm.json': '{}' }, ['entries.json', 'aliases.json', 'confirm.json']],
     ['two lists that hold {}', { 'aliases.json': '{}', 'confirm.json': '{}' }, ['aliases.json', 'confirm.json']],
-    ['the empty unified file and a list beside it', { 'data.json': EMPTY_UNIFIED, 'confirm.json': '{}' }, ['data.json', 'confirm.json']],
+    ['the empty unified file and a list beside it', { 'data.json': EMPTY_UNIFIED, 'confirm.json': '{}' }, ['data.json', 'confirm.json'], 'data.json is then migrated, with its flags, and nothing is taken from confirm.json.'],
     ['a unified file with one flag and nothing else', { 'data.json': JSON.stringify({ aliases: {}, confirm: { 'k.v': true }, entries: {} }) }, ['data.json']],
     ['a legacy store with one flag and nothing else', { 'entries.json': '{}', 'confirm.json': JSON.stringify({ 'k.v': true }) }, ['entries.json', 'confirm.json']],
   ];
-  for (const [what, files, named] of REFUSED) {
+  for (const [what, files, named, then] of REFUSED) {
     it(`${what}: refused`, () => {
       projectEntry();
       seeded();
       writeLegacy(files);
-      refused(rvr(['get', '-G']), named, 'get -G');
-      refused(rvr(['run', 'k.v']), named, 'run k.v');
-      refused(rvr(['set', '-G', 'x', '1']), named, 'set -G x 1');
+      refused(rvr(['get', '-G']), named, 'get -G', undefined, then);
+      refused(rvr(['run', 'k.v']), named, 'run k.v', undefined, then);
+      refused(rvr(['set', '-G', 'x', '1']), named, 'set -G x 1', undefined, then);
       for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
       expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
       expect(fs.existsSync(inStore('x.json')), 'nothing was written into the directory').toBe(false);

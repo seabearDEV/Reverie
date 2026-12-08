@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { CodexData, CodexValue } from './types';
 import {
   getUnifiedDataFilePath,
@@ -24,7 +25,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
-import { LegacyMigrationRefusal, hasLegacyFile, refusalBesideStore, unreadableLegacyFile } from './utils/legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyStagesRun, refusalBesideStore, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -216,6 +217,9 @@ function getGlobalStore(): ScopedStore {
       refuseLegacyMigration();
       let failure: unknown;
       let warning: string | undefined;
+      // What a refusal says of renames from here on (the review of #346, 6):
+      // the stages have a legacy file to rename.
+      if (hasLegacyFile(getDataDirectory())) legacyStagesRun();
       try {
         migrateToUnifiedFile();
       } catch (err) {
@@ -269,7 +273,7 @@ function getGlobalStore(): ScopedStore {
       // is the one these stages made from a unified `data.json` while the
       // older `entries.json`, `aliases.json` or `confirm.json` are still
       // there: the first stage takes the unified file and leaves them.
-      refuseLegacyBesideStore('after-migration');
+      refuseLegacyBesideStore();
       migrationDone = true;
     }
     globalStore = createDirectoryStore(getGlobalStoreDirPath, ensureGlobalStoreDirExists);
@@ -928,8 +932,8 @@ function refuseLegacyMigration(): void {
 }
 
 /** F141's question, asked with the store's lock held (refusalBesideStore). Latched for this call: asking can wait that lock out. */
-function refuseLegacyBesideStore(after?: 'after-migration'): void {
-  const refusal = refusalBesideStore(getDataDirectory(), getGlobalStoreDirPath(), after);
+function refuseLegacyBesideStore(): void {
+  const refusal = refusalBesideStore(getDataDirectory(), getGlobalStoreDirPath());
   if (refusal === undefined) return;
   globalMigrationRefusal = refusal;
   throw refusal;
@@ -968,6 +972,7 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
     const raw = fs.readFileSync(unifiedPath, 'utf8');
     const parsed = legacyObject(unifiedPath, raw);
     if ('entries' in parsed && typeof parsed.entries === 'object') {
+      renameAsideWhatUnifiedHolds(parsed, asFound);
       // Already in new format — return parsed data to prime the store cache
       return {
         data: {
@@ -989,6 +994,7 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
       confirm: readJsonFileOr<Record<string, true>>(getConfirmFilePath()),
     };
     ensureDataDirectoryExists();
+    if (somethingAtStoreDir()) return null;
     assertLegacyFilesAsFound(asFound);
     saveJsonSorted(unifiedPath, unified as unknown as Record<string, unknown>);
     backupOldFile(getAliasFilePath());
@@ -1042,6 +1048,7 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
   };
 
   ensureDataDirectoryExists();
+  if (somethingAtStoreDir()) return null;
   assertLegacyFilesAsFound(asFound);
   saveJsonSorted(unifiedPath, unified as unknown as Record<string, unknown>);
 
@@ -1051,6 +1058,47 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
   if (hasAliases) backupOldFile(aliasPath);
   if (hasConfirm) backupOldFile(confirmPath);
   return null;
+}
+
+/**
+ * The review of #346 (3): the renames a first stage did not get to. Killed
+ * after it wrote the unified file and before it had renamed `entries.json`,
+ * `aliases.json` and `confirm.json` aside, it left them beside that file.
+ * The next command migrated the unified file and was then refused for them,
+ * and so was every command after it until they were moved by hand, at seven
+ * kill points beyond the one F141's rule accepts. Each that holds exactly
+ * what its section of the unified file holds is renamed aside here, as that
+ * stage would have done. One that holds anything else stays where it is, and
+ * the look after the stages refuses for it beside the store.
+ */
+function renameAsideWhatUnifiedHolds(unified: Record<string, unknown>, asFound: readonly string[]): void {
+  const sections: [string, unknown][] = [
+    [path.join(getDataDirectory(), 'entries.json'), unified.entries ?? {}],
+    [getAliasFilePath(), unified.aliases ?? {}],
+    [getConfirmFilePath(), unified.confirm ?? {}],
+  ];
+  const held = sections.filter(([file, section]) => fs.existsSync(file) && isDeepStrictEqual(readJsonFileOr<unknown>(file), section));
+  if (held.length === 0 || somethingAtStoreDir()) return;
+  assertLegacyFilesAsFound(asFound);
+  for (const [file] of held) backupOldFile(file);
+}
+
+/**
+ * Is something at the global store directory's path: a directory, a file, a
+ * link to nothing? Asked with the store's lock held, before the first stage
+ * writes or renames: a directory another command's migration put in place
+ * since this command's look (its own legacy files being a unified
+ * `data.json` and older files that hold something else) had the older files
+ * unified and renamed aside beside it. F141's rule is that nothing is; the
+ * stage does nothing, and the look after the stages refuses.
+ */
+function somethingAtStoreDir(): boolean {
+  try {
+    fs.lstatSync(getGlobalStoreDirPath());
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The four legacy files, in the order the stage reads them. */

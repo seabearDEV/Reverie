@@ -183,6 +183,7 @@ describe('one name resolver', () => {
       'store.ts: current.aliases ×2',                         // the store
       'store.ts: parsed.aliases',                             // the store, loading a legacy file
       'store.ts: sections.aliases ×2',                        // the store, writing an import
+      'store.ts: unified.aliases',                            // the store, migrating: a legacy aliases.json compared with the unified file's section before it is renamed aside (#305 F141), no lookup
       'utils/directoryStore.ts: data.aliases ×5',             // the store's files; the aliases a failed delete puts back (#305 L21)
       'utils/directoryStore.ts: parsed.aliases',              // the store's files, migrating
       'utils/directoryStore.ts: sidecars.aliases',            // whether an import rewrites the alias map, to probe it before its backup (#305 F113), no lookup

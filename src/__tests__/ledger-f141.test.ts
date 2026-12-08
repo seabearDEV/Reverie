@@ -27,6 +27,11 @@
 // And F140's residue (owner, same day): the first stage writes nothing when
 // a legacy file is no longer the one it found.
 //
+// The review of #346 (its findings 1 to 8, on #305 under F141): what the
+// refusal says is true when it is followed, in each layout; a first stage
+// killed after its write is finished by the next command; the first stage
+// writes and renames nothing beside a store directory.
+//
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME and RVR_DATA_DIR; every spawn has a kill timeout.
 
@@ -117,25 +122,40 @@ function lockGoesStale(): void {
 const series = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 const legacy = (files: string[]) => `the legacy store beside it (${files.join(', ')} in ${dataDir}) was not migrated`;
 const THEN = 'the legacy store is then migrated, with its flags.';
+/** Where no file among them holds a flag. */
+const NO_FLAG = 'the legacy store is then migrated, with no flag: there is no confirm.json.';
 const linkTail = () => `the legacy store is migrated, with its flags, once ${at('data.json')} is a regular file that holds the store (it is a symbolic link, and a unified store file is not read through one).`;
-const STOPPED = ' A migration that was stopped before its last step leaves data.json there, and the directory then holds everything that file holds.';
 /** F139's hint, where the lists stand alone and `data.json.backup` is there. */
 const RENAME_BACK = 'No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and data.json.backup is replaced. ';
 
+/** The same hint where `entries.json.backup` is the file of entries, and a unified `data.json.backup` is there to be replaced. */
+const RENAME_ENTRIES_BACK = 'No data.json or entries.json is among them, and entries.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and data.json.backup is replaced. ';
+/** What a unified `data.json.backup` gets where the lists stand alone: it is no file of entries to rename back, and it is replaced. */
+const backupReplaced = () => `No data.json or entries.json is among them, so the store is migrated with no entry, and data.json.backup, which holds a store, is replaced: move it out of ${dataDir} first if it is wanted. `;
+/** What keeping the store costs: said of any store, since nothing compares it with the files. */
+const keepStore = (files: string[]) => `To keep the store that is in ${store()}, move ${series(files)} out of ${dataDir} and run the command again: the store is then read as it is, and what only ${files.length > 1 ? 'those files hold' : 'that file holds'} (an entry, an alias, a flag) is not in it.`;
+const NO_LEGACY_STORE = 'No data.json or entries.json is among them, so there is no legacy store to keep instead.';
+
 /**
- * The refusal beside a directory that holds a store. `stopped`: the legacy
- * file is the unified `data.json` alone. `after`: asked after the command's
- * own migration stages, which may have renamed a file aside.
+ * The refusal beside a directory that holds a store. `after`: asked once the
+ * process has run its migration stages, which may have renamed a file aside.
+ * With the lists alone the other way out is offered only with `hint`, for a
+ * file of entries that was renamed aside.
  */
-function storeRefusal(files: string[], opts: { stopped?: boolean; hint?: string; then?: string; after?: boolean } = {}): string {
-  const other = opts.hint ? `: ${opts.hint}Then move ${store()} aside` : `, move ${store()} aside`;
+function storeRefusal(files: string[], opts: { hint?: string; then?: string; after?: boolean } = {}): string {
+  const then = opts.then ?? THEN;
+  const instead = files.some(name => name === 'data.json' || name === 'entries.json')
+    ? `To keep the legacy store instead, move ${store()} aside and run the command again: ${then}`
+    : opts.hint
+      ? `To keep the legacy store instead: ${opts.hint}Then move ${store()} aside and run the command again: ${then}`
+      : NO_LEGACY_STORE;
   const untouched = opts.after ? 'no legacy file is renamed aside beside one' : 'nothing was renamed or overwritten';
-  return `The global store is not available: the store directory ${store()} holds a store, and ${legacy(files)}. Nothing is migrated into a store directory that exists, and ${untouched}. To keep the store that is in ${store()}, move ${series(files)} out of ${dataDir} and run the command again.${opts.stopped ? STOPPED : ''} To keep the legacy store instead${other} and run the command again: ${opts.then ?? THEN}`;
+  return `The global store is not available: the store directory ${store()} holds a store, and ${legacy(files)}. Nothing is migrated into a store directory that exists, and ${untouched}. ${keepStore(files)} ${instead}`;
 }
 
-/** The refusal beside a directory that holds no entry, alias, flag or reply (F138's, unchanged). */
-function emptyRefusal(files: string[], then = THEN): string {
-  return `The global store is not available: the store directory ${store()} holds no entry, alias or flag, and ${legacy(files)}. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. Remove ${store()} and run the command again: ${then}`;
+/** The refusal beside a directory that holds no entry, alias, flag or reply (F138's). */
+function emptyRefusal(files: string[], then = THEN, hint = ''): string {
+  return `The global store is not available: the store directory ${store()} holds no entry, alias or flag, and ${legacy(files)}. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. ${hint}Remove ${store()} and run the command again: ${then}`;
 }
 
 /** The refusal while the store's lock cannot be taken: up to where the lock's own message begins. */
@@ -217,7 +237,7 @@ describe('#305 F141: a legacy file beside a store that holds data is refused, an
       const held = fs.readdirSync(store()).sort();
       const files = { 'data.json': unified() };
       writeLegacy(files);
-      const message = storeRefusal(['data.json'], { stopped: true });
+      const message = storeRefusal(['data.json']);
 
       for (const args of [['run', 'k.v'], ['run', 'k.v', '-y'], ['run', '-G', 'a.b', '-y'], ['get', '-G'], ['get', 'k.v'], ['set', '-G', 'x', '1'], ['context']]) {
         refusedWith(rvr(args), message, args.join(' '));
@@ -274,7 +294,58 @@ describe('#305 F141: a legacy file beside a store that holds data is refused, an
     expect(aside()).toEqual([]);
   }, 60_000);
 
-  it('the same file, the directory moved aside instead: its flag is migrated, and the entry asks', () => {
+  // The review of #346 (1). "The directory then holds everything that file
+  // holds" was said of any unified `data.json` beside any store. Here the
+  // store is the user's own and holds none of it: with the file moved out,
+  // the entry its list flags ran.
+  it('a unified data.json put beside a store that holds none of it: the message does not say the store holds what the file holds, and says what moving it out costs', () => {
+    projectEntry();
+    ok(['set', '-G', 'mine', 'v']);
+    writeLegacy({ 'data.json': unified() });
+    const r = rvr(['run', 'k.v']);
+    refusedWith(r, storeRefusal(['data.json']), 'run k.v');
+    expect(r.stderr).not.toContain('holds everything');
+    expect(r.stderr).not.toContain('stopped before its last step');
+    expect(r.stderr).toContain(`move data.json out of ${dataDir} and run the command again: the store is then read as it is, and what only that file holds (an entry, an alias, a flag) is not in it.`);
+
+    // As it says: the file moved out, the store is read as it is, and the flag only the file held is not in it.
+    fs.renameSync(at('data.json'), path.join(root, 'data.json'));
+    expect(ok(['get', '-G', 'mine', '-p']).stdout.trim()).toBe('v');
+    expect(rvr(['get', '-G', 'a.b']).status, 'the entry only the file held').toBe(1);
+    expect(ok(['confirm', 'list', '-G']).stdout).not.toContain('k.v');
+  }, 60_000);
+
+  // The review of #346 (2). With the lists alone, "to keep the legacy store
+  // instead" was offered, and with a `data.json.backup` there, renaming it
+  // back first. Every finished migration leaves a unified one: renamed
+  // back, it was migrated alone, the list was refused beside the store it
+  // made, and the same words were printed again.
+  it('a stray confirm.json beside a store a migration made: no legacy store is offered to keep, and nothing is said of renaming the migration\'s own backup back', () => {
+    projectEntry();
+    writeLegacy({ 'data.json': unified() });
+    ok(['get', '-G', 'a.b']);
+    expect(aside()).toEqual(['data.json.backup']);
+    const backup = fs.readFileSync(at('data.json.backup'), 'utf8');
+    const files = { 'confirm.json': JSON.stringify({ 'x.y': true }) };
+    writeLegacy(files);
+
+    for (const args of [['run', 'k.v', '-y'], ['get', '-G']]) {
+      const r = rvr(args);
+      refusedWith(r, storeRefusal(['confirm.json']), args.join(' '));
+      expect(r.stderr, args.join(' ')).not.toContain('rename it back');
+      expect(r.stderr, args.join(' ')).not.toContain('To keep the legacy store instead');
+      expect(r.stderr, args.join(' ')).toEndWith(`${NO_LEGACY_STORE}\n`);
+      expect(fs.readFileSync(at('data.json.backup'), 'utf8'), args.join(' ')).toBe(backup);
+      expect(fs.readFileSync(at('confirm.json'), 'utf8'), args.join(' ')).toBe(files['confirm.json']);
+    }
+
+    // The one way out it gives: the file moved out, and the store asks as before.
+    fs.renameSync(at('confirm.json'), path.join(root, 'confirm.json'));
+    expect(rvr(['run', 'k.v']).stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('the same file, the directory moved aside all the same: its flag is migrated, and the entry asks', () => {
     projectEntry();
     ok(['set', '-G', 'mine', 'v']);
     writeLegacy({ 'confirm.json': JSON.stringify({ 'k.v': true }) });
@@ -321,7 +392,7 @@ describe('#305 F141: a legacy file beside a store that holds data is refused, an
     const out = path.join(root, 'out.json');
     const imp = path.join(root, 'imp-confirm.json');
     fs.writeFileSync(imp, JSON.stringify({ 'z.z': true }));
-    const message = storeRefusal(['data.json'], { stopped: true });
+    const message = storeRefusal(['data.json']);
 
     for (const args of [['data', 'reset', 'all', '-G', '-f'], ['data', 'reset', 'confirm', '-G', '-f'], ['data', 'import', 'confirm', imp, '-G', '-f'], ['data', 'export', 'confirm', '-G', '-o', out], ['data', 'export', 'all', '-G', '-o', out]]) {
       refusedWith(rvr(args), message, args.join(' '));
@@ -345,7 +416,7 @@ describe('#305 F141: a legacy file beside a store that holds data is refused, an
 
       const files = { 'data.json': unified() };
       writeLegacy(files);
-      const message = storeRefusal(['data.json'], { stopped: true });
+      const message = storeRefusal(['data.json']);
       for (const [tool, args] of [['reverie_run', { key: 'k.v' }], ['reverie_run', { key: 'k.v', scope: 'project', force: true }], ['reverie_get', { key: 'mine', scope: 'global' }], ['reverie_set', { key: 'x', value: '1', scope: 'global' }]] as [string, Record<string, unknown>][]) {
         const r = await session.call(tool, args);
         expect(r.isError, tool).toBe(true);
@@ -377,6 +448,33 @@ describe('#305 F141: a legacy file beside a store that holds data is refused, an
       expect(run.content[0].text).toContain('requires confirmation');
       const read = await session.call('reverie_get', { key: 'a.b', scope: 'global' });
       expect(read.content[0].text).toContain('touch');
+      expect(fs.existsSync(ran())).toBe(false);
+    } finally {
+      session.close();
+    }
+  }, 60_000);
+});
+
+describe('#305 F141, the review of #346 (6): a server that migrated when it started does not say nothing was renamed', () => {
+  // An MCP server reads its instructions from the store as it starts, and
+  // so runs the stages then. With a unified `data.json` and an older list
+  // that holds something else, it migrated the first, renamed it aside, and
+  // its first call was told "nothing was renamed or overwritten".
+  it('the first call\'s refusal says what the rule is, and not that nothing was renamed', async () => {
+    projectEntry();
+    writeLegacy({ 'data.json': unified(), 'confirm.json': JSON.stringify({ 'x.y': true }) });
+    const session = await openMcpSession({ cwd: proj, env: env() });
+    try {
+      const r = await session.call('reverie_get', { key: 'a.b', scope: 'global' });
+      expect(fs.existsSync(at('data.json.backup')), 'the server migrated data.json and renamed it aside').toBe(true);
+      expect(r.isError).toBe(true);
+      const text = r.content.map(c => c.text).join('\n');
+      expect(text).toStartWith(storeRefusal(['confirm.json'], { after: true }));
+      expect(text).not.toContain('nothing was renamed or overwritten');
+      expect(text).not.toContain('Nothing was renamed or overwritten');
+      // And on every call after it.
+      const again = await session.call('reverie_run', { key: 'k.v' });
+      expect(again.content.map(c => c.text).join('\n')).toStartWith(storeRefusal(['confirm.json'], { after: true }));
       expect(fs.existsSync(ran())).toBe(false);
     } finally {
       session.close();
@@ -501,7 +599,7 @@ describe('#305 F141: a migration between its last two renames', () => {
     // Ten seconds on the dead command's lock is cleared, and the refusal says what to do.
     lockGoesStale();
     const r = rvr(['get', '-G']);
-    refusedWith(r, storeRefusal(['data.json'], { stopped: true }), 'the lock stale');
+    refusedWith(r, storeRefusal(['data.json']), 'the lock stale');
     expect(r.stderr).not.toContain(`Remove ${store()}`);
     expect(r.stderr).not.toContain('remove');
     expectUntouched(files, 'the lock stale');
@@ -561,18 +659,32 @@ describe('#305 F141: a migration between its last two renames', () => {
   // In 1 of 26 texts kept from real runs the legacy file was gone between
   // the check and the message, which listed the files again: it named none
   // ("( in <dir>)") and carried F139's hint to rename `data.json.backup`
-  // back. The files are listed once, with the lock held.
-  it('a legacy file gone while the directory is read: the refusal names the file it found, and gives no hint for a file it did not list', () => {
+  // back. The files are listed once, with the lock held, and looked for
+  // once more when the directory has been read: with none left there is
+  // nothing to refuse for. "Remove <store>" was said here of the directory
+  // the next command reads as the store.
+  it('a legacy file gone while the directory is read: the command is answered, and is not told to remove the store', () => {
     seeded();
     writeLegacy({ 'data.json': EMPTY_UNIFIED });
     const r = rvr(['get', '-G'], { file: path.join('store', '_confirm.json'), at: 'store-look', change: 'second-stage-ends' });
     expect(fs.existsSync(at('data.json')), 'the preload renamed the file aside').toBe(false);
     expect(fs.existsSync(at('data.json.backup'))).toBe(true);
-    refusedWith(r, emptyRefusal(['data.json']), 'get -G');
-    expect(r.stderr).not.toContain('( in ');
-    expect(r.stderr).not.toContain('rename it back');
-    // The next command finds no legacy file, and answers.
-    ok(['get', '-G']);
+    expect(r.status, r.all).toBe(0);
+    expect(r.all).not.toContain('The global store is not available');
+    expect(r.all).not.toContain('Remove');
+    ok(['set', '-G', 'x', '1']);
+    expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
+  }, 60_000);
+
+  // The same moment beside a store that holds data: answered from it.
+  it('the same beside a store that holds data: the command is answered from the store', () => {
+    projectEntry();
+    stoppedBeforeItsLastRename();
+    // The alias map is the first name in it that shows a store.
+    const r = rvr(['get', '-G', 'a.b'], { file: path.join('store', '_aliases.json'), at: 'store-look', change: 'second-stage-ends' });
+    expect(fs.existsSync(at('data.json')), `the preload renamed the file aside: ${r.all}`).toBe(false);
+    expect(r.status, r.all).toBe(0);
+    expect(r.stdout).toContain('touch');
   }, 60_000);
 });
 
@@ -624,14 +736,226 @@ describe('#305 F141: a store directory that is there only after the command\'s f
 
     const r = rvr(['run', 'k.v'], { file: 'data.json', at: 'migration', change: 'store-in-place' });
     expect(fs.existsSync(store()), `the preload put the directory in place: ${r.all}`).toBe(true);
-    refusedWith(r, storeRefusal(['data.json'], { stopped: true, after: true }), 'run k.v');
+    refusedWith(r, storeRefusal(['data.json'], { after: true }), 'run k.v');
     expectUntouched(files, 'run k.v');
 
-    refusedWith(rvr(['get', '-G']), storeRefusal(['data.json'], { stopped: true }), 'the next command');
+    refusedWith(rvr(['get', '-G']), storeRefusal(['data.json']), 'the next command');
     expectUntouched(files, 'the next command');
     fs.renameSync(at('data.json'), path.join(root, 'data.json'));
     expect(rvr(['run', 'k.v']).stderr).toContain('requires confirmation');
     expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  /** A store a migration made, set beside the data directory for the preload to put in place (`store-in-place`). */
+  function storeMadeElsewhere(): void {
+    fs.writeFileSync(at('data.json'), unified());
+    ok(['get', '-G']);
+    fs.renameSync(store(), path.join(root, 'store-made'));
+    fs.rmSync(at('data.json.backup'));
+  }
+
+  // The first stage unified the files and renamed them aside whatever was
+  // at the store's path by then. A second command gets a directory there
+  // without a stale lock: it migrates a unified `data.json` and is refused
+  // for older files beside it, while this one waits for the lock.
+  for (const [layout, make, list] of [
+    ['the three files from before data.json', threeFiles, 'confirm.json'],
+    ['a data.json of entries only, with its lists', entriesOnly, 'aliases.json'],
+  ] as [string, () => Record<string, string>, string][]) {
+    it(`${layout}, a directory put in place before the first stage writes: nothing is written or renamed aside, and the command is refused`, () => {
+      projectEntry();
+      storeMadeElsewhere();
+      const files = make();
+      writeLegacy(files);
+      const names = LEGACY.filter(n => n in files);
+
+      const r = rvr(['run', 'k.v'], { file: list, at: 'migration', change: 'store-in-place' });
+      expect(fs.existsSync(store()), `the preload put the directory in place: ${r.all}`).toBe(true);
+      refusedWith(r, storeRefusal(names, { after: true }), 'run k.v');
+      expectUntouched(files, 'run k.v');
+      refusedWith(rvr(['get', '-G']), storeRefusal(names), 'the next command');
+      expectUntouched(files, 'the next command');
+    }, 60_000);
+  }
+});
+
+describe('#305 F141, the review of #346 (3): a first stage killed after its write is finished by the next command', () => {
+  // The first stage writes the unified file and then renames the files it
+  // came from aside. Killed in between, it left them beside the unified
+  // file: the next command migrated that file and was refused for them, and
+  // so was every command after it. The states are a real first stage's: a
+  // whole migration, with the files it had not yet renamed put back.
+  /** Migrated, then as the first stage had left it with `left` not yet renamed aside. */
+  function killedAfterItsWrite(files: Record<string, string>, left: string[]): void {
+    writeLegacy(files);
+    ok(['get', '-G']);
+    fs.rmSync(store(), { recursive: true });
+    fs.renameSync(at('data.json.backup'), at('data.json'));
+    for (const name of left) fs.renameSync(at(`${name}.backup`), at(name));
+    expect(fs.readdirSync(dataDir).filter(n => LEGACY.includes(n)).sort()).toEqual(['data.json', ...left].sort());
+  }
+
+  const KILLED: [string, () => Record<string, string>, string[]][] = [
+    ['the three files, killed before the first rename', threeFiles, ['entries.json', 'aliases.json', 'confirm.json']],
+    ['the three files, killed before the second', threeFiles, ['aliases.json', 'confirm.json']],
+    ['the three files, killed before the last', threeFiles, ['confirm.json']],
+    ['a data.json of entries only, killed before the first rename', entriesOnly, ['aliases.json', 'confirm.json']],
+    ['a data.json of entries only, killed before the last', entriesOnly, ['confirm.json']],
+  ];
+  for (const [what, make, left] of KILLED) {
+    it(`${what}: the next command renames aside what the unified file holds, migrates, and asks`, () => {
+      projectEntry();
+      killedAfterItsWrite(make(), left);
+      const asked = rvr(['run', 'k.v']);
+      expect(asked.status, asked.all).toBe(1);
+      expect(asked.stderr).toContain('requires confirmation');
+      expect(asked.all).not.toContain('The global store is not available');
+      expectMigrates(['data.json', ...left]);
+    }, 60_000);
+  }
+
+  // Only what the unified file holds: a list that holds anything else is
+  // not renamed aside, and the command is refused for it beside the store.
+  for (const [what, change] of [
+    ['one flag more', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true, 'k.v': true, 'x.y': true }))],
+    ['one flag fewer', () => fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true }))],
+    ['no flag', () => fs.writeFileSync(at('confirm.json'), '')],
+  ] as [string, () => void][]) {
+    it(`a confirm.json that holds ${what} than the unified file: it stays, and the command is refused for it`, () => {
+      projectEntry();
+      killedAfterItsWrite(threeFiles(), ['aliases.json', 'confirm.json']);
+      change();
+      const bytes = fs.readFileSync(at('confirm.json'), 'utf8');
+
+      // The stage that was killed had renamed `entries.json` aside: F139's hint names it.
+      const r = rvr(['run', 'k.v']);
+      refusedWith(r, storeRefusal(['confirm.json'], { after: true, hint: RENAME_ENTRIES_BACK }), 'run k.v');
+      expect(fs.readFileSync(at('confirm.json'), 'utf8'), 'the list that differs is as it was').toBe(bytes);
+      expect(fs.existsSync(at('aliases.json')), 'the list the unified file holds is renamed aside').toBe(false);
+      expect(fs.existsSync(at('confirm.json.backup'))).toBe(false);
+      expect(fs.existsSync(ran())).toBe(false);
+    }, 60_000);
+  }
+
+  it('a directory put in place before those renames: none is made, and the command is refused for every file', () => {
+    projectEntry();
+    killedAfterItsWrite(threeFiles(), ['aliases.json', 'confirm.json']);
+    fs.rmSync(at('entries.json.backup'));
+    const files = Object.fromEntries(['data.json', 'aliases.json', 'confirm.json'].map(name => [name, fs.readFileSync(at(name), 'utf8')]));
+    // A store of the same content, as another command's second stage puts it in place.
+    fs.mkdirSync(path.join(root, 'other'));
+    fs.cpSync(dataDir, path.join(root, 'other', 'data'), { recursive: true });
+    const elsewhere = { ...env(), RVR_DATA_DIR: path.join(root, 'other', 'data') };
+    expect(spawnSync('bun', [CLI, 'get', '-G'], { cwd: proj, env: elsewhere, input: '', timeout: KILL_MS, killSignal: 'SIGKILL' }).status).toBe(0);
+    fs.renameSync(path.join(root, 'other', 'data', 'store'), path.join(root, 'store-made'));
+
+    const r = rvr(['run', 'k.v'], { file: 'data.json', at: 'migration', change: 'store-in-place' });
+    expect(fs.existsSync(store()), `the preload put the directory in place: ${r.all}`).toBe(true);
+    refusedWith(r, storeRefusal(['data.json', 'aliases.json', 'confirm.json'], { after: true, then: 'data.json is then migrated, with its flags, and nothing is taken from aliases.json and confirm.json.' }), 'run k.v');
+    expectUntouched(files, 'run k.v');
+  }, 60_000);
+});
+
+describe('#305 F141, the review of #346 (5): what the refusal promises of the next migration is what each layout gets', () => {
+  // "Then migrated, with its flags" was said of every layout. With a
+  // `data.json` and an `entries.json` the first stage takes the first and
+  // renames the lists aside; the refusal for `entries.json` then promised
+  // its flags, and with the directory moved aside it was migrated with
+  // none: the entry the list had flagged ran.
+  it('a data.json of entries only and an entries.json: the second is named as left out, and then promised no flag', () => {
+    projectEntry();
+    const ranToo = path.join(root, 'ran-c');
+    const files = { 'data.json': threeFiles()['entries.json'], 'entries.json': JSON.stringify({ c: `touch ${ranToo}` }), 'aliases.json': '{}', 'confirm.json': JSON.stringify({ 'a.b': true, c: true }) };
+    writeLegacy(files);
+    fs.mkdirSync(store());
+    const all = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
+    refusedWith(rvr(['run', '-G', 'c']), emptyRefusal(all, 'the legacy store is then migrated, with its flags, and nothing is taken from entries.json.'), 'beside an empty directory');
+    expectUntouched(files, 'beside an empty directory');
+
+    // The directory removed: data.json is migrated with the lists, and the command is refused for entries.json.
+    fs.rmSync(store(), { recursive: true });
+    const noFlag = 'the legacy store is then migrated, with no flag: there is no confirm.json (confirm.json.backup is there).';
+    refusedWith(rvr(['run', '-G', 'c']), storeRefusal(['entries.json'], { after: true, then: noFlag }), 'the first command');
+    refusedWith(rvr(['run', '-G', 'c']), storeRefusal(['entries.json'], { then: noFlag }), 'the next command');
+    expect(fs.readFileSync(at('entries.json'), 'utf8')).toBe(files['entries.json']);
+    expect(fs.existsSync(ranToo), 'nothing ran').toBe(false);
+
+    // To keep the store: the file moved out. The flag the list held for its entry is in the store.
+    fs.renameSync(at('entries.json'), path.join(root, 'entries.json'));
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, c: true });
+    expect(rvr(['run', '-G', 'a.b']).stderr).toContain('requires confirmation');
+  }, 60_000);
+
+  it('a unified data.json and older files that hold something else, beside an empty directory: the older files are named as left out', () => {
+    projectEntry();
+    const files = { 'data.json': unified(), 'entries.json': JSON.stringify({ old: 'entry' }), 'confirm.json': JSON.stringify({ 'x.y': true }) };
+    writeLegacy(files);
+    fs.mkdirSync(store());
+    refusedWith(rvr(['get', '-G']), emptyRefusal(['data.json', 'entries.json', 'confirm.json'], 'data.json is then migrated, with its flags, and nothing is taken from entries.json and confirm.json.'), 'get -G');
+    expectUntouched(files);
+  }, 60_000);
+
+  for (const [what, files] of [
+    ['an entries.json alone', () => ({ 'entries.json': threeFiles()['entries.json'] })],
+    ['a data.json of entries only, alone', () => ({ 'data.json': threeFiles()['entries.json'] })],
+    ['an entries.json and its aliases', () => ({ 'entries.json': threeFiles()['entries.json'], 'aliases.json': threeFiles()['aliases.json'] })],
+  ] as [string, () => Record<string, string>][]) {
+    it(`${what}, beside an empty directory: no flag is promised, and none is migrated`, () => {
+      const made = files();
+      writeLegacy(made);
+      fs.mkdirSync(store());
+      refusedWith(rvr(['get', '-G']), emptyRefusal(LEGACY.filter(n => n in made), NO_FLAG), 'get -G');
+      fs.rmSync(store(), { recursive: true });
+      expect(ok(['get', '-G', 'a.b']).stdout).toContain('touch');
+      expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({});
+    }, 60_000);
+  }
+});
+
+describe('#305 F141, the review of #346 (2): a data.json.backup that holds a unified store is no file of entries to rename back', () => {
+  // Beside an empty directory, or one that cannot be listed, the lists
+  // alone and the backup a finished migration left. "Rename it back first"
+  // led to a migration of that backup alone and to the same words again.
+  // The migration the message asks for replaces it, and that is still said.
+  for (const [what, make, refusal, clear] of [
+    ['an empty directory', () => fs.mkdirSync(store()), () => emptyRefusal(['aliases.json', 'confirm.json'], THEN, backupReplaced()).split(' holds no entry')[1], () => fs.rmSync(store(), { recursive: true })],
+    ['a regular file in the directory\'s place', () => fs.writeFileSync(store(), 'not a directory\n'),
+      () => `), and ${legacy(['aliases.json', 'confirm.json'])}. Nothing was renamed or overwritten. ${backupReplaced()}Make ${store()} a directory that can be read, or move it aside, and run the command again.\n`,
+      () => fs.rmSync(store())],
+  ] as [string, () => void, () => string, () => void][]) {
+    it(`${what}: the message says the backup is replaced, and not to rename it back; followed, the lists are migrated and the backup moved out is whole`, () => {
+      projectEntry();
+      const files = { 'aliases.json': threeFiles()['aliases.json'], 'confirm.json': threeFiles()['confirm.json'] };
+      writeLegacy(files);
+      fs.writeFileSync(at('data.json.backup'), unified());
+      make();
+      for (const args of [['get', '-G'], ['run', 'k.v']]) {
+        const r = rvr(args);
+        expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
+        expect(r.stderr, args.join(' ')).toContain(`✗ The global store is not available: the store directory ${store()} `);
+        expect(r.stderr, args.join(' ')).toContain(refusal());
+        expect(r.stderr, args.join(' ')).not.toContain('rename it back');
+        expect(fs.readFileSync(at('data.json.backup'), 'utf8'), args.join(' ')).toBe(unified());
+      }
+
+      // As the message says: the backup moved out first, then the directory out of the way.
+      fs.renameSync(at('data.json.backup'), path.join(root, 'data.json.backup'));
+      clear();
+      const asked = rvr(['run', 'k.v']);
+      expect(asked.stderr, asked.all).toContain('requires confirmation');
+      expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+      expect(fs.readFileSync(path.join(root, 'data.json.backup'), 'utf8')).toBe(unified());
+      expect(fs.existsSync(ran())).toBe(false);
+    }, 60_000);
+  }
+
+  it('entries.json.backup beside it: that one is named to rename back, and the unified backup only as replaced', () => {
+    const files = { 'confirm.json': threeFiles()['confirm.json'] };
+    writeLegacy(files);
+    fs.writeFileSync(at('data.json.backup'), unified());
+    fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
+    fs.mkdirSync(store());
+    refusedWith(rvr(['get', '-G']), emptyRefusal(['confirm.json'], THEN, RENAME_ENTRIES_BACK), 'get -G');
   }, 60_000);
 });
 
@@ -684,6 +1008,27 @@ describe('#305 F141: the refusal\'s last words hold for a data.json that is a li
     fs.rmSync(store(), { recursive: true });
     expectMigrates(['data.json', 'aliases.json', 'confirm.json']);
     expect(fs.readFileSync(target, 'utf8'), 'the link\'s target is as it was').toBe(threeFiles()['entries.json']);
+  }, 60_000);
+});
+
+describe('#305 F141, the review of #346 (8): a data.json link to an empty file', () => {
+  // The first stage reads an empty file as an empty object, takes the link
+  // for a `data.json` of entries only, and writes the unified file in its
+  // place. The refusal took it for a unified file behind a link.
+  it('beside an empty directory: "then migrated" is said, not that the link has to become a file, and it is so', () => {
+    projectEntry();
+    fs.mkdirSync(store());
+    const target = path.join(root, 'kept-elsewhere.json');
+    fs.writeFileSync(target, '');
+    fs.symlinkSync(target, at('data.json'));
+    writeLegacy({ 'confirm.json': threeFiles()['confirm.json'] });
+    refusedWith(rvr(['run', 'k.v']), emptyRefusal(['data.json', 'confirm.json']), 'run k.v');
+
+    fs.rmSync(store(), { recursive: true });
+    const asked = rvr(['run', 'k.v']);
+    expect(asked.stderr, asked.all).toContain('requires confirmation');
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+    expect(fs.readFileSync(target, 'utf8'), 'the link\'s target is as it was').toBe('');
   }, 60_000);
 });
 
@@ -755,6 +1100,56 @@ describe('#305 F140, what its lock left: the first stage writes nothing over a s
         expectMigrates(['data.json']);
       }, 60_000);
     }
+  }
+
+  // The review of #346 (4): a guard that looked at `data.json` alone, at
+  // sizes alone or at inodes alone passed every test above, where the other
+  // command's first stage always writes `data.json`. Here another program
+  // rewrites a list this stage has read, in place and at the same length:
+  // only when it was written tells.
+  it('a list rewritten in place, at the same length, after this stage read it: the stage writes nothing, and the next command migrates what is there', () => {
+    projectEntry();
+    const files = threeFiles();
+    writeLegacy(files);
+    const r = rvr(['run', 'k.v'], { file: 'confirm.json', at: 'migration', change: 'aliases-rewritten' });
+    const rewritten = files['aliases.json'].replace('a.b', 'a.c');
+    expect(fs.readFileSync(at('aliases.json'), 'utf8'), `the preload rewrote the list: ${r.all}`).toBe(rewritten);
+    expect(rewritten.length).toBe(files['aliases.json'].length);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`${at('aliases.json')} changed while the legacy store was being read`);
+    expect(fs.existsSync(at('data.json')), 'no unified file was written').toBe(false);
+    expect(aside()).toEqual([]);
+    expect(fs.existsSync(store())).toBe(false);
+
+    const asked = rvr(['run', 'k.v']);
+    expect(asked.stderr, asked.all).toContain('requires confirmation');
+    expect(JSON.parse(fs.readFileSync(inStore('_aliases.json'), 'utf8')), 'the list as the other program left it').toEqual({ al: 'a.c' });
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  // The case the changelog describes: the second command migrated the store
+  // whole (a real command, started by the preload once it has removed this
+  // command's lock, as a command that finds it stale does). This stage
+  // writes nothing beside the store that command made, and the command is
+  // answered from it.
+  for (const [layout, make] of [
+    ['the three files from before data.json', threeFiles],
+    ['a data.json of entries only, with its lists', entriesOnly],
+  ] as [string, () => Record<string, string>][]) {
+    it(`${layout}: migrated whole by a second command before this stage's read of confirm.json, the stage writes nothing and the command asks`, () => {
+      projectEntry();
+      writeLegacy(make());
+      const r = rvr(['run', 'k.v'], { file: 'confirm.json', at: 'migration', change: 'migrated-whole' });
+      expect(r.status, r.all).toBe(1);
+      expect(r.stderr, r.all).toContain('requires confirmation');
+      expect(r.all).not.toContain('The global store is not available');
+      expect(fs.existsSync(at('data.json')), 'no unified file was written beside the store').toBe(false);
+      const backup = JSON.parse(fs.readFileSync(at('data.json.backup'), 'utf8')) as { aliases: unknown; confirm: unknown };
+      expect(backup.confirm, 'the other command\'s backup is as it left it').toEqual({ 'a.b': true, 'k.v': true });
+      expect(backup.aliases).toEqual({ al: 'a.b' });
+      expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+      expect(fs.existsSync(ran())).toBe(false);
+    }, 60_000);
   }
 
   it('a healthy migration of each layout is unchanged', () => {

@@ -34,6 +34,12 @@
 //   store directory is put in place by one rename, the unified `data.json`
 //   still beside it. The directory is the test's own, made by a migration:
 //   `store-made`, beside the data directory.
+// - `migrated-whole`: what a second command does that finds this one's lock
+//   stale. The lock is removed, and a real command (this build, no preload)
+//   migrates the legacy store whole before this one goes on.
+// - `aliases-rewritten`: `aliases.json`, which the first stage reads before
+//   the lists that follow it, is rewritten in place at the same length.
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -107,6 +113,15 @@ function firstStage(): void {
     fs.renameSync(path.join(dataDir, 'data.json'), path.join(dataDir, 'data.json.backup'));
   } else if (change === 'store-in-place') {
     fs.renameSync(path.join(path.dirname(dataDir), 'store-made'), path.join(dataDir, 'store'));
+  } else if (change === 'migrated-whole') {
+    fs.rmSync(path.join(dataDir, 'store.lock'));
+    const env = { ...process.env };
+    for (const name of ['LEGACY_CHANGE_FILE', 'LEGACY_CHANGE_AT', 'LEGACY_CHANGE']) delete env[name];
+    const other = spawnSync(process.execPath, [process.argv[1], 'get', '-G'], { env, input: '', timeout: 8000, killSignal: 'SIGKILL' });
+    if (other.status !== 0) throw new Error(`legacyFileChanges: the second command did not migrate: ${other.stderr.toString()}`);
+  } else if (change === 'aliases-rewritten') {
+    const list = path.join(dataDir, 'aliases.json');
+    fs.writeFileSync(list, (read(list, 'utf8') as string).replace('a.b', 'a.c'));
   } else {
     throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change}`);
   }

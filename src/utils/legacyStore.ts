@@ -56,9 +56,9 @@ export interface LegacyBesideStore {
   /** What kept the store's lock from being taken, when it was not: nothing was looked at under it. */
   lock?: Error;
   /**
-   * Asked after this command's own migration stages, of what they found or
-   * left: the refusal then says nothing of what was renamed, since a stage
-   * may have renamed a file aside before the directory was there.
+   * Asked once this process has run its migration stages (legacyStagesRun):
+   * the refusal then says nothing of what was renamed, since a stage may
+   * have renamed a file aside before the directory was there.
    */
   after?: true;
 }
@@ -124,27 +124,38 @@ function besideStoreMessage(found: LegacyBesideStore): string {
     return `The global store is not available: legacy store files (${files}) are beside the store directory ${storeDir}, and the store's lock could not be taken, so it is not known whether a migration is finishing there. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} ${untouched}`;
   }
   const legacy = `the legacy store beside it (${files}) was not migrated`;
-  const hint = entriesAsideHint(dataDir, present);
+  const aside = entriesAside(dataDir, present);
   if (found.unlisted !== undefined) {
     // O1 of that pass: this said nothing of a `data.json.backup` that holds
     // the entries, and with the directory moved aside the migration replaced it.
-    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.`;
+    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${aside.hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.`;
   }
-  const then = thenMigrated(dataDir);
+  const then = thenMigrated(dataDir, present);
   if (found.store) {
-    // A migration stopped between its last two renames leaves the unified
-    // file beside the directory it filled (owner, 2026-12-07: one manual step).
-    const stopped = present.length === 1 && holdsUnifiedStore(path.join(dataDir, 'data.json'))
-      ? ' A migration that was stopped before its last step leaves data.json there, and the directory then holds everything that file holds.'
-      : '';
-    const other = hint ? `: ${hint}Then move ${storeDir} aside` : `, move ${storeDir} aside`;
-    return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. ${rule} To keep the store that is in ${storeDir}, move ${series(present)} out of ${dataDir} and run the command again.${stopped} To keep the legacy store instead${other} and run the command again: ${then}`;
+    // The review of #346 (1): this said that after a migration stopped
+    // before its last step "the directory then holds everything that file
+    // holds", of any unified `data.json` beside any store. Nothing compares
+    // the two, and where the file had been put beside a store of the user's
+    // the entry its list flags ran once the file was moved out. It says
+    // what moving the files out costs, which is true either way.
+    const keep = `To keep the store that is in ${storeDir}, move ${series(present)} out of ${dataDir} and run the command again: the store is then read as it is, and what only ${present.length > 1 ? 'those files hold' : 'that file holds'} (an entry, an alias, a flag) is not in it.`;
+    // The same review (2): with the lists alone there is no legacy store to
+    // keep in the directory's place unless a file of entries was renamed
+    // aside. Moving the directory aside was offered all the same, and with a
+    // unified `data.json.backup` renamed back first it came round to this
+    // refusal again.
+    const instead = present.some(name => ENTRY_FILES.includes(name))
+      ? `To keep the legacy store instead, move ${storeDir} aside and run the command again: ${then}`
+      : aside.back
+        ? `To keep the legacy store instead: ${aside.hint}Then move ${storeDir} aside and run the command again: ${then}`
+        : 'No data.json or entries.json is among them, so there is no legacy store to keep instead.';
+    return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. ${rule} ${keep} ${instead}`;
   }
   // What is in the directory that `rvr` did not put there is named, and is
   // moved aside, not removed: a `.git`, a file of the user's own.
   const holds = found.others ? ` that can be read (it holds ${listed(found.others)})` : '';
   const wayOut = found.others ? `Move ${storeDir} aside, or remove it if nothing in it is wanted,` : `Remove ${storeDir}`;
-  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${hint}${wayOut} and run the command again: ${then}`;
+  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${aside.hint}${wayOut} and run the command again: ${then}`;
 }
 
 /**
@@ -157,16 +168,26 @@ function besideStoreMessage(found: LegacyBesideStore): string {
  * that is a symbolic link, whose target reads or not: the second stage reads
  * no store file through a link. One that holds entries only is rewritten in
  * place by the first stage, as a file.
+ * The review of #346 (5): it promised "with its flags" of files that hold
+ * none, and of every file where one is left out. With a `data.json` and an
+ * `entries.json` the first stage takes the first; a unified `data.json` is
+ * migrated alone. What is left out is named, and no flag is promised where
+ * no file there holds one.
  */
-function thenMigrated(dataDir: string): string {
+function thenMigrated(dataDir: string, present: readonly string[]): string {
   const unified = path.join(dataDir, 'data.json');
   if (isSymbolicLink(unified) && !holdsEntriesOnly(unified)) {
     return `the legacy store is migrated, with its flags, once ${unified} is a regular file that holds the store (it is a symbolic link, and a unified store file is not read through one).`;
   }
   const unreadable = unreadableLegacyFile(dataDir);
-  return unreadable === undefined
-    ? 'the legacy store is then migrated, with its flags.'
-    : `the legacy store is migrated, with its flags, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
+  if (unreadable !== undefined) return `the legacy store is migrated, with its flags, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
+  const alone = present.includes('data.json') && !holdsEntriesOnly(unified);
+  const left = present.filter(name => name !== 'data.json' && (alone || (name === 'entries.json' && present.includes('data.json'))));
+  const flags = alone || present.includes('confirm.json')
+    ? 'with its flags'
+    : `with no flag: there is no confirm.json${fs.existsSync(path.join(dataDir, 'confirm.json.backup')) ? ' (confirm.json.backup is there)' : ''}`;
+  if (left.length === 0) return `the legacy store is then migrated, ${flags}.`;
+  return `${alone ? 'data.json' : 'the legacy store'} is then migrated, ${flags}, and nothing is taken from ${series(left)}.`;
 }
 
 /** Does `file`, followed if it is a link, read as a JSON object that the first stage takes for entries alone (no `entries` section)? */
@@ -175,9 +196,8 @@ function holdsEntriesOnly(file: string): boolean {
   return data !== undefined && !isUnified(data);
 }
 
-/** Is `file` a regular file, no link, that reads as a unified store: what the second stage migrates? */
-function holdsUnifiedStore(file: string): boolean {
-  if (isSymbolicLink(file)) return false;
+/** Does `file`, followed if it is a link, read as a unified store? */
+function holdsUnified(file: string): boolean {
   const data = jsonObjectIn(file);
   return data !== undefined && isUnified(data);
 }
@@ -187,11 +207,17 @@ function isUnified(data: Record<string, unknown>): boolean {
   return 'entries' in data && typeof data.entries === 'object';
 }
 
-/** The JSON object a regular file holds; undefined for anything else. No FIFO is opened. */
+/**
+ * The JSON object a regular file holds; undefined for anything else. No FIFO
+ * is opened. An empty file holds an empty object, as the first stage reads
+ * it (the review of #346, 8: a `data.json` link to one got the link's tail).
+ */
 function jsonObjectIn(file: string): Record<string, unknown> | undefined {
   try {
     if (!fs.statSync(file).isFile()) return undefined;
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    if (!text.trim()) return {};
+    const parsed: unknown = JSON.parse(text);
     return isPlainObject(parsed) ? parsed : undefined;
   } catch {
     return undefined;
@@ -213,21 +239,34 @@ function listed(names: readonly string[]): string {
 const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
 
 /**
- * #305 F139: what to do first when the legacy files beside the empty store
+ * #305 F139: what to do first when the legacy files beside the store
  * directory are the lists alone and a file of entries was renamed aside. A
  * migration whose first stage failed left that (1.3.0, on a `data.json` that
  * holds entries only): `data.json.backup` is the only copy of the entries,
  * and the migration this message asks for would go on without them and
- * replace that file with its own. Empty when there is nothing to say.
+ * replace that file with its own. `hint` is empty when there is nothing to
+ * say; `back` says whether it names a file to rename back.
+ *
+ * The review of #346 (2): a `data.json.backup` that holds a unified store is
+ * what every finished migration leaves, and it was named as one to rename
+ * back. Renamed back it is migrated alone, the lists are refused beside the
+ * store it makes, and the same hint was given again. It is no file of
+ * entries to rename back; that the migration replaces it is still said.
  */
-function entriesAsideHint(dataDir: string, present: readonly string[]): string {
-  if (present.some(name => ENTRY_FILES.includes(name))) return '';
-  const aside = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
-  if (aside.length === 0) return '';
-  const [are, one] = aside.length > 1 ? ['are', 'one'] : ['is', 'it'];
+function entriesAside(dataDir: string, present: readonly string[]): { hint: string; back: boolean } {
+  if (present.some(name => ENTRY_FILES.includes(name))) return { hint: '', back: false };
+  const there = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
   // Only `data.json.backup` is replaced: the second stage renames the unified file it migrated over it.
-  const replaced = aside.includes('data.json.backup') ? ', and data.json.backup is replaced' : '';
-  return `No data.json or entries.json is among them, and ${aside.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced}. `;
+  const replaced = there.includes('data.json.backup');
+  const back = there.filter(name => !(name === 'data.json.backup' && holdsUnified(path.join(dataDir, name))));
+  if (back.length === 0) {
+    return { hint: replaced ? `No data.json or entries.json is among them, so the store is migrated with no entry, and data.json.backup, which holds a store, is replaced: move it out of ${dataDir} first if it is wanted. ` : '', back: false };
+  }
+  const [are, one] = back.length > 1 ? ['are', 'one'] : ['is', 'it'];
+  return {
+    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced ? ', and data.json.backup is replaced' : ''}. `,
+    back: true,
+  };
 }
 
 /** The legacy files that are there, whatever each is: a file, a directory, a link to nothing. */
@@ -289,10 +328,10 @@ const STORE_LISTS: ReadonlyMap<string, (value: unknown) => boolean> = new Map<st
  * directory holds is read after: 3,000 entry files that do not parse take
  * seconds, and other commands wait a second for this lock.
  */
-export function refusalBesideStore(dataDir: string, storeDir: string, after?: 'after-migration'): LegacyMigrationRefusal | undefined {
+export function refusalBesideStore(dataDir: string, storeDir: string): LegacyMigrationRefusal | undefined {
   // Without the lock first: every command asks, and few have a legacy file.
   if (legacyBesideStore(dataDir, storeDir) === undefined) return undefined;
-  const asked = after ? { after: true as const } : {};
+  const asked = stagesRun ? { after: true as const } : {};
   let found: Pick<LegacyBesideStore, 'dataDir' | 'storeDir' | 'present'> | undefined;
   try {
     found = withFileLock(getStoreLockKey(storeDir), () => legacyBesideStore(dataDir, storeDir), STORE_LOCK_WAIT_MS);
@@ -300,7 +339,30 @@ export function refusalBesideStore(dataDir: string, storeDir: string, after?: 'a
     const unasked = legacyBesideStore(dataDir, storeDir);
     return unasked === undefined ? undefined : new LegacyMigrationRefusal({ ...unasked, ...asked, lock: err instanceof Error ? err : new Error(String(err)) });
   }
-  return found === undefined ? undefined : new LegacyMigrationRefusal({ ...found, ...asked, ...storeDirHolds(storeDir) });
+  if (found === undefined) return undefined;
+  const holds = storeDirHolds(storeDir);
+  // Reading the directory takes time, and the legacy files were listed
+  // before it. One gone since (a migration whose lock went stale, ending;
+  // the user's own move) leaves nothing to refuse for, and "remove the
+  // directory" would be said of the store the next command reads.
+  if (legacyBesideStore(dataDir, storeDir) === undefined) return undefined;
+  return new LegacyMigrationRefusal({ ...found, ...asked, ...holds });
+}
+
+/**
+ * The review of #346 (6): whether this process has run its migration
+ * stages on a legacy file. A refusal asked for before them says "nothing was renamed or
+ * overwritten"; one asked for after says only what the rule is, since a
+ * stage may have renamed a file aside before the directory was there. That
+ * was told by the call: an MCP server migrates when it starts, and its
+ * first call, which asks as a new command does, said nothing was renamed
+ * after the server had renamed `data.json` itself.
+ */
+let stagesRun = false;
+
+/** Called before the migration stages of the global store, when there is a legacy file for them. */
+export function legacyStagesRun(): void {
+  stagesRun = true;
 }
 
 /** The legacy files in `dataDir`, when one is there and something is at `storeDir`: a directory, a file, a link to nothing. */
