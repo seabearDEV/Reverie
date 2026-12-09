@@ -133,7 +133,8 @@ function besideStoreMessage(found: LegacyBesideStore): string {
   // held were gone, and a project's entry that only its list flagged ran,
   // with nothing said of it. Said of "what only it holds": a directory that
   // cannot be listed, or one with a list that cannot be read, may hold some.
-  const cost = (what = ' (an entry, an alias, a flag)') => ` What only ${storeDir} holds${what} is not in the migrated store.`;
+  // The same words in each (the pass on the fourth round, H3).
+  const cost = ` What only ${storeDir} holds (an entry, an alias, a flag) is not in the migrated store.`;
   if (found.unlisted !== undefined) {
     // O1 of that pass: this said nothing of a `data.json.backup` that holds
     // the entries, and with the directory moved aside the migration replaced it.
@@ -154,9 +155,9 @@ function besideStoreMessage(found: LegacyBesideStore): string {
     // unified `data.json.backup` renamed back first it came round to this
     // refusal again.
     const instead = present.some(name => ENTRY_FILES.includes(name))
-      ? `To keep the legacy store instead, move ${storeDir} aside and run the command again: ${then}${cost()}${replaces}`
+      ? `To keep the legacy store instead, move ${storeDir} aside and run the command again: ${then}${cost}${replaces}`
       : aside.back
-        ? `To keep the legacy store instead: ${aside.hint}Then move ${storeDir} aside and run the command again: ${then}${cost()}${replaces}`
+        ? `To keep the legacy store instead: ${aside.hint}Then move ${storeDir} aside and run the command again: ${then}${cost}${replaces}`
         : 'No data.json or entries.json is among them, so there is no legacy store to keep instead.';
     return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. ${rule} ${keep} ${instead}`;
   }
@@ -164,7 +165,7 @@ function besideStoreMessage(found: LegacyBesideStore): string {
   // moved aside, not removed: a `.git`, a file of the user's own.
   const holds = found.others ? ` that can be read (it holds ${listed(found.others)})` : '';
   const wayOut = found.others ? `Move ${storeDir} aside, or remove it if nothing in it is wanted,` : `Remove ${storeDir}`;
-  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${aside.hint}${wayOut} and run the command again: ${then}${found.others ? cost('') : ''}${replaces}`;
+  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${aside.hint}${wayOut} and run the command again: ${then}${found.others ? cost : ''}${replaces}`;
 }
 
 /**

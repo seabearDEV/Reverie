@@ -143,7 +143,7 @@ const rule = (flags = ITS_LIST, whole = '') => `Renamed back, a file of entries 
 /** The tail after that hint: nothing of flags, and no migration promised of a file that may not read. */
 const HINTED = 'the legacy store is then migrated, if each of its files can be read.';
 /** F146: what moving the store directory aside costs, said wherever it is offered. */
-const cost = (what = ' (an entry, an alias, a flag)') => ` What only ${store()} holds${what} is not in the migrated store.`;
+const cost = () => ` What only ${store()} holds (an entry, an alias, a flag) is not in the migrated store.`;
 const MOVED_ASIDE = ' Moved aside, what only it holds (an entry, an alias, a flag) is not in the migrated store.';
 /** F139's hint, where the lists stand alone and `data.json.backup` is there. */
 const RENAME_BACK = `No data.json or entries.json is among them, and data.json.backup is there: if it ${renameBack()} Otherwise the store is migrated with no entry, and data.json.backup is replaced. ${rule(ITS_LIST, WHOLE)}`;
@@ -2123,6 +2123,19 @@ describe('#305 F141, the pass on the third round (G1): the hint gives the rule f
     refusedWith(r, emptyRefusal(['aliases.json'], HINTED, `No data.json or entries.json is among them, and entries.json.backup is there: if it ${renameBack()} Otherwise the store is migrated with no entry. ${rule(none)}`), 'get -G');
     expect(r.stderr).toEndWith(`${HINTED}\n`);
   }, 60_000);
+
+  // The pass on the fourth round: no test held this. A link to nothing
+  // holds no list to point at, and the hint does not point at it.
+  it('with no confirm.json and a confirm.json.backup that is a link to nothing: the hint says no flag and does not name that backup', () => {
+    fs.mkdirSync(store());
+    fs.writeFileSync(at('aliases.json'), threeFiles()['aliases.json']);
+    fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
+    fs.symlinkSync(path.join(root, 'nowhere.json'), at('confirm.json.backup'));
+    const r = rvr(['get', '-G']);
+    refusedWith(r, emptyRefusal(['aliases.json'], HINTED, `No data.json or entries.json is among them, and entries.json.backup is there: if it ${renameBack()} Otherwise the store is migrated with no entry. ${rule(NO_LIST)}`), 'get -G');
+    expect(r.stderr).not.toContain('confirm.json.backup is there');
+    expect(r.stderr).toEndWith(`${HINTED}\n`);
+  }, 60_000);
 });
 
 describe('#305 F146 (owner, 2026-12-09): a refusal that offers moving the store directory aside says what that costs', () => {
@@ -2182,11 +2195,32 @@ describe('#305 F146 (owner, 2026-12-09): a refusal that offers moving the store 
     fs.chmodSync(inStore('_confirm.json'), 0o600);
     expect(r.status, r.all).toBe(1);
     expect(r.stderr).toContain(`holds no entry, alias or flag that can be read (it holds "_confirm.json")`);
-    expect(r.stderr).toEndWith(`Move ${store()} aside, or remove it if nothing in it is wanted, and run the command again: ${NO_FLAG}${cost('')}\n`);
+    expect(r.stderr).toEndWith(`Move ${store()} aside, or remove it if nothing in it is wanted, and run the command again: ${NO_FLAG}${cost()}\n`);
     expect(fs.existsSync(ran())).toBe(false);
 
     moveStoreAside();
     runsAsSaid();
+  }, 60_000);
+
+  // The pass on the fourth round: no test held where the cost stands beside
+  // the backups a migration replaces in this form. It follows the tail, as in
+  // the other three, and the backup named is replaced as said.
+  it('a directory that holds a file of the user\'s own, beside the three files and an earlier entries.json.backup: the cost comes before the backups named, and the one named is replaced', () => {
+    fs.mkdirSync(store());
+    fs.writeFileSync(inStore('.DS_Store'), 'x');
+    writeLegacy(threeFiles());
+    fs.writeFileSync(at('entries.json.backup'), '{"sentinel":"entries"}');
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain('holds no entry, alias or flag that can be read (it holds ".DS_Store")');
+    expect(r.stderr).toEndWith(`Move ${store()} aside, or remove it if nothing in it is wanted, and run the command again: ${THEN}${cost()}${replaces(['entries.json.backup'])}\n`);
+    expect(fs.readFileSync(at('entries.json.backup'), 'utf8')).toBe('{"sentinel":"entries"}');
+
+    moveStoreAside();
+    const after = rvr(['get', '-G', 'a.b', '-p']);
+    expect(after.status, after.all).toBe(0);
+    expect(fs.readFileSync(at('entries.json.backup'), 'utf8')).toBe(threeFiles()['entries.json']);
+    expect(fs.existsSync(path.join(root, 'store-aside', '.DS_Store'))).toBe(true);
   }, 60_000);
 
   it('an empty store directory is removed, not moved aside, and nothing is said of what it holds', () => {
