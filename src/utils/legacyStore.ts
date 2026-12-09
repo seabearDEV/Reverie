@@ -89,9 +89,8 @@ function unreadableMessage(file: UnreadableLegacyFile): string {
     : name === 'data.json'
       ? 'Repair it, or put a data.json that holds the store in its place. It is not skipped: it holds the confirmation flags, and without them every entry they flag would run unasked.'
       : 'Repair it, or move it away and the legacy store is migrated without it.';
-  // Each way out leads to a migration, and so to what it replaces (backupsReplaced).
-  const dataDir = path.dirname(file.path);
-  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}${backupsReplaced(dataDir, legacyFilesIn(dataDir))}`;
+  // Each way out leads to a migration, and so to what it replaces.
+  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}${backupsOfAnyMigration(path.dirname(file.path))}`;
 }
 
 function notMigratedMessage(failed: FailedLegacyMigration): string {
@@ -100,7 +99,7 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
   // again. This said so for every failure, and running the command again
   // clears no directory that takes no write and no key too long for a file
   // name (#305 F138, its review, E).
-  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.${backupsReplaced(failed.dataDir, legacyFilesIn(failed.dataDir))}`;
+  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.${backupsOfAnyMigration(failed.dataDir)}`;
 }
 
 /**
@@ -197,6 +196,20 @@ function backupsReplaced(dataDir: string, present: readonly string[]): string {
     .filter(name => isThere(path.join(dataDir, name)));
   if (names.length === 0) return '';
   return ` A migration renames each legacy file it takes to its name with .backup, and replaces a file that has that name: move ${series(names)} out of ${dataDir} first if ${names.length > 1 ? 'they are' : 'it is'} wanted.`;
+}
+
+/**
+ * backupsReplaced for a refusal in which entriesAside does not speak: of a
+ * legacy file that cannot be read, and of a migration that was stopped.
+ * `data.json.backup` is named there whichever legacy files are: every
+ * migration ends by renaming the unified file over it, one of the lists
+ * alone too (an `aliases.json` that does not parse beside a `confirm.json`,
+ * moved away as the refusal says: the migration of the flags replaced
+ * `data.json.backup`, and it was not named).
+ */
+function backupsOfAnyMigration(dataDir: string): string {
+  const present = legacyFilesIn(dataDir);
+  return backupsReplaced(dataDir, present.length > 0 ? ['data.json', ...present] : present);
 }
 
 /** Is anything at `file`: a file, a directory, a link to nothing? */

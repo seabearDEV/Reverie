@@ -1696,6 +1696,25 @@ describe('#305 F141 (owner, 2026-12-09): the refusal names each .backup that the
     expect(fs.readFileSync(path.join(root, 'entries.json.backup'), 'utf8')).toBe(earlier('entries.json.backup'));
   }, 60_000);
 
+  it('an aliases.json that is not valid JSON beside a confirm.json, an earlier .backup of each and of data.json: all three are named, though no file of entries is there', () => {
+    // No entriesAside speaks in this refusal, and the migration of the
+    // lists alone ends as every one does: the unified file renamed over
+    // `data.json.backup`.
+    const three = ['data.json.backup', 'aliases.json.backup', 'confirm.json.backup'];
+    writeLegacy({ 'aliases.json': '{"al": ', 'confirm.json': threeFiles()['confirm.json'] });
+    for (const name of ALL) fs.writeFileSync(at(name), earlier(name));
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toEndWith(`Repair it, or move it away and the legacy store is migrated without it.${replaces(three)}\n`);
+
+    // Followed without moving them out: moved away, the list is not migrated; the flags are, and two of the three are replaced.
+    fs.renameSync(at('aliases.json'), path.join(root, 'aliases.json'));
+    ok(['get', '-G']);
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+    for (const name of ['data.json.backup', 'confirm.json.backup']) expect(fs.readFileSync(at(name), 'utf8'), name).not.toBe(earlier(name));
+    for (const name of ['entries.json.backup', 'aliases.json.backup']) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(earlier(name));
+  }, 60_000);
+
   it('with no .backup in the data directory, neither of the two says anything of one', () => {
     writeLegacy({ ...threeFiles(), 'entries.json': '{"a": {' });
     const unreadable = rvr(['get', '-G']);
