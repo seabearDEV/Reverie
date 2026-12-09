@@ -2420,6 +2420,17 @@ await check('Known issues: the rename-back hint names entries.json.backup and no
   const al = b.r(['--json', 'get', '-G', 'short']);
   expect(al.ecode === 'NOT_FOUND', `the alias was migrated: ${show(al)}`);
   expect(fs.existsSync(path.join(b.data, 'aliases.json.backup')), 'aliases.json.backup is gone');
+  // With the line's own step, both renamed back: the alias is migrated too, and the entry asks by either name.
+  const c = box('known-aliases-backup-both');
+  fs.mkdirSync(c.data, { recursive: true });
+  fs.writeFileSync(path.join(c.data, 'confirm.json'), JSON.stringify({ 'lg.v': true }));
+  fs.writeFileSync(path.join(c.data, 'entries.json'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(c.data, 'aliases.json'), JSON.stringify({ short: 'lg.v' }));
+  const viaAlias = c.r(['get', '-G', 'short', '-p']);
+  expect(viaAlias.code === 0 && viaAlias.out.trim() === 'echo kept', `with both renamed back the alias was not migrated: ${show(viaAlias)}`);
+  for (const name of ['lg.v', 'short']) {
+    expect(c.r(['--json', 'run', '-G', name]).ecode === 'REQUIRES_CONFIRMATION', `with both renamed back, run ${name} did not ask`);
+  }
 });
 
 await check('Known issues: a directory at config.format makes config set fail with EISDIR, and settings read as before', () => {
