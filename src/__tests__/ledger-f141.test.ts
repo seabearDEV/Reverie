@@ -139,6 +139,8 @@ const backupReplaced = () => `No data.json or entries.json is among them, so the
 /** What keeping the store costs: said of any store, since nothing compares it with the files. */
 const keepStore = (files: string[]) => `To keep the store that is in ${store()}, move ${series(files)} out of ${dataDir} and run the command again: the store is then read as it is, and what only ${files.length > 1 ? 'those files hold' : 'that file holds'} (an entry, an alias, a flag) is not in it.`;
 const NO_LEGACY_STORE = 'No data.json or entries.json is among them, so there is no legacy store to keep instead.';
+/** What follows a way out that leads to a migration: each `.backup` that migration replaces. */
+const replaces = (names: string[]) => ` A migration renames each legacy file it takes to its name with .backup, and replaces a file that has that name: move ${series(names)} out of ${dataDir} first if ${names.length > 1 ? 'they are' : 'it is'} wanted.`;
 
 /**
  * The refusal beside a directory that holds a store. `after`: asked once the
@@ -1517,5 +1519,127 @@ describe('#305 F140, what its lock left: the first stage writes nothing over a s
       writeLegacy(files);
       expectMigrates(Object.keys(files));
     }
+  }, 60_000);
+});
+
+describe('#305 F141 (owner, 2026-12-09): the refusal names each .backup that the migration it asks for replaces', () => {
+  // Each stage renames what it migrated to its name with `.backup`, over a
+  // file of that name: the first `entries.json`, `aliases.json` and
+  // `confirm.json`, the second the unified `data.json`. The refusal spoke of
+  // `data.json.backup` alone, and only where the lists stand alone. Found
+  // following the message to its end in the state next to D2's: with the
+  // backups of a finished migration, the store directory emptied and a
+  // stray `confirm.json`, `confirm.json.backup` was replaced without a word.
+  const BACKUPS = ['aliases.json.backup', 'confirm.json.backup', 'data.json.backup', 'entries.json.backup'];
+  const STRAY = JSON.stringify({ 'x.y': true });
+  const EARLIER = JSON.stringify({ 'earlier.flag': true });
+
+  /** The backups a finished migration of the three files leaves, the store directory emptied, a stray `confirm.json`: refused, and what each backup held. */
+  function strayListBesideAnEmptiedStore(): Record<string, string> {
+    projectEntry();
+    writeLegacy(threeFiles());
+    ok(['get', '-G']);
+    expect(aside()).toEqual(BACKUPS);
+    const was = Object.fromEntries(BACKUPS.map(name => [name, fs.readFileSync(at(name), 'utf8')]));
+    fs.rmSync(store(), { recursive: true });
+    fs.mkdirSync(store());
+    fs.writeFileSync(at('confirm.json'), STRAY);
+    const r = rvr(['get', '-G']);
+    refusedWith(r, emptyRefusal(['confirm.json'], THEN, backupReplaced()), 'get -G');
+    expect(r.stderr).toEndWith(`${THEN}${replaces(['confirm.json.backup'])}\n`);
+    return was;
+  }
+
+  it('a stray confirm.json beside an emptied store directory: confirm.json.backup is named as data.json.backup is, and both moved out first are as they were', () => {
+    const was = strayListBesideAnEmptiedStore();
+    for (const name of ['data.json.backup', 'confirm.json.backup']) fs.renameSync(at(name), path.join(root, name));
+    fs.rmSync(store(), { recursive: true });
+    ok(['get', '-G']);
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'x.y': true });
+    for (const name of ['data.json.backup', 'confirm.json.backup']) expect(fs.readFileSync(path.join(root, name), 'utf8'), name).toBe(was[name]);
+    for (const name of ['entries.json.backup', 'aliases.json.backup']) expect(fs.readFileSync(at(name), 'utf8'), `${name}, which no file there is renamed over`).toBe(was[name]);
+  }, 60_000);
+
+  it('the same with neither moved out: both are replaced, as the message says, and the two it does not name are as they were', () => {
+    const was = strayListBesideAnEmptiedStore();
+    fs.rmSync(store(), { recursive: true });
+    ok(['get', '-G']);
+    expect(fs.readFileSync(at('confirm.json.backup'), 'utf8')).toBe(STRAY);
+    expect(fs.readFileSync(at('data.json.backup'), 'utf8')).not.toBe(was['data.json.backup']);
+    for (const name of ['entries.json.backup', 'aliases.json.backup']) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(was[name]);
+  }, 60_000);
+
+  // Where a file of entries is there the refusal had no word of
+  // `data.json.backup`, which every migration replaces.
+  it('a data.json put back beside the store its migration made: data.json.backup is named where the legacy store is offered, and is replaced when that is followed', () => {
+    projectEntry();
+    fs.writeFileSync(at('data.json'), unified());
+    ok(['get', '-G']);
+    expect(aside()).toEqual(['data.json.backup']);
+    const putBack = JSON.stringify({ entries: { a: { b: `touch ${ran()}` }, more: 'x' }, aliases: { al: 'a.b' }, confirm: { 'a.b': true, 'k.v': true } });
+    fs.writeFileSync(at('data.json'), putBack);
+
+    const r = rvr(['run', 'k.v']);
+    refusedWith(r, storeRefusal(['data.json']), 'run k.v');
+    expect(r.stderr).toEndWith(`To keep the legacy store instead, move ${store()} aside and run the command again: ${THEN}${replaces(['data.json.backup'])}\n`);
+
+    moveStoreAside();
+    expect(rvr(['run', 'k.v']).stderr).toContain('requires confirmation');
+    expect(ok(['get', '-G', 'more', '-p']).stdout.trim()).toBe('x');
+    expect(JSON.parse(fs.readFileSync(at('data.json.backup'), 'utf8')), 'the backup of the first migration is replaced by that of the second').toEqual(JSON.parse(putBack));
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  it('the three files put back beside the store their migration made: the backup of each is named, and data.json.backup with them', () => {
+    projectEntry();
+    writeLegacy(threeFiles());
+    ok(['get', '-G']);
+    expect(aside()).toEqual(BACKUPS);
+    writeLegacy(threeFiles());
+    const r = rvr(['run', 'k.v']);
+    refusedWith(r, storeRefusal(['entries.json', 'aliases.json', 'confirm.json']), 'run k.v');
+    expect(r.stderr).toEndWith(`${THEN}${replaces(['data.json.backup', 'entries.json.backup', 'aliases.json.backup', 'confirm.json.backup'])}\n`);
+  }, 60_000);
+
+  it('the lists alone beside a store, a data.json.backup of entries to rename back and an earlier confirm.json.backup: the second is named after the way out', () => {
+    projectEntry();
+    ok(['set', '-G', 'mine', 'v']);
+    writeLegacy({ 'aliases.json': threeFiles()['aliases.json'], 'confirm.json': threeFiles()['confirm.json'] });
+    fs.writeFileSync(at('data.json.backup'), threeFiles()['entries.json']);
+    fs.writeFileSync(at('confirm.json.backup'), EARLIER);
+    const r = rvr(['get', '-G']);
+    refusedWith(r, storeRefusal(['aliases.json', 'confirm.json'], { hint: RENAME_BACK }), 'get -G');
+    expect(r.stderr).toEndWith(`Then move ${store()} aside and run the command again: ${THEN}${replaces(['confirm.json.backup'])}\n`);
+
+    // Followed: the earlier backup moved out, the entries renamed back, the directory aside.
+    fs.renameSync(at('confirm.json.backup'), path.join(root, 'confirm.json.backup'));
+    fs.renameSync(at('data.json.backup'), at('data.json'));
+    moveStoreAside();
+    expectMigrates(['data.json', 'aliases.json', 'confirm.json']);
+    expect(fs.readFileSync(path.join(root, 'confirm.json.backup'), 'utf8')).toBe(EARLIER);
+  }, 60_000);
+
+  it('a regular file in the directory\'s place, a confirm.json and an earlier confirm.json.backup: it is named after the way out, and moved out first is as it was', () => {
+    writeLegacy({ 'confirm.json': threeFiles()['confirm.json'] });
+    fs.writeFileSync(at('confirm.json.backup'), EARLIER);
+    fs.writeFileSync(store(), 'not a directory\n');
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toEndWith(`Make ${store()} a directory that can be read, or move it aside, and run the command again.${replaces(['confirm.json.backup'])}\n`);
+
+    fs.renameSync(at('confirm.json.backup'), path.join(root, 'confirm.json.backup'));
+    fs.rmSync(store());
+    ok(['get', '-G']);
+    expect(fs.readFileSync(path.join(root, 'confirm.json.backup'), 'utf8')).toBe(EARLIER);
+    expect(JSON.parse(fs.readFileSync(at('confirm.json.backup'), 'utf8')), 'the list just migrated').toEqual(JSON.parse(threeFiles()['confirm.json']));
+  }, 60_000);
+
+  it('with no .backup in the data directory, nothing is said of one', () => {
+    writeLegacy(threeFiles());
+    fs.mkdirSync(store());
+    const r = rvr(['get', '-G']);
+    refusedWith(r, emptyRefusal(['entries.json', 'aliases.json', 'confirm.json']), 'get -G');
+    expect(r.stderr).toEndWith(`${THEN}\n`);
+    expect(r.stderr).not.toContain('.backup');
   }, 60_000);
 });

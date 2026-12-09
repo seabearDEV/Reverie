@@ -126,10 +126,11 @@ function besideStoreMessage(found: LegacyBesideStore): string {
   }
   const legacy = `the legacy store beside it (${files}) was not migrated`;
   const aside = entriesAside(dataDir, present);
+  const replaces = backupsReplaced(dataDir, present);
   if (found.unlisted !== undefined) {
     // O1 of that pass: this said nothing of a `data.json.backup` that holds
     // the entries, and with the directory moved aside the migration replaced it.
-    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${aside.hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.`;
+    return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${aside.hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.${replaces}`;
   }
   const then = thenMigrated(dataDir, present);
   if (found.store) {
@@ -146,9 +147,9 @@ function besideStoreMessage(found: LegacyBesideStore): string {
     // unified `data.json.backup` renamed back first it came round to this
     // refusal again.
     const instead = present.some(name => ENTRY_FILES.includes(name))
-      ? `To keep the legacy store instead, move ${storeDir} aside and run the command again: ${then}`
+      ? `To keep the legacy store instead, move ${storeDir} aside and run the command again: ${then}${replaces}`
       : aside.back
-        ? `To keep the legacy store instead: ${aside.hint}Then move ${storeDir} aside and run the command again: ${then}`
+        ? `To keep the legacy store instead: ${aside.hint}Then move ${storeDir} aside and run the command again: ${then}${replaces}`
         : 'No data.json or entries.json is among them, so there is no legacy store to keep instead.';
     return `The global store is not available: the store directory ${storeDir} holds a store, and ${legacy}. ${rule} ${keep} ${instead}`;
   }
@@ -156,7 +157,48 @@ function besideStoreMessage(found: LegacyBesideStore): string {
   // moved aside, not removed: a `.git`, a file of the user's own.
   const holds = found.others ? ` that can be read (it holds ${listed(found.others)})` : '';
   const wayOut = found.others ? `Move ${storeDir} aside, or remove it if nothing in it is wanted,` : `Remove ${storeDir}`;
-  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${aside.hint}${wayOut} and run the command again: ${then}`;
+  return `The global store is not available: the store directory ${storeDir} holds no entry, alias or flag${holds}, and ${legacy}. ${rule} ${aside.hint}${wayOut} and run the command again: ${then}${replaces}`;
+}
+
+/**
+ * What the migration a refusal asks for replaces, said after the way out
+ * that leads to it; empty when it replaces nothing (owner, 2026-12-09).
+ *
+ * Each stage renames what it migrated to its name with `.backup`, over a
+ * file of that name: the first `entries.json`, `aliases.json` and
+ * `confirm.json`, the second the unified `data.json`. The refusal named
+ * `data.json.backup` alone, and only where the lists stand alone
+ * (entriesAside). With a stray `confirm.json` beside an emptied store
+ * directory and the backups of a finished migration, the message followed
+ * to the end replaced `confirm.json.backup` without a word of it; with a
+ * `data.json` or an `entries.json` there it said nothing of
+ * `data.json.backup` either.
+ *
+ * Named: the `.backup` of each legacy file that is there, and
+ * `data.json.backup` wherever a file of entries is (where none is,
+ * entriesAside has spoken of it). A file the migration leaves out is named
+ * too: of a unified `data.json` and older files that hold the same, the
+ * older ones are renamed aside all the same (store.ts,
+ * renameAsideWhatUnifiedHolds), and a backup named that is not replaced
+ * costs a move, where one replaced unnamed is gone.
+ */
+function backupsReplaced(dataDir: string, present: readonly string[]): string {
+  const names = LEGACY_FILES
+    .filter(name => name === 'data.json' ? present.some(file => ENTRY_FILES.includes(file)) : present.includes(name))
+    .map(name => `${name}.backup`)
+    .filter(name => isThere(path.join(dataDir, name)));
+  if (names.length === 0) return '';
+  return ` A migration renames each legacy file it takes to its name with .backup, and replaces a file that has that name: move ${series(names)} out of ${dataDir} first if ${names.length > 1 ? 'they are' : 'it is'} wanted.`;
+}
+
+/** Is anything at `file`: a file, a directory, a link to nothing? */
+function isThere(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -268,7 +310,7 @@ const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
 function entriesAside(dataDir: string, present: readonly string[]): { hint: string; back: boolean } {
   if (present.some(name => ENTRY_FILES.includes(name))) return { hint: '', back: false };
   const there = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
-  // Only `data.json.backup` is replaced: the second stage renames the unified file it migrated over it.
+  // Of the two, only `data.json.backup` is replaced: the second stage renames the unified file it migrated over it, and no `entries.json` is there to be renamed over the other.
   const replaced = there.includes('data.json.backup');
   const unifiedAside = replaced ? unifiedIn(path.join(dataDir, 'data.json.backup')) : undefined;
   const back = there.filter(name => name === 'data.json.backup'
