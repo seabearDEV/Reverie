@@ -131,11 +131,13 @@ const THEN = 'the legacy store is then migrated, with its flags.';
 /** Where no file among them holds a flag. */
 const NO_FLAG = 'the legacy store is then migrated, with no flag: there is no confirm.json.';
 const linkTail = () => `the legacy store is migrated, with its flags, once ${at('data.json')} is a regular file that holds the store (it is a symbolic link, and a unified store file is not read through one).`;
-/** Whose flags the entries of a file renamed back get: the hint says it of the `confirm.json` that is there, or of none. */
-const ITS_LIST = 'with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked';
-const NO_LIST = 'with no flag, there being no confirm.json, and every one of them runs unasked';
+/** Whose flags the store has once a file is renamed back: the hint says it of the `confirm.json` that is there, or of none. */
+const ITS_LIST = "with the flags of the confirm.json that is there and no others, and an entry that list does not flag runs unasked unless a project's own list flags it";
+const NO_LIST = "with no flag, there being no confirm.json, and every entry runs unasked unless a project's own list flags it";
 /** The hint's middle, after the name of the file or files to rename back. */
-const renameBack = (flags = ITS_LIST) => `holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated ${flags}.`;
+const renameBack = (flags = ITS_LIST) => `holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: the store is then migrated ${flags}.`;
+/** The tail after that hint: "its flags" are named as the hint named them. */
+const THAT_LIST = 'the legacy store is then migrated, with the flags of that confirm.json.';
 /** F139's hint, where the lists stand alone and `data.json.backup` is there. */
 const RENAME_BACK = `No data.json or entries.json is among them, and data.json.backup is there: if it ${renameBack()} Otherwise the store is migrated with no entry, and data.json.backup is replaced. `;
 
@@ -154,7 +156,7 @@ const replaces = (names: string[]) => ` A migration renames each legacy file it 
  * file of entries that was renamed aside.
  */
 function storeRefusal(files: string[], opts: { hint?: string; then?: string; after?: boolean } = {}): string {
-  const then = opts.then ?? THEN;
+  const then = opts.then ?? (opts.hint ? THAT_LIST : THEN);
   const instead = files.some(name => name === 'data.json' || name === 'entries.json')
     ? `To keep the legacy store instead, move ${store()} aside and run the command again: ${then}`
     : opts.hint
@@ -1247,7 +1249,7 @@ describe('#305 F141, the review of #346 (2): a data.json.backup that holds a uni
     fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
     fs.mkdirSync(store());
     for (const args of [['get', '-G'], ['run', 'k.v']]) {
-      refusedWith(rvr(args), emptyRefusal(['aliases.json', 'confirm.json'], THEN, eitherWay()), args.join(' '));
+      refusedWith(rvr(args), emptyRefusal(['aliases.json', 'confirm.json'], THAT_LIST, eitherWay()), args.join(' '));
       expect(fs.readFileSync(at('data.json.backup'), 'utf8'), args.join(' ')).toBe(ANOTHER_STORE);
     }
   }
@@ -1284,7 +1286,7 @@ describe('#305 F141, the review of #346 (2): a data.json.backup that holds a uni
     fs.writeFileSync(at('data.json.backup'), JSON.stringify({ from_before: 'entries' }));
     fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
     fs.mkdirSync(store());
-    refusedWith(rvr(['get', '-G']), emptyRefusal(['confirm.json'], THEN, eitherWay('data.json.backup and entries.json.backup are there: if one')), 'get -G');
+    refusedWith(rvr(['get', '-G']), emptyRefusal(['confirm.json'], THAT_LIST, eitherWay('data.json.backup and entries.json.backup are there: if one')), 'get -G');
 
     fs.renameSync(at('entries.json.backup'), at('entries.json'));
     fs.rmSync(store(), { recursive: true });
@@ -1614,7 +1616,7 @@ describe('#305 F141 (owner, 2026-12-09): the refusal names each .backup that the
     fs.writeFileSync(at('confirm.json.backup'), EARLIER);
     const r = rvr(['get', '-G']);
     refusedWith(r, storeRefusal(['aliases.json', 'confirm.json'], { hint: RENAME_BACK }), 'get -G');
-    expect(r.stderr).toEndWith(`Then move ${store()} aside and run the command again: ${THEN}${replaces(['confirm.json.backup'])}\n`);
+    expect(r.stderr).toEndWith(`Then move ${store()} aside and run the command again: ${THAT_LIST}${replaces(['confirm.json.backup'])}\n`);
 
     // Followed: the earlier backup moved out, the entries renamed back, the directory aside.
     fs.renameSync(at('confirm.json.backup'), path.join(root, 'confirm.json.backup'));
@@ -1807,7 +1809,7 @@ describe('#305 F141, the pass on the second round (E1), and F145: the rename-bac
     fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
     fs.writeFileSync(at('data.json.backup'), NEWER());
     const r = rvr(['get', '-G']);
-    refusedWith(r, emptyRefusal(['confirm.json'], THEN, oneBack(ITS_LIST, EITHER())), 'get -G');
+    refusedWith(r, emptyRefusal(['confirm.json'], THAT_LIST, oneBack(ITS_LIST, EITHER())), 'get -G');
 
     fs.renameSync(at('entries.json.backup'), at('entries.json'));
     fs.rmSync(store(), { recursive: true });
@@ -1846,6 +1848,62 @@ describe('#305 F141, the pass on the second round (E1), and F145: the rename-bac
     runsUnasked(['run', 'al']);
   }, 60_000);
 
+  // The gate reads a project's own list beside the global one, which is why the hint says "unless".
+  it('an entry that a project\'s own list flags asks all the same, as the hint says of it', () => {
+    projectEntry();
+    ok(['set', 'own.e', `touch ${ran()}`, '--confirm']);
+    fs.mkdirSync(store(), { recursive: true });
+    fs.writeFileSync(at('confirm.json'), STRAY);
+    fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
+    refusedWith(rvr(['get', '-G']), emptyRefusal(['confirm.json'], THAT_LIST, oneBack()), 'get -G');
+
+    fs.renameSync(at('entries.json.backup'), at('entries.json'));
+    fs.rmSync(store(), { recursive: true });
+    ok(['get', '-G']);
+    runsUnasked(['run', '-G', 'a.b']);
+    runsUnasked(['run', 'k.v']);
+    const r = rvr(['run', 'own.e']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran())).toBe(false);
+  }, 60_000);
+
+  // The tail after the hint names the flags as the hint did, where a list cannot be read too.
+  it('the hint beside a confirm.json that cannot be read: the tail speaks of that confirm.json, and with it repaired the store has its flags', () => {
+    projectEntry();
+    fs.mkdirSync(store());
+    fs.writeFileSync(at('confirm.json'), '{"a.b": tr');
+    fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
+    const r = rvr(['get', '-G']);
+    refusedWith(r, emptyRefusal(['confirm.json'], `the legacy store is migrated, with the flags of that confirm.json, once ${at('confirm.json')} can be read too (it is not valid JSON).`, oneBack()), 'get -G');
+    expect(r.stderr).not.toContain('with its flags');
+
+    fs.writeFileSync(at('confirm.json'), JSON.stringify({ 'a.b': true }));
+    fs.renameSync(at('entries.json.backup'), at('entries.json'));
+    fs.rmSync(store(), { recursive: true });
+    ok(['get', '-G']);
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true });
+    expect(rvr(['run', '-G', 'a.b']).stderr).toContain('requires confirmation');
+    runsUnasked(['run', 'k.v']);
+  }, 60_000);
+
+  it('the hint with no confirm.json, beside an aliases.json that cannot be read: the tail says no flag, and it is so', () => {
+    projectEntry();
+    fs.mkdirSync(store());
+    fs.writeFileSync(at('aliases.json'), '{"al": ');
+    fs.writeFileSync(at('entries.json.backup'), threeFiles()['entries.json']);
+    const r = rvr(['get', '-G']);
+    refusedWith(r, emptyRefusal(['aliases.json'], `the legacy store is migrated, with no flag, once ${at('aliases.json')} can be read too (it is not valid JSON).`, oneBack(NO_LIST)), 'get -G');
+    expect(r.stderr).not.toContain('with its flags');
+
+    fs.writeFileSync(at('aliases.json'), threeFiles()['aliases.json']);
+    fs.renameSync(at('entries.json.backup'), at('entries.json'));
+    fs.rmSync(store(), { recursive: true });
+    ok(['get', '-G']);
+    runsUnasked(['run', '-G', 'a.b']);
+    runsUnasked(['run', 'k.v']);
+  }, 60_000);
+
   // E3 of that pass: two of the second round's lines passed when mutated.
   it('a confirm.json.backup that is a link to nothing is there too: it is named, and replaced as said', () => {
     writeLegacy({ 'confirm.json': threeFiles()['confirm.json'] });
@@ -1877,11 +1935,12 @@ describe('#305 F144: a data.json that is a symbolic link is not one to delete', 
   // said "Fix the JSON manually or delete the file". A unified file holds
   // the confirmation flags: with the link deleted no legacy file was left,
   // or older ones that lack a flag it held, and an entry it flagged ran.
-  const ADVICE = 'Put a regular file that holds the store in its place. Deleting it is no way past this: it holds the confirmation flags, and without them every entry they flag would run unasked.';
+  const ADVICE = 'Put a regular file that holds the store in its place. If it is deleted instead, any confirmation flags it holds go with it, and an entry that only they flag then runs unasked.';
   const refusedForTheLink = (r: ReturnType<typeof rvr>) => {
     expect(r.status, r.all).toBe(1);
     expect(r.stderr).toContain(`Refusing to read symlinked store file: ${at('data.json')}. ${ADVICE} Each command tries the migration again: it goes through once what stopped it is gone.`);
     expect(r.stderr).not.toContain('delete the file');
+    expect(r.stderr).not.toContain('Fix the JSON manually');
     expect(fs.existsSync(ran())).toBe(false);
   };
 
@@ -1913,6 +1972,39 @@ describe('#305 F144: a data.json that is a symbolic link is not one to delete', 
       expect(fs.existsSync(ran()), args.join(' ')).toBe(false);
     }
     expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+  }, 60_000);
+
+  it('deleted instead, as the message says of it: the entry that only the link\'s file flags runs, and the one the older list flags too asks', () => {
+    projectEntry();
+    const target = path.join(root, 'kept-elsewhere.json');
+    fs.writeFileSync(target, unified());
+    fs.symlinkSync(target, at('data.json'));
+    writeLegacy({ ...threeFiles(), 'confirm.json': JSON.stringify({ 'k.v': true }) });
+    refusedForTheLink(rvr(['run', '-G', 'a.b']));
+
+    fs.rmSync(at('data.json'));
+    const r = rvr(['run', '-G', 'a.b']);
+    expect(r.status, r.all).toBe(0);
+    expect(fs.existsSync(ran()), 'a.b, which only the link\'s file flagged').toBe(true);
+    fs.rmSync(ran());
+    const asks = rvr(['run', 'k.v']);
+    expect(asks.status, asks.all).toBe(1);
+    expect(asks.stderr).toContain('requires confirmation');
+    expect(fs.existsSync(ran()), 'k.v, which the older list flags too').toBe(false);
+  }, 60_000);
+
+  // A link to nothing, or to a file that does not parse, is refused before this, by the first stage's check.
+  it('a link to a store that holds no flag: the same words, which claim none for it, and a regular file in its place is migrated', () => {
+    projectEntry();
+    const target = path.join(root, 'kept-elsewhere.json');
+    fs.writeFileSync(target, JSON.stringify({ entries: { plain: 'v' }, aliases: {}, confirm: {} }));
+    fs.symlinkSync(target, at('data.json'));
+    refusedForTheLink(rvr(['run', 'k.v']));
+
+    fs.rmSync(at('data.json'));
+    fs.copyFileSync(target, at('data.json'));
+    expect(ok(['get', '-G', 'plain']).stdout).toContain('v');
+    expect(fs.existsSync(at('data.json')), 'renamed aside once migrated').toBe(false);
   }, 60_000);
 
   it('a store file that is no link and does not parse keeps the second stage\'s words', () => {

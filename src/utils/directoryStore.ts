@@ -2143,9 +2143,10 @@ function migrateFileToDirectoryLocked(
     // #305 F144: of a symbolic link this said "delete the file" too. A
     // unified file holds the confirmation flags; with the link deleted no
     // legacy file was left, or older ones that lack a flag it held, and an
-    // entry it flagged ran.
+    // entry it flagged ran. Said of "any" flags and of an entry "only they"
+    // flag: the file is not read, and another list may flag the entry too.
     const advice = isSymlink(oldFilePath)
-      ? 'Put a regular file that holds the store in its place. Deleting it is no way past this: it holds the confirmation flags, and without them every entry they flag would run unasked.'
+      ? 'Put a regular file that holds the store in its place. If it is deleted instead, any confirmation flags it holds go with it, and an entry that only they flag then runs unasked.'
       : 'Fix the JSON manually or delete the file before upgrading.';
     throw new Error(
       `Failed to parse old store file ${oldFilePath}: ${String(err)}. ${advice}`,

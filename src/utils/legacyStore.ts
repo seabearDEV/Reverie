@@ -133,7 +133,7 @@ function besideStoreMessage(found: LegacyBesideStore): string {
     // the entries, and with the directory moved aside the migration replaced it.
     return `The global store is not available: the store directory ${storeDir} cannot be read (${found.unlisted}), and ${legacy}. ${untouched} ${aside.hint}Make ${storeDir} a directory that can be read, or move it aside, and run the command again.${replaces}`;
   }
-  const then = thenMigrated(dataDir, present);
+  const then = thenMigrated(dataDir, present, aside.back);
   if (found.store) {
     // The review of #346 (1): this said that after a migration stopped
     // before its last step "the directory then holds everything that file
@@ -238,17 +238,19 @@ function isThere(file: string): boolean {
  * migrated alone. What is left out is named, and no flag is promised where
  * no file there holds one.
  */
-function thenMigrated(dataDir: string, present: readonly string[]): string {
+function thenMigrated(dataDir: string, present: readonly string[], hinted = false): string {
   const unified = path.join(dataDir, 'data.json');
   if (isSymbolicLink(unified) && !holdsEntriesOnly(unified)) {
     return `the legacy store is migrated, with its flags, once ${unified} is a regular file that holds the store (it is a symbolic link, and a unified store file is not read through one).`;
   }
   const unreadable = unreadableLegacyFile(dataDir);
-  if (unreadable !== undefined) return `the legacy store is migrated, with its flags, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
+  // Where the rename-back hint came before it, "its flags" are named as the hint named them.
+  const named = present.includes('confirm.json') ? 'with the flags of that confirm.json' : 'with no flag';
+  if (unreadable !== undefined) return `the legacy store is migrated, ${hinted ? named : 'with its flags'}, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
   const alone = present.includes('data.json') && !holdsEntriesOnly(unified);
   const left = present.filter(name => name !== 'data.json' && (alone || (name === 'entries.json' && present.includes('data.json'))));
   const flags = alone || present.includes('confirm.json')
-    ? 'with its flags'
+    ? hinted ? named : 'with its flags'
     : `with no flag: there is no confirm.json${fs.existsSync(path.join(dataDir, 'confirm.json.backup')) ? ' (confirm.json.backup is there)' : ''}`;
   if (left.length === 0) return `the legacy store is then migrated, ${flags}.`;
   return `${alone ? 'data.json' : 'the legacy store'} is then migrated, ${flags}, and nothing is taken from ${series(left)}.`;
@@ -336,8 +338,10 @@ const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
  * were migrated with that list's flags, and an entry the earlier store had
  * flagged ran. Telling the finished case by its files (D2) closed one such
  * state and not the next (the unified backup deleted). So it says what is
- * so in every one: the entries get the flags of the `confirm.json` that is
- * there, or none, and one that list does not flag runs unasked.
+ * so in every one: the store has the flags of the `confirm.json` that is
+ * there, or none, and an entry that list does not flag runs unasked (a
+ * project's own list aside, which the gate reads too). The tail after it
+ * says "the flags of that confirm.json" where it said "its flags".
  */
 function entriesAside(dataDir: string, present: readonly string[]): { hint: string; back: boolean } {
   if (present.some(name => ENTRY_FILES.includes(name))) return { hint: '', back: false };
@@ -354,12 +358,14 @@ function entriesAside(dataDir: string, present: readonly string[]): { hint: stri
   const [are, one] = back.length > 1 ? ['are', 'one'] : ['is', 'it'];
   // Renamed back, `data.json.backup` is not there to be replaced; left beside an `entries.json.backup` that is renamed back, it is.
   const either = replaced && !(back.length === 1 && back[0] === 'data.json.backup');
-  // Whose flags its entries get (the pass on the second round, E1; F145).
+  // Whose flags the store then has (the pass on the second round, E1; F145).
+  // Said of the store, not of the file's entries: the global list gates a
+  // project's entry of the same name too, and one it had flagged ran as well.
   const flags = present.includes('confirm.json')
-    ? 'with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked'
-    : 'with no flag, there being no confirm.json, and every one of them runs unasked';
+    ? "with the flags of the confirm.json that is there and no others, and an entry that list does not flag runs unasked unless a project's own list flags it"
+    : "with no flag, there being no confirm.json, and every entry runs unasked unless a project's own list flags it";
   return {
-    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated ${flags}. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}`,
+    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: the store is then migrated ${flags}. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}`,
     back: true,
   };
 }
