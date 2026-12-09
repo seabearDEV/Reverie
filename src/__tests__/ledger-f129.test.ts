@@ -176,7 +176,7 @@ const besideStore = (names: string[]) =>
   `The global store is not available: the store directory ${globalStore()} holds a store, and the legacy store beside it (${names.join(', ')} in ${dataDir}) was not migrated. Nothing is migrated into a store directory that exists, and nothing was renamed or overwritten. To keep the store that is in ${globalStore()}, move `;
 /** How that refusal ends when one of the legacy files cannot be read. */
 const onceRead = (name: string, why = 'is not a regular file') =>
-  `move ${globalStore()} aside and run the command again: the legacy store is migrated, with its flags, once ${at(name)} can be read too (it ${why}).`;
+  `move ${globalStore()} aside and run the command again: the legacy store is migrated, with its flags, once ${at(name)} can be read too (it ${why}). What only ${globalStore()} holds (an entry, an alias, a flag) is not in the migrated store.`;
 /** The legacy files that are there, in the order a refusal names them. */
 const present = () => LEGACY.filter(n => fs.lstatSync(at(n), { throwIfNoEntry: false }) !== undefined);
 /** What is wrong with a legacy path that is a symbolic link to nothing. */
