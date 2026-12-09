@@ -220,7 +220,7 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
     const r = rvr(['run', 'k.v']);
     expect(r.status, r.all).toBe(1);
     expect(r.stderr).toContain(`holds no entry, alias or flag, and the legacy store beside it (aliases.json, confirm.json in ${dataDir}) was not migrated.`);
-    expect(r.stderr).toContain(`No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry, and data.json.backup is replaced. Remove ${store()} and run the command again`);
+    expect(r.stderr).toContain(`No data.json or entries.json is among them, and data.json.backup is there: if it holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked. Otherwise the store is migrated with no entry, and data.json.backup is replaced. Remove ${store()} and run the command again`);
     for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
     expect(fs.existsSync(ran()), 'nothing ran').toBe(false);
 
@@ -239,7 +239,7 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
 
     const r = rvr(['run', 'k.v']);
     expect(r.status, r.all).toBe(1);
-    expect(r.stderr).toContain(`and entries.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry. Remove ${store()} and run the command again`);
+    expect(r.stderr).toContain(`and entries.json.backup is there: if it holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked. Otherwise the store is migrated with no entry. Remove ${store()} and run the command again`);
 
     // Not followed: the lists alone are migrated, and the file is as it was.
     fs.rmSync(store(), { recursive: true });
@@ -269,7 +269,7 @@ describe('#305 F139: what a first stage that failed left behind (1.3.0)', () => 
         const r = rvr(args);
         expect(fs.readFileSync(at('data.json.backup'), 'utf8'), `${args.join(' ')}: data.json.backup`).toBe(aside);
         expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(1);
-        expect(r.stderr, args.join(' ')).toContain('and data.json.backup is there: if it holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first.');
+        expect(r.stderr, args.join(' ')).toContain('and data.json.backup is there: if it holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked.');
       }
       expect(fs.existsSync(at('data.json')), 'no unified file was written').toBe(false);
       expect(fs.readFileSync(at('aliases.json'), 'utf8')).toBe(bytes);

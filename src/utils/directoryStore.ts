@@ -2140,9 +2140,15 @@ function migrateFileToDirectoryLocked(
     const raw = readStoreFile(oldFilePath);
     parsed = (raw?.trim() ? JSON.parse(raw) : {}) as Record<string, unknown>;
   } catch (err) {
+    // #305 F144: of a symbolic link this said "delete the file" too. A
+    // unified file holds the confirmation flags; with the link deleted no
+    // legacy file was left, or older ones that lack a flag it held, and an
+    // entry it flagged ran.
+    const advice = isSymlink(oldFilePath)
+      ? 'Put a regular file that holds the store in its place. Deleting it is no way past this: it holds the confirmation flags, and without them every entry they flag would run unasked.'
+      : 'Fix the JSON manually or delete the file before upgrading.';
     throw new Error(
-      `Failed to parse old store file ${oldFilePath}: ${String(err)}. ` +
-      `Fix the JSON manually or delete the file before upgrading.`,
+      `Failed to parse old store file ${oldFilePath}: ${String(err)}. ${advice}`,
       { cause: err }
     );
   }

@@ -327,6 +327,17 @@ const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
  * whether the first is renamed back or not, and that was said of the
  * "otherwise" alone: renamed back as told, what only the unified backup
  * held was nowhere.
+ *
+ * The pass on the second round (E1, and F145 for the same words on main):
+ * the hint cannot know whose lists are there. It said "a migration that did
+ * not finish renamed it aside" as a fact and "migrated, with its flags" of
+ * what follows: with a `confirm.json` that is not the list of the store the
+ * backup came from (a stray one, a restored one), the entries renamed back
+ * were migrated with that list's flags, and an entry the earlier store had
+ * flagged ran. Telling the finished case by its files (D2) closed one such
+ * state and not the next (the unified backup deleted). So it says what is
+ * so in every one: the entries get the flags of the `confirm.json` that is
+ * there, or none, and one that list does not flag runs unasked.
  */
 function entriesAside(dataDir: string, present: readonly string[]): { hint: string; back: boolean } {
   if (present.some(name => ENTRY_FILES.includes(name))) return { hint: '', back: false };
@@ -343,8 +354,12 @@ function entriesAside(dataDir: string, present: readonly string[]): { hint: stri
   const [are, one] = back.length > 1 ? ['are', 'one'] : ['is', 'it'];
   // Renamed back, `data.json.backup` is not there to be replaced; left beside an `entries.json.backup` that is renamed back, it is.
   const either = replaced && !(back.length === 1 && back[0] === 'data.json.backup');
+  // Whose flags its entries get (the pass on the second round, E1; F145).
+  const flags = present.includes('confirm.json')
+    ? 'with the flags of the confirm.json that is there and no others, and one that list does not flag runs unasked'
+    : 'with no flag, there being no confirm.json, and every one of them runs unasked';
   return {
-    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}`,
+    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first: its entries are then migrated ${flags}. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}`,
     back: true,
   };
 }
