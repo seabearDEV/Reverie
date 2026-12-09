@@ -1629,11 +1629,16 @@ await check('Runs (#305 F141): beside a store that holds data, a legacy store is
   const both = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: env2 });
   const said = both.json?.error?.message ?? '';
   expect(both.ecode === 'IO' && said.includes(`move data.json out of ${d2}`) && said.includes(`move ${path.join(d2, 'store')} aside`) && !said.includes('holds everything'), `a unified data.json beside the store: ${show(both)}`);
+  // What moving the directory aside costs is said too (F146): what only it holds is not in the migrated store.
+  expect(said.includes(`What only ${path.join(d2, 'store')} holds (an entry, an alias, a flag) is not in the migrated store.`), `the cost of moving the store aside is not said: ${show(both)}`);
   expect(!fs.existsSync(mark) && !fs.readdirSync(d2).some(n => n.endsWith('.backup')), 'the entry ran, or the file was renamed aside');
   // The directory moved aside, as the message says: the legacy store is migrated, and its flag gates the project's entry.
   fs.renameSync(path.join(d2, 'store'), path.join(b.dir, 'store-aside'));
   const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: env2 });
   expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the directory is moved aside, the entry did not ask: ${show(asked)}`);
+  // And as it said: the entry only the directory held is not in the migrated store, and is where the directory was moved.
+  const gone = b.r(['--json', 'get', '-G', 'g.x'], { cwd: p, env: env2 });
+  expect(gone.ecode === 'NOT_FOUND' && fs.existsSync(path.join(b.dir, 'store-aside', 'g.x.json')), `what only the directory held: ${show(gone)}`);
 });
 
 await check('Runs (#234): a key spelled another way is gated', () => {
