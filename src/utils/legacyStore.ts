@@ -89,7 +89,9 @@ function unreadableMessage(file: UnreadableLegacyFile): string {
     : name === 'data.json'
       ? 'Repair it, or put a data.json that holds the store in its place. It is not skipped: it holds the confirmation flags, and without them every entry they flag would run unasked.'
       : 'Repair it, or move it away and the legacy store is migrated without it.';
-  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}`;
+  // Each way out leads to a migration, and so to what it replaces (backupsReplaced).
+  const dataDir = path.dirname(file.path);
+  return `The global store is not available: the legacy store file ${file.path} ${file.why}, so nothing was migrated, renamed or overwritten. ${wayOut}${backupsReplaced(dataDir, legacyFilesIn(dataDir))}`;
 }
 
 function notMigratedMessage(failed: FailedLegacyMigration): string {
@@ -98,7 +100,7 @@ function notMigratedMessage(failed: FailedLegacyMigration): string {
   // again. This said so for every failure, and running the command again
   // clears no directory that takes no write and no key too long for a file
   // name (#305 F138, its review, E).
-  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.`;
+  return `The global store is not available: the legacy store in ${failed.dataDir} was not migrated, and nothing reads or writes an empty store in its place. What stopped it: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Each command tries the migration again: it goes through once what stopped it is gone.${backupsReplaced(failed.dataDir, legacyFilesIn(failed.dataDir))}`;
 }
 
 /**
@@ -163,6 +165,12 @@ function besideStoreMessage(found: LegacyBesideStore): string {
 /**
  * What the migration a refusal asks for replaces, said after the way out
  * that leads to it; empty when it replaces nothing (owner, 2026-12-09).
+ * Every refusal that leads to a migration says it: beside a store
+ * directory, of a legacy file that cannot be read, and of a migration that
+ * was stopped (a `data.json` that is a link, with the three older files
+ * beside it: "delete the file" is followed by a migration of those three,
+ * which replaced the backup of each). The one that names no way out does
+ * not: beside a store directory whose lock could not be taken.
  *
  * Each stage renames what it migrated to its name with `.backup`, over a
  * file of that name: the first `entries.json`, `aliases.json` and

@@ -1642,4 +1642,73 @@ describe('#305 F141 (owner, 2026-12-09): the refusal names each .backup that the
     expect(r.stderr).toEndWith(`${THEN}\n`);
     expect(r.stderr).not.toContain('.backup');
   }, 60_000);
+
+  // The two refusals with no store directory in them lead to a migration
+  // too. Beside a `data.json` that is a link the older files stay (D1), and
+  // "delete the file" is then followed by a migration of the three, which
+  // replaced the backup of each without a word.
+  const ALL = ['data.json.backup', 'entries.json.backup', 'aliases.json.backup', 'confirm.json.backup'];
+  const STOPPED = 'Each command tries the migration again: it goes through once what stopped it is gone.';
+  const earlier = (name: string) => JSON.stringify({ earlier: name });
+
+  /** A unified `data.json` that is a link, the three older files that hold the same, an earlier `.backup` of each of the four: refused, by name. */
+  function linkedWithEarlierBackups(): void {
+    projectEntry();
+    const target = path.join(root, 'kept-elsewhere.json');
+    fs.writeFileSync(target, unified());
+    fs.symlinkSync(target, at('data.json'));
+    writeLegacy(threeFiles());
+    for (const name of ALL) fs.writeFileSync(at(name), earlier(name));
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`Refusing to read symlinked store file: ${at('data.json')}`);
+    expect(r.stderr).toEndWith(`${STOPPED}${replaces(ALL)}\n`);
+    for (const name of ALL) expect(fs.readFileSync(at(name), 'utf8'), `${name}: the refused command replaces none`).toBe(earlier(name));
+  }
+
+  it('a migration that a linked data.json stopped: the .backup of each legacy file is named, and each moved out first is as it was once the link is deleted', () => {
+    linkedWithEarlierBackups();
+    for (const name of ALL) fs.renameSync(at(name), path.join(root, name));
+    fs.rmSync(at('data.json'));
+    expectMigrates(['entries.json', 'aliases.json', 'confirm.json']);
+    for (const name of ALL) expect(fs.readFileSync(path.join(root, name), 'utf8'), name).toBe(earlier(name));
+  }, 60_000);
+
+  it('the same with none moved out: each of the four is replaced, as the message says', () => {
+    linkedWithEarlierBackups();
+    fs.rmSync(at('data.json'));
+    expectMigrates(['entries.json', 'aliases.json', 'confirm.json']);
+    for (const name of ALL) expect(fs.readFileSync(at(name), 'utf8'), name).not.toBe(earlier(name));
+  }, 60_000);
+
+  it('an entries.json that is not valid JSON and an earlier entries.json.backup: it is named after the way out, and moved out first is as it was once the file is repaired', () => {
+    projectEntry();
+    writeLegacy({ ...threeFiles(), 'entries.json': '{"a": {' });
+    fs.writeFileSync(at('entries.json.backup'), earlier('entries.json.backup'));
+    const r = rvr(['run', 'k.v']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`the legacy store file ${at('entries.json')} is not valid JSON, so nothing was migrated, renamed or overwritten.`);
+    expect(r.stderr).toEndWith(`Repair it, or move it away and the legacy store is migrated without it.${replaces(['entries.json.backup'])}\n`);
+
+    fs.renameSync(at('entries.json.backup'), path.join(root, 'entries.json.backup'));
+    fs.writeFileSync(at('entries.json'), threeFiles()['entries.json']);
+    expectMigrates(['entries.json', 'aliases.json', 'confirm.json']);
+    expect(fs.readFileSync(path.join(root, 'entries.json.backup'), 'utf8')).toBe(earlier('entries.json.backup'));
+  }, 60_000);
+
+  it('with no .backup in the data directory, neither of the two says anything of one', () => {
+    writeLegacy({ ...threeFiles(), 'entries.json': '{"a": {' });
+    const unreadable = rvr(['get', '-G']);
+    expect(unreadable.status, unreadable.all).toBe(1);
+    expect(unreadable.stderr).toEndWith('Repair it, or move it away and the legacy store is migrated without it.\n');
+
+    writeLegacy(threeFiles());
+    const target = path.join(root, 'kept-elsewhere.json');
+    fs.writeFileSync(target, unified());
+    fs.symlinkSync(target, at('data.json'));
+    const stopped = rvr(['get', '-G']);
+    expect(stopped.status, stopped.all).toBe(1);
+    expect(stopped.stderr).toEndWith(`${STOPPED}\n`);
+    expect(aside()).toEqual([]);
+  }, 60_000);
 });
