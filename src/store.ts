@@ -1069,19 +1069,46 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
  * and so was every command after it until they were moved by hand, at seven
  * kill points beyond the one F141's rule accepts. Each that holds exactly
  * what its section of the unified file holds is renamed aside here, as that
- * stage would have done. One that holds anything else stays where it is, and
- * the look after the stages refuses for it beside the store.
+ * stage would have done.
+ *
+ * All of them, or none (the pass on that round, D4): they were renamed one
+ * by one, so of an older store one of whose files holds something else the
+ * files that matched went aside and the command was refused for the one
+ * left. The way out that keeps the legacy store was then a migration of
+ * what was left: with an `aliases.json` left, one with no flag, and the
+ * entry ran. A killed stage leaves every file as the unified file holds
+ * it. Where one holds anything else they are an older store of the user's:
+ * they all stay, and the look after the stages refuses for them beside the
+ * store.
+ *
+ * None behind a link (D1): the stage reads a unified `data.json` through a
+ * symbolic link, and the second stage reads no store file through one. The
+ * older files went aside, the second stage refused the link, and with the
+ * link deleted, as that refusal says, no legacy file was left to migrate:
+ * the store was empty, and the entry ran. They stay, and are migrated once
+ * the link is gone.
  */
 function renameAsideWhatUnifiedHolds(unified: Record<string, unknown>, asFound: readonly string[]): void {
+  if (isSymbolicLink(getUnifiedDataFilePath())) return;
   const sections: [string, unknown][] = [
     [path.join(getDataDirectory(), 'entries.json'), unified.entries ?? {}],
     [getAliasFilePath(), unified.aliases ?? {}],
     [getConfirmFilePath(), unified.confirm ?? {}],
   ];
-  const held = sections.filter(([file, section]) => fs.existsSync(file) && isDeepStrictEqual(readJsonFileOr<unknown>(file), section));
-  if (held.length === 0 || somethingAtStoreDir()) return;
+  const there = sections.filter(([file]) => fs.existsSync(file));
+  const holdsItsSection = ([file, section]: [string, unknown]): boolean => isDeepStrictEqual(readJsonFileOr<unknown>(file), section);
+  if (there.length === 0 || !there.every(holdsItsSection)) return;
+  if (somethingAtStoreDir()) return;
   assertLegacyFilesAsFound(asFound);
-  for (const [file] of held) backupOldFile(file);
+  for (const [file] of there) backupOldFile(file);
+}
+
+function isSymbolicLink(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /**

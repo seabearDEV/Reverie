@@ -39,6 +39,14 @@
 //   migrates the legacy store whole before this one goes on.
 // - `aliases-rewritten`: `aliases.json`, which the first stage reads before
 //   the lists that follow it, is rewritten in place at the same length.
+// - `aliases-replaced`: `aliases.json` is replaced by another file of the
+//   same length and the same time of writing, as a restore or an editor's
+//   save with the times kept does: only which file it is tells.
+// - `store-file-in-place`, `store-link-in-place`: something that is no
+//   directory comes to be at the store directory's path: a regular file, a
+//   symbolic link that leads nowhere.
+// - `renamed-aside` (at `lock-wait` only): the unified `data.json` is renamed
+//   aside and the lock stays held, by another command.
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -122,6 +130,17 @@ function firstStage(): void {
   } else if (change === 'aliases-rewritten') {
     const list = path.join(dataDir, 'aliases.json');
     fs.writeFileSync(list, (read(list, 'utf8') as string).replace('a.b', 'a.c'));
+  } else if (change === 'aliases-replaced') {
+    const list = path.join(dataDir, 'aliases.json');
+    const was = fs.statSync(list);
+    const other = `${list}.other`;
+    fs.writeFileSync(other, (read(list, 'utf8') as string).replace('a.b', 'a.c'));
+    fs.utimesSync(other, was.atime, was.mtime);
+    fs.renameSync(other, list);
+  } else if (change === 'store-file-in-place') {
+    fs.writeFileSync(path.join(dataDir, 'store'), 'not a directory\n');
+  } else if (change === 'store-link-in-place') {
+    fs.symlinkSync(path.join(dataDir, 'nowhere'), path.join(dataDir, 'store'));
   } else {
     throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change}`);
   }
@@ -134,9 +153,9 @@ if (process.env.LEGACY_CHANGE_AT === 'lock-wait') {
   (fs as unknown as { statSync: Stat }).statSync = (file, ...rest) => {
     if (!fired && file === target && /acquireLock/.test(new Error().stack ?? '')) {
       fired = true;
-      if (change !== 'second-stage-ends') throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change} at lock-wait`);
+      if (change !== 'second-stage-ends' && change !== 'renamed-aside') throw new Error(`legacyFileChanges: unknown LEGACY_CHANGE ${change} at lock-wait`);
       fs.renameSync(path.join(dataDir, 'data.json'), path.join(dataDir, 'data.json.backup'));
-      fs.rmSync(target);
+      if (change === 'second-stage-ends') fs.rmSync(target);
     }
     return stat(file, ...rest);
   };

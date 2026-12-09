@@ -16,6 +16,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { getStoreLockKey, isEntryFilename, isValidEntryKey, keyFromFilename, parseEntryWrapper } from './directoryStore';
 import { STORE_LOCK_WAIT_MS, withFileLock } from './fileLock';
 import { jsonName } from './keyCollision';
@@ -196,10 +197,10 @@ function holdsEntriesOnly(file: string): boolean {
   return data !== undefined && !isUnified(data);
 }
 
-/** Does `file`, followed if it is a link, read as a unified store? */
-function holdsUnified(file: string): boolean {
+/** The unified store that `file` holds, followed if it is a link; undefined for anything else. */
+function unifiedIn(file: string): Record<string, unknown> | undefined {
   const data = jsonObjectIn(file);
-  return data !== undefined && isUnified(data);
+  return data !== undefined && isUnified(data) ? data : undefined;
 }
 
 /** As the first stage tells a unified file from one of entries only (store.ts, migrateToUnifiedFileLocked). */
@@ -252,19 +253,35 @@ const ENTRY_FILES: readonly string[] = ['data.json', 'entries.json'];
  * back. Renamed back it is migrated alone, the lists are refused beside the
  * store it makes, and the same hint was given again. It is no file of
  * entries to rename back; that the migration replaces it is still said.
+ *
+ * The pass on that round (D2): nor is the `entries.json.backup` beside it
+ * that holds what its entries hold. A finished migration of the three files
+ * leaves both, and "a migration that did not finish renamed it aside" was
+ * said of every one: renamed back beside a stray `confirm.json`, the entries
+ * were migrated with that list's flags alone, and an entry the store had
+ * flagged ran. (D3): where `entries.json.backup` is the file to rename back
+ * and a `data.json.backup` is there too, the migration replaces the second
+ * whether the first is renamed back or not, and that was said of the
+ * "otherwise" alone: renamed back as told, what only the unified backup
+ * held was nowhere.
  */
 function entriesAside(dataDir: string, present: readonly string[]): { hint: string; back: boolean } {
   if (present.some(name => ENTRY_FILES.includes(name))) return { hint: '', back: false };
   const there = ENTRY_FILES.map(name => `${name}.backup`).filter(name => fs.existsSync(path.join(dataDir, name)));
   // Only `data.json.backup` is replaced: the second stage renames the unified file it migrated over it.
   const replaced = there.includes('data.json.backup');
-  const back = there.filter(name => !(name === 'data.json.backup' && holdsUnified(path.join(dataDir, name))));
+  const unifiedAside = replaced ? unifiedIn(path.join(dataDir, 'data.json.backup')) : undefined;
+  const back = there.filter(name => name === 'data.json.backup'
+    ? unifiedAside === undefined
+    : !(unifiedAside !== undefined && isDeepStrictEqual(jsonObjectIn(path.join(dataDir, name)), unifiedAside.entries ?? {})));
   if (back.length === 0) {
     return { hint: replaced ? `No data.json or entries.json is among them, so the store is migrated with no entry, and data.json.backup, which holds a store, is replaced: move it out of ${dataDir} first if it is wanted. ` : '', back: false };
   }
   const [are, one] = back.length > 1 ? ['are', 'one'] : ['is', 'it'];
+  // Renamed back, `data.json.backup` is not there to be replaced; left beside an `entries.json.backup` that is renamed back, it is.
+  const either = replaced && !(back.length === 1 && back[0] === 'data.json.backup');
   return {
-    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced ? ', and data.json.backup is replaced' : ''}. `,
+    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries, a migration that did not finish renamed it aside, so rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}`,
     back: true,
   };
 }
