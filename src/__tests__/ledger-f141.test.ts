@@ -41,7 +41,7 @@
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME and RVR_DATA_DIR; every spawn has a kill timeout.
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -50,6 +50,7 @@ import { openMcpSession } from './helpers/mcpSession';
 
 const CLI = path.resolve('dist/index.js');
 const HOOK = path.resolve('src/__tests__/helpers/legacyFileChanges.ts');
+const PAUSE = path.resolve('src/__tests__/helpers/migrationPause.ts');
 const KILL_MS = 10_000;
 const LEGACY = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
 
@@ -2215,6 +2216,21 @@ describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a
     expect(fs.readFileSync(path.join(at('store.migrating-abc123'), 'a.b.json'), 'utf8')).toBe('{"value": "tou');
   }, 60_000);
 
+  it('the store it puts in place, the global one or a project\'s, is its owner\'s alone (0700) under a umask that would give more', () => {
+    // The working directory is made 0700 whatever the umask, and it is that directory that becomes the store.
+    const other = path.join(root, 'other-project');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, '.codexcli.json'), JSON.stringify({ entries: { p: { q: 'v' } }, aliases: {}, confirm: {} }));
+    fs.writeFileSync(at('data.json'), unified());
+
+    for (const [cwd, args, listed, made] of [[proj, ['get', '-G'], 'a.b', store()], [other, ['get'], 'p.q', path.join(other, '.reverie')]] as const) {
+      const r = spawnSync('sh', ['-c', 'umask 022 && exec bun "$0" "$@"', CLI, ...args], { cwd, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+      expect(r.status, r.stdout.toString() + r.stderr.toString()).toBe(0);
+      expect(r.stdout.toString()).toContain(listed);
+      expect((fs.statSync(made).mode & 0o777).toString(8), made).toBe('700');
+    }
+  }, 60_000);
+
   it("in a project: a .reverie.tmp directory beside a legacy .codexcli.json is there after that file's migration", () => {
     const other = path.join(root, 'other-project');
     fs.mkdirSync(path.join(other, '.reverie.tmp'), { recursive: true });
@@ -2228,6 +2244,142 @@ describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a
     expect(fs.readFileSync(path.join(other, '.reverie.tmp', 'notes-of-mine.txt'), 'utf8')).toBe('kept');
     expect(working(other)).toEqual([]);
   }, 60_000);
+});
+
+describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store never build in the same directory', () => {
+  // Older, and closed by F147's fix. The second stage built the new store in
+  // one fixed directory, `<store>.tmp`, cleared first. A second command that
+  // found the first's lock stale (ten seconds on, the first still running)
+  // cleared the first's directory and built its own at the same path; the
+  // first, going on, renamed that half-built directory into place as the
+  // store: an entry with no `_confirm.json` beside it, and it ran unasked.
+  // Each migration builds in a directory of its own. These hold for any one
+  // fixed name, not only for the old one, and for a project's store as for
+  // the global one: it is one function.
+  const STEP_MS = 15_000;
+  const CHILD_MS = 40_000;
+  const live: ChildProcess[] = [];
+  const other = () => path.join(root, 'other-project');
+  const asks = (cwd: string, args: string[]) => {
+    const asked = spawnSync('bun', [CLI, ...args], { cwd, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+    expect(asked.status, `${args.join(' ')}: ${asked.stdout.toString()}${asked.stderr.toString()}`).toBe(1);
+    expect(asked.stderr.toString(), args.join(' ')).toContain('requires confirmation');
+  };
+
+  /** Where a legacy store is migrated: the directory its file is in, the store's name there, and the command that lists it. */
+  interface Place { name: string; dir: () => string; store: string; cwd: () => string; list: string[]; key: string; seed: () => void; whole: () => void }
+  const GLOBAL: Place = {
+    name: 'the global store', dir: () => dataDir, store: 'store', cwd: () => proj, list: ['get', '-G'], key: 'a.b',
+    seed: () => { projectEntry(); fs.writeFileSync(at('data.json'), unified()); },
+    whole: () => expectMigrates(['data.json']),
+  };
+  const PROJECT: Place = {
+    name: 'a project\'s store', dir: other, store: '.reverie', cwd: other, list: ['get'], key: 'p.q',
+    seed: () => {
+      fs.mkdirSync(other());
+      fs.writeFileSync(path.join(other(), '.codexcli.json'), JSON.stringify({ entries: { p: { q: `touch ${ran()}` } }, aliases: { al: 'p.q' }, confirm: { 'p.q': true } }));
+    },
+    whole: () => {
+      const made = path.join(other(), '.reverie');
+      expect(JSON.parse(fs.readFileSync(path.join(made, '_confirm.json'), 'utf8'))).toEqual({ 'p.q': true });
+      expect(JSON.parse(fs.readFileSync(path.join(made, '_aliases.json'), 'utf8'))).toEqual({ al: 'p.q' });
+      expect(fs.readdirSync(other()).sort()).toEqual(['.codexcli.json.backup', '.reverie']);
+      asks(other(), ['run', 'p.q']);
+      asks(other(), ['run', 'al']);
+      expect(fs.existsSync(ran())).toBe(false);
+    },
+  };
+  const storeOf = (place: Place) => path.join(place.dir(), place.store);
+
+  afterEach(() => {
+    for (const child of live.splice(0)) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  });
+
+  /** The listing command, started and left running: it stops at one step of its second stage (helpers/migrationPause.ts) until `goOn()`. */
+  function start(place: Place, name: string, step: string) {
+    const mark = path.join(root, `${name}.at`);
+    const until = path.join(root, `${name}.go`);
+    const child = spawn('bun', ['--preload', PAUSE, CLI, ...place.list], {
+      cwd: place.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...env(), MIGRATION_PAUSE_AT: step, MIGRATION_PAUSE_MARK: mark, MIGRATION_PAUSE_UNTIL: until, MIGRATION_PAUSE_STORE: storeOf(place) },
+    });
+    live.push(child);
+    let stdout = '';
+    let all = '';
+    child.stdout.on('data', (bytes: Buffer) => { stdout += bytes.toString(); all += bytes.toString(); });
+    child.stderr.on('data', (bytes: Buffer) => { all += bytes.toString(); });
+    const killer = setTimeout(() => child.kill('SIGKILL'), CHILD_MS);
+    killer.unref();
+    const ended = new Promise<{ status: number | null; stdout: string; all: string }>(resolve => {
+      child.on('close', status => { clearTimeout(killer); resolve({ status, stdout, all }); });
+    });
+    /** The command's working directory, once it has stopped at its step. */
+    const stopped = async (): Promise<string> => {
+      const end = Date.now() + STEP_MS;
+      while (!fs.existsSync(mark)) {
+        if (child.exitCode !== null || child.signalCode !== null || Date.now() > end) throw new Error(`the ${name} command did not reach ${step}: ${all}`);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return fs.readFileSync(mark, 'utf8');
+    };
+    return { stopped, goOn: () => fs.writeFileSync(until, ''), ended };
+  }
+
+  /**
+   * The first command stops with its working directory complete, before the
+   * rename to the store's path, and its lock goes stale. The second finds it
+   * so, starts its own migration and stops after its first file. The first
+   * goes on to its end, then the second.
+   */
+  async function twoUnderAStaleLock(place: Place) {
+    place.seed();
+    const first = start(place, 'first', 'before-swap');
+    const firstDir = await first.stopped();
+    const before = new Date(Date.now() - 11_000);
+    fs.utimesSync(`${storeOf(place)}.lock`, before, before);
+    const second = start(place, 'second', 'write:1');
+    const secondDir = await second.stopped();
+    first.goOn();
+    const firstEnd = await first.ended;
+    second.goOn();
+    const secondEnd = await second.ended;
+    return { firstDir, secondDir, firstEnd, secondEnd };
+  }
+
+  for (const place of [GLOBAL, PROJECT]) {
+    it(`${place.name}: each builds in a directory of its own, beside the store's path, named ${place.store}.migrating- and more; neither is left`, async () => {
+      const { firstDir, secondDir } = await twoUnderAStaleLock(place);
+
+      const prefix = `${place.store}.migrating-`;
+      for (const dir of [firstDir, secondDir]) {
+        expect(path.dirname(dir)).toBe(place.dir());
+        expect(path.basename(dir).slice(0, prefix.length)).toBe(prefix);
+        expect(path.basename(dir).length, dir).toBeGreaterThan(prefix.length);
+      }
+      expect(secondDir, 'the second command built in the first\'s directory').not.toBe(firstDir);
+      expect(fs.existsSync(firstDir), 'the first\'s directory is the store now').toBe(false);
+      expect(fs.existsSync(secondDir), 'the second\'s directory is removed').toBe(false);
+    }, 60_000);
+
+    it(`${place.name}: the store is whole, with its flags and its alias; the first command is answered from it, and a flagged entry asks`, async () => {
+      const { firstEnd, secondEnd } = await twoUnderAStaleLock(place);
+
+      expect(firstEnd.status, firstEnd.all).toBe(0);
+      expect(firstEnd.stdout).toContain(place.key);
+      // The second's own migration ends at a store that is in place. For the
+      // global store it is then answered from that store. In a project a
+      // migration that does not go through says nothing, and that command
+      // lists no entry (older, and on #305): what it prints is not held here.
+      if (place === GLOBAL) {
+        expect(secondEnd.status, secondEnd.all).toBe(0);
+        expect(secondEnd.stdout).toContain(place.key);
+      }
+      expect(fs.existsSync(path.join(storeOf(place), '_confirm.json')), 'the store has its list of flags').toBe(true);
+      place.whole();
+    }, 60_000);
+  }
 });
 
 describe('#305 F146 (owner, 2026-12-09): a refusal that offers moving the store directory aside says what that costs', () => {
