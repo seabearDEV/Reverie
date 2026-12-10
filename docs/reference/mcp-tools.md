@@ -44,6 +44,7 @@ CLI: [`rvr set`](commands.md#set)
 | `encrypt` | boolean |  | Encrypt the value with the provided password |
 | `password` | string |  | Password for encryption (required when encrypt is true) |
 | `fold` | boolean |  | Delete the entry's replies: the value takes them in |
+| `exact` | boolean |  | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `scope` | "project" \| "global" |  | Data scope (omit for auto: project if available, else global; "project" with no project refuses) |
 
 ## reverie_get
@@ -74,6 +75,7 @@ CLI: [`rvr remove`](commands.md#remove)
 |---|---|---|---|
 | `key` | string | yes | Dot-notation key to remove |
 | `is_alias` | boolean |  | If true, remove the alias only (keep the entry) |
+| `exact` | boolean |  | The name is the key itself: no alias is looked up, no trailing colon dropped |
 | `scope` | "project" \| "global" |  | Data scope (omit for auto: project if available, else global; "project" with no project refuses) |
 
 ## reverie_reply

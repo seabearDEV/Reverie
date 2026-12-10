@@ -2516,23 +2516,48 @@ await check('Known issues: while the global store is refused, reverie_context wi
   }
 });
 
-await check('Known issues: the MCP tools have no exact form; with an alias named as an entry, reverie_set and reverie_remove write and remove the alias\'s target', async () => {
-  const b = box('known-mcp-exact');
+await check('New (#305 F142): over MCP, reverie_set and reverie_remove with exact: true write and remove the entry of that name; without it, an alias\'s target', async () => {
+  const b = box('mcp-exact');
   const p = b.proj();
+  const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
   b.r(['set', 'ex.oth', 'keep'], { cwd: p });
   b.r(['set', 'ex.named', 'mine'], { cwd: p });
   // An alias with an entry's name: no write makes one, a clone can ship one.
+  fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth', 'ex.al': 'ex.oth' }));
+  const s = mcp(p, b.env);
+  try {
+    const set = await s.call('reverie_set', { key: 'ex.named', value: 'the entry itself', exact: true });
+    expect(!set.isError && set.text.includes('Set: ex.named ') && value('ex.named') === 'the entry itself' && value('ex.oth') === 'keep', `reverie_set with exact: ${set.text} / ${value('ex.named')} / ${value('ex.oth')}`);
+    // No new entry under an alias's name, as set --exact.
+    const under = await s.call('reverie_set', { key: 'ex.al', value: 'other', exact: true });
+    expect(under.isError && !fs.existsSync(store(p, 'ex.al.json')) && value('ex.oth') === 'keep', `reverie_set with exact under an alias's name: ${under.text}`);
+    // Without it the name is read as before: through the alias.
+    const plain = await s.call('reverie_set', { key: 'ex.named', value: 'through the alias' });
+    expect(!plain.isError && plain.text.includes('Set: ex.oth ') && value('ex.oth') === 'through the alias' && value('ex.named') === 'the entry itself', `reverie_set without exact: ${plain.text}`);
+    const both = await s.call('reverie_remove', { key: 'ex.al', is_alias: true, exact: true });
+    expect(both.isError && read(store(p, '_aliases.json')).includes('ex.al'), `reverie_remove with is_alias and exact: ${both.text}`);
+    const rm = await s.call('reverie_remove', { key: 'ex.named', exact: true });
+    expect(!rm.isError && rm.text.includes('Removed: ex.named') && !fs.existsSync(store(p, 'ex.named.json')) && value('ex.oth') === 'through the alias', `reverie_remove with exact: ${rm.text}`);
+  } finally {
+    s.close();
+  }
+});
+
+await check('Known issues: reverie_get has no exact form and ignores the parameter; with an alias named as an entry it shows the alias\'s target, and says the entry cannot be reached by that name', async () => {
+  const b = box('known-mcp-exact');
+  const p = b.proj();
+  b.r(['set', 'ex.oth', 'the target'], { cwd: p });
+  b.r(['set', 'ex.named', 'mine'], { cwd: p });
   fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth' }));
   const lint = b.r(['--json', 'lint'], { cwd: p });
   expect(lint.ecode === 'INVALID_INPUT' && JSON.stringify(lint.json?.result ?? {}).includes('ex.named'), `lint does not report it: ${show(lint)}`);
   const s = mcp(p, b.env);
   try {
-    const set = await s.call('reverie_set', { key: 'ex.named', value: 'through the alias', exact: true });
-    const target = b.r(['get', '--exact', 'ex.oth', '-p'], { cwd: p });
+    const got = await s.call('reverie_get', { key: 'ex.named', exact: true });
+    expect(!got.isError && got.text.includes('the target') && !got.text.includes('mine') && /cannot be reached by this name/.test(got.text), `reverie_get with exact: ${got.text}`);
+    // The command the messages name shows the entry.
     const named = b.r(['get', '--exact', 'ex.named', '-p'], { cwd: p });
-    expect(!set.isError && set.text.includes('ex.oth') && target.out.trim() === 'through the alias' && named.out.trim() === 'mine', `reverie_set: ${set.text} / ${show(target)} / ${show(named)}`);
-    const rm = await s.call('reverie_remove', { key: 'ex.named', exact: true });
-    expect(!rm.isError && rm.text.includes('ex.oth') && !fs.existsSync(store(p, 'ex.oth.json')) && fs.existsSync(store(p, 'ex.named.json')), `reverie_remove: ${rm.text}`);
+    expect(named.out.trim() === 'mine', `get --exact: ${show(named)}`);
   } finally {
     s.close();
   }
