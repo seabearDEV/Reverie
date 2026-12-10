@@ -42,8 +42,9 @@ describe('MCP handshake size budget (#126)', () => {
     expect(registeredTools.length).toBe(21);
   });
 
-  // #305 F142: the wrapper leaves the alias out of a call's audit row for
-  // these two tools; a tool that does not declare `exact` never sees it.
+  // #305 F142: with `exact: true` the wrapper leaves the alias out of a
+  // call's audit row, for these two tools and no other; a tool that does not
+  // declare `exact` answers as without it.
   it('exact is a parameter of reverie_set and reverie_remove, and of no other tool', () => {
     expect(registeredTools.filter(t => 'exact' in t.schema).map(t => t.name).sort()).toEqual(['reverie_remove', 'reverie_set']);
   });

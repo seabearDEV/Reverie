@@ -1,24 +1,32 @@
 // #305 F142: `exact` on the MCP write tools, as #341 gave the CLI `--exact`.
 //
-// With an alias that has an entry's name (no write makes one; a clone can
-// ship one, a merge can bring one in), `reverie_set` and `reverie_remove` on
-// that name wrote and removed the alias's target, and a call that passed
-// `exact: true` was answered as one without it. With `exact: true` the name
-// is the key itself, as with `rvr set --exact` and `rvr rm --exact`: no alias
-// is looked up and no trailing colon dropped.
+// With an alias that has an entry's name (no write makes one but an import
+// of a file that holds both; a clone can ship one, a merge can bring one in),
+// `reverie_set` and `reverie_remove` on that name wrote and removed the
+// alias's target, and a call that passed `exact: true` was answered as one
+// without it. With `exact: true` the name is the key itself, as with
+// `rvr set --exact` and `rvr rm --exact`: no alias is looked up and no
+// trailing colon dropped.
 //
 // Each case makes one state in two sandboxes, runs the command in the first
 // and the tool in the second, and compares what the two then hold: each
 // store's entries (their values), alias map, flags, and the keys that have
-// replies. Each also reads the call's row in the audit log on both sides
-// (its key, success, value before and after, alias resolved, error code),
-// but for the refusal of is_alias with exact, where the tool's code alone is
-// read. What the stores and the rows are is asserted outright as well, so
-// that two wrong answers that agree do not pass. With exact the two rows
-// are the same but for a name that is no entry: there the command warns and
-// ends 0 and the tool answers NOT_FOUND, with exact as without. Without
-// exact the rows name the key differently through an alias, as before (the
-// last tests say how).
+// replies. What the stores are is asserted outright as well, so that two
+// wrong answers that agree do not pass.
+//
+// Each case also reads the call's row in the audit log on both sides (its
+// key, success, value before and after, alias resolved, error code), and
+// asserts what each is. With exact, in the states this file builds, the two
+// rows are the same but in three:
+//   - a name that is no entry: the command warns and ends 0, the tool answers
+//     NOT_FOUND (the same without exact, which the last tests show);
+//   - an entry file that does not parse, under an alias of its name, written
+//     to: both refuse and write nothing, the command because it cannot read
+//     the file, the tool because the name is an alias's;
+//   - is_alias with exact: the command is refused before it writes a row.
+// Without exact the rows name the key differently through an alias, as
+// before (the last tests say how); a removal with is_alias has its rows
+// read by no test here.
 //
 // Spawns the built dist (assumes `bun run build` has run), each sandbox with
 // a private HOME and RVR_DATA_DIR.
@@ -114,6 +122,10 @@ function sandbox() {
       expect(rows.length, `no ${src} row for ${tool}`).toBeGreaterThan(0);
       const newest = rows[0];
       return { key: newest.key, success: newest.success, before: newest.before, after: newest.after, aliasResolved: newest.aliasResolved, errorCode: newest.errorCode };
+    },
+    /** How many rows the audit log has for `tool` called from `src`. */
+    count(src: 'cli' | 'mcp', tool: string): number {
+      return (JSON.parse(ok(['--json', 'audit', '--include-test', '-n', '100']).stdout) as { result: Row[] }).result.filter(r => r.src === src && r.tool === tool).length;
     },
     close() {
       session?.close();
@@ -332,6 +344,30 @@ describe('#305 F142: reverie_set and reverie_remove with exact read the name as 
     rows(cli, mcp, 'reverie_remove', { key: 'Dxp', success: true });
   }, 60_000);
 
+  it('an entry file that does not parse: reverie_set with exact writes nothing, as the command; the two refuse by different rules', async () => {
+    const [cli, mcp] = twice(s => {
+      other(s, 'project');
+      s.ok(['set', 'Dxp', 'v']);
+      fs.writeFileSync(path.join(s.dir('project'), 'Dxp.json'), '{"value": "tru');
+      s.aliases('project', { Dxp: 'oth' });
+    });
+    const before = mcp.holds();
+
+    const refused = cli.rvr(['set', '--exact', 'Dxp', 'NEW']);
+    const set = await mcp.tool('reverie_set', { key: 'Dxp', value: 'NEW', exact: true });
+
+    expect(refused.status, refused.all).toBe(1);
+    expect(refused.all).toContain('is not a valid store file');
+    expect(set.isError, set.text).toBe(true);
+    expect(set.text).toContain('Refusing to write \'Dxp\'');
+    expect(mcp.holds(), 'nothing is written: not the file, and not the alias\'s target').toEqual(before);
+    expect(mcp.holds()).toEqual(cli.holds());
+    // The command refuses the file it cannot read, the tool the name of an alias. Neither row has the value of the alias's target.
+    const unset = { before: undefined, after: undefined, aliasResolved: undefined };
+    expect(cli.row('cli', 'reverie_set')).toEqual({ ...unset, key: 'Dxp', success: false, errorCode: 'STORE_UNREADABLE' });
+    expect(mcp.row('mcp', 'reverie_set')).toEqual({ ...unset, key: 'Dxp', success: false, errorCode: 'INVALID_INPUT' });
+  }, 60_000);
+
   it('replies left without their entry: reverie_remove with exact removes them, and leaves the replies to the alias\'s target', async () => {
     const [cli, mcp] = twice(s => {
       other(s, 'project');
@@ -365,6 +401,7 @@ describe('#305 F142: reverie_set and reverie_remove with exact read the name as 
     expect(removed.isError, removed.text).toBe(true);
     expect(removed.text).toContain('exact');
     expect(mcp.row('mcp', 'reverie_remove').errorCode).toBe('INVALID_INPUT');
+    expect(cli.count('cli', 'reverie_remove'), 'the command is refused before it writes a row').toBe(0);
     expect(mcp.holds(), 'nothing is removed').toEqual(before);
     expect(mcp.holds()).toEqual(cli.holds());
   }, 60_000);
@@ -383,6 +420,7 @@ describe('#305 F142: reverie_set and reverie_remove with exact read the name as 
     const written = { ...before, project: { ...before.project, entries: { ...before.project?.entries, Dxp: 'NEW' } } };
     expect(mcp.holds()).toEqual(written);
     expect(mcp.holds()).toEqual(cli.holds());
+    rows(cli, mcp, 'reverie_set', { key: 'Dxp', success: true, before: 'v', after: 'NEW' });
 
     const noNew = cli.rvr(['set', '--exact', 'fresh.key', 'V']);
     const fresh = await mcp.tool('reverie_set', { key: 'fresh.key', value: 'V', exact: true });
@@ -420,16 +458,27 @@ describe('#305 F142: reverie_set and reverie_remove with exact read the name as 
     expect(viaColon.isError, viaColon.text).toBe(false);
     expect(mcp.holds().project?.entries).toEqual({ Dxp: 'echo Dxp', oth: 'TWO' });
     expect(mcp.holds()).toEqual(cli.holds());
+    expect(mcp.row('mcp', 'reverie_set')).toEqual({ ...unset, key: 'oth:', success: true, before: 'ONE', after: 'TWO', aliasResolved: 'oth' });
+    expect(cli.row('cli', 'reverie_set')).toEqual({ ...unset, key: 'oth', success: true, before: 'ONE', after: 'TWO', aliasResolved: 'oth' });
 
-    cli.ok(['rm', '-f', 'al']);
-    const removed = await mcp.tool('reverie_remove', { key: 'al', ...exact });
+    // is_alias removes the alias and keeps its target, as before.
+    cli.ok(['rm', '-f', '-a', 'al']);
+    const unaliased = await mcp.tool('reverie_remove', { key: 'al', is_alias: true, ...exact });
+    expect(unaliased.isError, unaliased.text).toBe(false);
+    expect(unaliased.text).toContain('Alias removed: al');
+    expect(mcp.holds().project, 'the alias is gone, and nothing else').toEqual({ ...before.project, entries: { Dxp: 'echo Dxp', oth: 'TWO' }, aliases: { Dxp: 'oth' } });
+    expect(mcp.holds()).toEqual(cli.holds());
+
+    // The alias named as an entry: its target is removed, with its reply, and the entry of that name is left.
+    cli.ok(['rm', '-f', 'Dxp']);
+    const removed = await mcp.tool('reverie_remove', { key: 'Dxp', ...exact });
     expect(removed.isError, removed.text).toBe(false);
     expect(removed.text).toContain('Removed: oth');
-    expect(mcp.holds().project?.entries, 'the alias\'s target is removed, and the entry named as an alias is left').toEqual({ Dxp: 'echo Dxp' });
-    expect(mcp.holds().project?.threads, 'the target\'s reply goes with it, and the entry\'s stays').toEqual(['Dxp']);
+    expect(mcp.holds().project?.entries).toEqual({ Dxp: 'echo Dxp' });
+    expect(mcp.holds().project?.threads).toEqual(['Dxp']);
     expect(mcp.holds().project?.flags).toEqual(before.project?.flags);
     expect(mcp.holds()).toEqual(cli.holds());
-    expect(mcp.row('mcp', 'reverie_remove')).toEqual({ ...unset, key: 'al', success: true, before: 'TWO', aliasResolved: 'oth' });
+    expect(mcp.row('mcp', 'reverie_remove')).toEqual({ ...unset, key: 'Dxp', success: true, before: 'TWO', aliasResolved: 'oth' });
     expect(cli.row('cli', 'reverie_remove')).toEqual({ ...unset, key: 'oth', success: true, before: 'TWO', aliasResolved: 'oth' });
 
     // A name that is no entry: the tool answers with an error, where the command warns and ends 0.

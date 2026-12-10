@@ -2522,7 +2522,7 @@ await check('New (#305 F142): over MCP, reverie_set and reverie_remove with exac
   const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
   b.r(['set', 'ex.oth', 'keep'], { cwd: p });
   b.r(['set', 'ex.named', 'mine'], { cwd: p });
-  // An alias with an entry's name: no write makes one, a clone can ship one.
+  // An alias with an entry's name, as a clone can ship one.
   fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth', 'ex.al': 'ex.oth' }));
   const s = mcp(p, b.env);
   try {
@@ -2538,6 +2538,9 @@ await check('New (#305 F142): over MCP, reverie_set and reverie_remove with exac
     expect(both.isError && read(store(p, '_aliases.json')).includes('ex.al'), `reverie_remove with is_alias and exact: ${both.text}`);
     const rm = await s.call('reverie_remove', { key: 'ex.named', exact: true });
     expect(!rm.isError && rm.text.includes('Removed: ex.named') && !fs.existsSync(store(p, 'ex.named.json')) && value('ex.oth') === 'through the alias', `reverie_remove with exact: ${rm.text}`);
+    // Without it the name is read as before: the alias's target is removed.
+    const plainRm = await s.call('reverie_remove', { key: 'ex.al' });
+    expect(!plainRm.isError && plainRm.text.includes('Removed: ex.oth') && !fs.existsSync(store(p, 'ex.oth.json')), `reverie_remove without exact: ${plainRm.text}`);
   } finally {
     s.close();
   }
