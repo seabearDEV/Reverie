@@ -2283,7 +2283,8 @@ describe('#305 F148 (owner, 2026-12-09), and K1 and K2 of the pass on the sevent
   // looks stale (directories named by a slot, those more than ten seconds old
   // cleared first, the lowest free slot taken). Only the lock was aged, by
   // hand; where the clock does it, what the first command made is about as
-  // old as its lock. The lock goes stale in two ways here:
+  // old as its lock. In the tests of two commands at once the lock goes stale
+  // in two ways:
   //
   // - by hand (utimes): the lock's access and modification times are set
   //   eleven seconds back, and those of the first's directory and of each
@@ -2300,10 +2301,17 @@ describe('#305 F148 (owner, 2026-12-09), and K1 and K2 of the pass on the sevent
   // K2: nor for a directory named by the command's process id, which the next
   // command to get that number shares with what a killed migration left. The
   // last two tests rename such a leftover to the prefix and the next
-  // command's process id in decimal, and to no other name made from it.
+  // command's process id in decimal, and to no other name made from it. Of
+  // the times, they set the killed migration's lock eleven seconds back by
+  // hand and no other: what it left is a moment old when the next command
+  // starts.
   //
   // Among what no test here holds: a rule that reads a change time and waits
   // longer than the test on the clock does (about ten and a half seconds);
+  // a directory named by the process id that is built in once what is there
+  // is more than ten seconds old, and left for a name of its own until then
+  // (the last two tests' leftover is a moment old; one that the clock had
+  // aged with its lock would be about as old as the lock);
   // and how many names a name drawn at random is drawn from. Such a name
   // fails a run only when the two commands of one interleave draw the same.
   const STEP_MS = 15_000;
@@ -2505,7 +2513,7 @@ describe('#305 F148 (owner, 2026-12-09), and K1 and K2 of the pass on the sevent
   }, 90_000);
 
   for (const place of [GLOBAL, PROJECT]) {
-    it(`${place.name}: what a killed migration left, renamed to ${place.store}.migrating-<the next command's process id>, is as it was after that command; the entry only it holds is not in the store and does not run, and the store is whole`, async () => {
+    it(`${place.name}: what a killed migration left, a moment old beside its lock set eleven seconds back, and renamed to ${place.store}.migrating-<the next command's process id>, is as it was after that command; the entry only it holds is not in the store and does not run, and the store is whole`, async () => {
       // A migration of a legacy store that holds `old.cmd`, flagged, killed after its second file.
       place.seed();
       place.legacy(true);
@@ -2517,7 +2525,7 @@ describe('#305 F148 (owner, 2026-12-09), and K1 and K2 of the pass on the sevent
       expect(held, 'what the killed migration left').toEqual([`${place.key}.json`, 'old.cmd.json'].sort());
       const bytes = held.map(name => fs.readFileSync(path.join(left, name), 'utf8'));
 
-      // Its lock is set eleven seconds back, which is stale, and the legacy store is written again without `old.cmd` and its flag.
+      // Its lock is set eleven seconds back, which is stale, and what it left is not aged. The legacy store is written again without `old.cmd` and its flag.
       const lock = `${storeOf(place)}.lock`;
       expect(fs.existsSync(lock), 'the killed command left its lock').toBe(true);
       const elevenSeconds = new Date(Date.now() - 11_000);
