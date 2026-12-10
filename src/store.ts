@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { CodexData, CodexValue } from './types';
 import {
   getUnifiedDataFilePath,
@@ -24,7 +25,7 @@ import { flattenObject, removeFlatKeysUnder } from './utils/objectPath';
 import { debug } from './utils/debug';
 import { registerUnreadableSource, type UnreadableFile } from './utils/unreadable';
 import { toStoreWriteError } from './utils/storeWriteError';
-import { LegacyMigrationRefusal, hasLegacyFile, legacyFileWarning, noStoreBesideLegacy, unreadableLegacyFile } from './utils/legacyStore';
+import { LegacyMigrationRefusal, hasLegacyFile, legacyStagesRun, refusalBesideStore, unreadableLegacyFile } from './utils/legacyStore';
 import { registerStoredKeysSource } from './utils/keyCollision';
 import { registerReplyStoreDirs } from './utils/replyStoreDirs';
 import { resolveScopeForWrite, ProjectResolutionError, registerProjectStoreLookup } from './projectResolution';
@@ -170,6 +171,7 @@ let migrationDone = false;
 // again within this command or MCP call (cleared by rescanStores and
 // clearStoreCaches, as the project store's is, L50). Each try waits the store
 // lock out, and one call reaches the global store several times.
+// F141: so does the question a legacy file beside a store directory raises.
 let globalMigrationRefusal: LegacyMigrationRefusal | null = null;
 
 /** Ensure the v1.10.0 global store directory exists. */
@@ -208,15 +210,18 @@ function getGlobalStore(): ScopedStore {
       // #305 F129: neither stage runs past a legacy file that cannot be read
       // as a JSON object. The first read it, waited on a FIFO, and took any
       // other failure for an empty file; the second migrates a `data.json`
-      // on its own, and with a store directory in place renames one aside.
-      // With no store directory this throws, and nothing above is latched:
-      // the next call looks again, so a long-lived process migrates as soon
-      // as the file is dealt with.
-      const refused = refusesLegacyMigration();
+      // on its own. F141: nor beside a store directory, where the second
+      // renamed the file aside unmigrated. This throws, and nothing above is
+      // latched but the refusal of this call: the next call looks again, so
+      // a long-lived process migrates as soon as the file is dealt with.
+      refuseLegacyMigration();
       let failure: unknown;
       let warning: string | undefined;
+      // What a refusal says of renames from here on (the review of #346, 6):
+      // the stages have a legacy file to rename.
+      if (hasLegacyFile(getDataDirectory())) legacyStagesRun();
       try {
-        if (!refused) migrateToUnifiedFile();
+        migrateToUnifiedFile();
       } catch (err) {
         debug(`Legacy→unified migration error: ${String(err)}`);
         failure = err;
@@ -230,7 +235,9 @@ function getGlobalStore(): ScopedStore {
         // next command's migration replaced `data.json.backup`, the only
         // copy of the entries. With no store directory the refusal below
         // answers, and the next call tries both stages again.
-        if (!refused && failure === undefined) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath());
+        // F141: a directory that came to be there since the look above is
+        // left with its file beside it, for the look below.
+        if (failure === undefined) migrateFileToDirectory(getUnifiedDataFilePath(), getGlobalStoreDirPath(), { lingering: 'leave' });
       } catch (err) {
         debug(`Unified→directory migration error (global): ${String(err)}`);
         failure = err;
@@ -259,6 +266,15 @@ function getGlobalStore(): ScopedStore {
           );
         }
       }
+      // #305 F141: asked again of what the stages found or left. A directory
+      // another command's migration put in place since the first look, with
+      // a legacy file still beside it (that command killed before its last
+      // rename; a stage here that failed), is no store to open either. Nor
+      // is the one these stages made from a unified `data.json` while an
+      // older `entries.json`, `aliases.json` or `confirm.json` that holds
+      // something else is still there: the first stage takes the unified
+      // file, and renames aside only what that file holds.
+      refuseLegacyBesideStore();
       migrationDone = true;
     }
     globalStore = createDirectoryStore(getGlobalStoreDirPath, ensureGlobalStoreDirExists);
@@ -826,10 +842,27 @@ export function clearStoreCaches(): void {
 export function rescanStores(): void {
   legacyMigrationFailed = null;   // #305 L50: one try per call
   globalMigrationRefusal = null;  // #305 F138: and one of the global store's
+  // #305 F141: a legacy file put beside a store this process has open is
+  // asked about as a new process asks, on each call while it is there. The
+  // open store answered on, as if the file were not there.
+  if (migrationDone && hasLegacyFileInDataDir()) {
+    globalStore?.clear();
+    globalStore = null;
+    migrationDone = false;
+  }
   for (const store of [globalStore, projectStore]) {
     if (!store) continue;
     store.clear();
     try { store.load(); } catch { /* the call's own read meets it, and reports it */ }
+  }
+}
+
+/** Is a legacy file in the data directory? False when the directory cannot be named. */
+function hasLegacyFileInDataDir(): boolean {
+  try {
+    return hasLegacyFile(getDataDirectory());
+  } catch {
+    return false;
   }
 }
 
@@ -876,37 +909,35 @@ export function getStalenessTag(key: string, meta: Record<string, number>): stri
 // ── Migration ──────────────────────────────────────────────────────────
 
 /**
- * #305 F129: does the legacy migration refuse (utils/legacyStore.ts)? All or
+ * #305 F129: the legacy migration refuses (utils/legacyStore.ts). All or
  * nothing: one legacy file that cannot be read as a JSON object stops it.
+ * The global store is then not available, and this throws: the legacy store
+ * is the user's store, and a write that made an empty one beside it left
+ * the legacy files to be renamed aside, unmigrated, by the first command
+ * after the file was repaired.
  *
- * With no store directory the global store is not available, and this
- * throws: the legacy store is the user's store, and a write that made an
- * empty one beside it left the legacy files to be renamed aside, unmigrated,
- * by the first command after the file was repaired.
- *
- * Beside a store directory it warns, once per process: that store is read as
- * it is. Nothing is migrated into a store that exists (the files are renamed
- * aside), so none of it is missed, and here the files stay as they are.
- *
- * #305 F138: a store directory that holds no entry, alias, flag or reply is
- * no such store, nor is one that cannot be listed (noStoreBesideLegacy). A
- * failed first write left one (1.3.0, after a migration that was killed),
- * and the legacy files beside it were renamed aside unmigrated: the entries
- * were out of the store, and an entry only the legacy list flagged ran
- * unasked. With a legacy file beside it, whether that file reads or not,
- * this throws as above; nothing is migrated into the directory, and moving
- * it out of the way is the way out.
+ * F141 (owner, 2026-12-07): it refuses beside a store directory too,
+ * whatever that directory holds and whether the legacy files read or not.
+ * Beside one that held an entry, an alias, a flag or a reply this warned of
+ * a file that did not read and went on, and the stages renamed one that did
+ * read aside unmigrated: an entry only the legacy list flagged ran unasked,
+ * and with the lists alone a `data.json.backup` was replaced. (F138 had
+ * refused the directory that holds none of them, and one that cannot be
+ * listed.) Moving the files or the directory is the way out, and the
+ * refusal says which.
  */
-function refusesLegacyMigration(): boolean {
-  const dataDir = getDataDirectory();
-  const storeDir = getGlobalStoreDirPath();
-  const noStore = noStoreBesideLegacy(dataDir, storeDir);
-  if (noStore !== undefined) throw new LegacyMigrationRefusal(noStore);
-  const file = unreadableLegacyFile(dataDir);
-  if (file === undefined) return false;
-  if (!fs.existsSync(storeDir)) throw new LegacyMigrationRefusal(file);
-  console.warn(`[Reverie] Warning: ${legacyFileWarning(file, storeDir)}`);
-  return true;
+function refuseLegacyMigration(): void {
+  refuseLegacyBesideStore();
+  const file = unreadableLegacyFile(getDataDirectory());
+  if (file !== undefined) throw new LegacyMigrationRefusal(file);
+}
+
+/** F141's question, asked with the store's lock held (refusalBesideStore). Latched for this call: asking can wait that lock out. */
+function refuseLegacyBesideStore(): void {
+  const refusal = refusalBesideStore(getDataDirectory(), getGlobalStoreDirPath());
+  if (refusal === undefined) return;
+  globalMigrationRefusal = refusal;
+  throw refusal;
 }
 
 /**
@@ -934,6 +965,7 @@ function migrateToUnifiedFile(): { data: UnifiedData; mtime: number } | null {
 
 function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | null {
   const unifiedPath = getUnifiedDataFilePath();
+  const asFound = legacyFilesAsFound();
 
   // If unified file already exists, check if it's the new format
   try {
@@ -941,6 +973,7 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
     const raw = fs.readFileSync(unifiedPath, 'utf8');
     const parsed = legacyObject(unifiedPath, raw);
     if ('entries' in parsed && typeof parsed.entries === 'object') {
+      renameAsideWhatUnifiedHolds(parsed, asFound);
       // Already in new format — return parsed data to prime the store cache
       return {
         data: {
@@ -962,6 +995,8 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
       confirm: readJsonFileOr<Record<string, true>>(getConfirmFilePath()),
     };
     ensureDataDirectoryExists();
+    if (somethingAtStoreDir()) return null;
+    assertLegacyFilesAsFound(asFound);
     saveJsonSorted(unifiedPath, unified as unknown as Record<string, unknown>);
     backupOldFile(getAliasFilePath());
     backupOldFile(getConfirmFilePath());
@@ -1014,6 +1049,8 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
   };
 
   ensureDataDirectoryExists();
+  if (somethingAtStoreDir()) return null;
+  assertLegacyFilesAsFound(asFound);
   saveJsonSorted(unifiedPath, unified as unknown as Record<string, unknown>);
 
   // Backup old files
@@ -1022,6 +1059,113 @@ function migrateToUnifiedFileLocked(): { data: UnifiedData; mtime: number } | nu
   if (hasAliases) backupOldFile(aliasPath);
   if (hasConfirm) backupOldFile(confirmPath);
   return null;
+}
+
+/**
+ * The review of #346 (3): the renames a first stage did not get to. Killed
+ * after it wrote the unified file and before it had renamed `entries.json`,
+ * `aliases.json` and `confirm.json` aside, it left them beside that file.
+ * The next command migrated the unified file and was then refused for them,
+ * and so was every command after it until they were moved by hand, at seven
+ * kill points beyond the one F141's rule accepts. Each that holds exactly
+ * what its section of the unified file holds is renamed aside here, as that
+ * stage would have done.
+ *
+ * All of them, or none (the pass on that round, D4): they were renamed one
+ * by one, so of an older store one of whose files holds something else the
+ * files that matched went aside and the command was refused for the one
+ * left. The way out that keeps the legacy store was then a migration of
+ * what was left: with an `aliases.json` left, one with no flag, and the
+ * entry ran. A killed stage leaves every file as the unified file holds
+ * it. Where one holds anything else they are an older store of the user's:
+ * they all stay, and the look after the stages refuses for them beside the
+ * store.
+ *
+ * None behind a link (D1): the stage reads a unified `data.json` through a
+ * symbolic link, and the second stage reads no store file through one. The
+ * older files went aside, the second stage refused the link, and with the
+ * link deleted, as that refusal says, no legacy file was left to migrate:
+ * the store was empty, and the entry ran. They stay, and are migrated once
+ * the link is gone.
+ */
+function renameAsideWhatUnifiedHolds(unified: Record<string, unknown>, asFound: readonly string[]): void {
+  if (isSymbolicLink(getUnifiedDataFilePath())) return;
+  const sections: [string, unknown][] = [
+    [path.join(getDataDirectory(), 'entries.json'), unified.entries ?? {}],
+    [getAliasFilePath(), unified.aliases ?? {}],
+    [getConfirmFilePath(), unified.confirm ?? {}],
+  ];
+  const there = sections.filter(([file]) => fs.existsSync(file));
+  const holdsItsSection = ([file, section]: [string, unknown]): boolean => isDeepStrictEqual(readJsonFileOr<unknown>(file), section);
+  if (there.length === 0 || !there.every(holdsItsSection)) return;
+  if (somethingAtStoreDir()) return;
+  assertLegacyFilesAsFound(asFound);
+  for (const [file] of there) backupOldFile(file);
+}
+
+function isSymbolicLink(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is something at the global store directory's path: a directory, a file, a
+ * link to nothing? Asked with the store's lock held, before the first stage
+ * writes or renames: a directory another command's migration put in place
+ * since this command's look (its own legacy files being a unified
+ * `data.json` and older files that hold something else) had the older files
+ * unified and renamed aside beside it. F141's rule is that nothing is; the
+ * stage does nothing, and the look after the stages refuses.
+ */
+function somethingAtStoreDir(): boolean {
+  try {
+    fs.lstatSync(getGlobalStoreDirPath());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The four legacy files, in the order the stage reads them. */
+const LEGACY_FILE_NAMES = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'] as const;
+
+/**
+ * Each legacy file as a read of it finds it now (the stage reads through a
+ * link): which file, its size and when it was written. Empty for a name
+ * that leads to no file.
+ */
+function legacyFilesAsFound(): string[] {
+  const dataDir = getDataDirectory();
+  return LEGACY_FILE_NAMES.map(name => {
+    try {
+      const st = fs.statSync(path.join(dataDir, name));
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return '';
+    }
+  });
+}
+
+/**
+ * #305 F140, what its lock left: the first stage writes nothing when a
+ * legacy file is no longer the one it found. The store's lock keeps other
+ * commands out while this one reads, and a lock goes stale after ten
+ * seconds: a stage stalled for longer had its lock broken by a second
+ * command, which migrated the files, and then read the lists as absent and
+ * wrote a unified file with no alias and no flag over that command's. It
+ * compares after its reads and before its one write, so a file that has
+ * only become unreadable is still refused by its own name (legacyObject).
+ * It throws, and the refusal that follows names the file; the next call
+ * finds what the other command left.
+ */
+function assertLegacyFilesAsFound(asFound: readonly string[]): void {
+  const now = legacyFilesAsFound();
+  const changed = LEGACY_FILE_NAMES.filter((_name, i) => now[i] !== asFound[i]);
+  if (changed.length === 0) return;
+  throw new Error(`${changed.map(name => path.join(getDataDirectory(), name)).join(', ')} changed while the legacy store was being read (another command migrated it, or another program wrote the file), so nothing was written`);
 }
 
 /**

@@ -2047,7 +2047,9 @@ export interface DirectoryMigrationResult {
  * Migrate a unified-format store file to the file-per-entry directory layout.
  *
  * - If `newDirPath` already exists as a directory: no-op (returns `already-present`).
- *   If `oldFilePath` also exists alongside it, rename it to `.backup` as cleanup.
+ *   If `oldFilePath` also exists alongside it, rename it to `.backup` as cleanup,
+ *   unless `lingering` is `leave` (#305 F141: the global store's caller, which
+ *   refuses a legacy file beside a store directory and renames none aside).
  * - If `oldFilePath` does not exist: no-op (returns `no-op`).
  * - Otherwise: read the unified file, write per-entry wrapper files and sidecars
  *   into `newDirPath`, then rename the old file to `<oldFilePath>.backup`.
@@ -2073,7 +2075,8 @@ export interface DirectoryMigrationResult {
  */
 export function migrateFileToDirectory(
   oldFilePath: string,
-  newDirPath: string
+  newDirPath: string,
+  options: { lingering?: 'leave' } = {}
 ): DirectoryMigrationResult {
   // Every process asks this at startup, reads included. With the directory
   // in place and no old file there is nothing to migrate — the locked path
@@ -2088,7 +2091,7 @@ export function migrateFileToDirectory(
   // does. The default 31 ms gave up on a lock another process's migration
   // held (LockTimeoutError), and the caller ran with no project.
   return withFileLock(getStoreLockKey(newDirPath), () =>
-    migrateFileToDirectoryLocked(oldFilePath, newDirPath)
+    migrateFileToDirectoryLocked(oldFilePath, newDirPath, options.lingering === 'leave')
   , STORE_LOCK_WAIT_MS);
 }
 
@@ -2099,7 +2102,8 @@ export function migrateFileToDirectory(
  */
 function migrateFileToDirectoryLocked(
   oldFilePath: string,
-  newDirPath: string
+  newDirPath: string,
+  leaveLingering: boolean
 ): DirectoryMigrationResult {
   // If the new directory already exists, it's authoritative. Clean up the
   // old file if it somehow lingers (e.g., aborted prior migration).
@@ -2115,7 +2119,7 @@ function migrateFileToDirectoryLocked(
     } catch (err) {
       if (!isENOENT(err)) throw err;
     }
-    if (fs.existsSync(oldFilePath)) {
+    if (!leaveLingering && fs.existsSync(oldFilePath)) {
       try {
         fs.renameSync(oldFilePath, oldFilePath + '.backup');
         debug(`Cleaned up lingering ${oldFilePath} after previous migration`);
@@ -2136,9 +2140,16 @@ function migrateFileToDirectoryLocked(
     const raw = readStoreFile(oldFilePath);
     parsed = (raw?.trim() ? JSON.parse(raw) : {}) as Record<string, unknown>;
   } catch (err) {
+    // #305 F144: of a symbolic link this said "delete the file" too. A
+    // unified file holds the confirmation flags; with the link deleted no
+    // legacy file was left, or older ones that lack a flag it held, and an
+    // entry it flagged ran. Said of "any" flags and of an entry "only they"
+    // flag: the file is not read, and another list may flag the entry too.
+    const advice = isSymlink(oldFilePath)
+      ? 'Put a regular file that holds the store in its place. If it is deleted instead, any confirmation flags it holds go with it, and an entry that only they flag then runs unasked.'
+      : 'Fix the JSON manually or delete the file before upgrading.';
     throw new Error(
-      `Failed to parse old store file ${oldFilePath}: ${String(err)}. ` +
-      `Fix the JSON manually or delete the file before upgrading.`,
+      `Failed to parse old store file ${oldFilePath}: ${String(err)}. ${advice}`,
       { cause: err }
     );
   }
@@ -2153,16 +2164,17 @@ function migrateFileToDirectoryLocked(
   // leaves a partially-populated newDirPath that would be treated as authoritative
   // on the next run (the existsSync guard at the top would skip migration if it
   // found a partially-written newDirPath).
-  const tmpDirPath = newDirPath + '.tmp';
-
-  // Clean up any leftover tmp dir from a previous failed attempt.
-  if (fs.existsSync(tmpDirPath)) {
-    fs.rmSync(tmpDirPath, { recursive: true, force: true });
-  }
-  fs.mkdirSync(tmpDirPath, { recursive: true, mode: 0o700 });
+  //
+  // #305 F147 (owner, 2026-12-09): a directory this migration makes, under a
+  // name of its own, and no directory it finds is deleted. It was
+  // `<newDirPath>.tmp`, cleared first as a failed attempt's leftover: a store
+  // directory that had been moved aside to that name (`store.tmp`, or a
+  // project's `.reverie.tmp`) was deleted with all in it, and nothing said.
+  // What a migration that is killed leaves behind now stays where it is.
+  const flat = flattenObject(entries);
+  const tmpDirPath = fs.mkdtempSync(newDirPath + '.migrating-');
 
   // Write each entry as a wrapper file.
-  const flat = flattenObject(entries);
   let entryCount = 0;
   try {
     for (const [key, value] of Object.entries(flat)) {

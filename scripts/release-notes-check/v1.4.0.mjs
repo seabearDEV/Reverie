@@ -1586,6 +1586,81 @@ await check('Runs (#305 F138): beside a store directory that holds nothing, a le
   expect(kept.code === 0 && kept.out.trim() === 'kept', `the legacy entry was not migrated: ${show(kept)}`);
 });
 
+await check('Runs (#305 F141): beside a store that holds data, a legacy store is not renamed aside unmigrated', () => {
+  const b = box('legacy-live-store');
+  const p = b.proj();
+  const mark = path.join(b.dir, 'ran-f141');
+  expect(b.r(['set', 'fl.cmd', `touch ${mark}`], { cwd: p }).code === 0, 'set');
+  /** A data directory whose store holds an entry, written by `run`, and beside it a legacy file that flags the project's entry: the list, or a unified `data.json`. */
+  const legacy = (name, run, file = 'confirm.json') => {
+    const d = path.join(b.dir, name);
+    const made = run(['set', '-G', 'g.x', 'kept'], { cwd: p, env: { RVR_DATA_DIR: d } });
+    expect(made.code === 0 && fs.existsSync(path.join(d, 'store')), `no store was made: ${show(made)}`);
+    const flags = { 'fl.cmd': true };
+    fs.writeFileSync(path.join(d, file), JSON.stringify(file === 'confirm.json' ? flags : { entries: {}, aliases: {}, confirm: flags }));
+    return d;
+  };
+  if (OLD) {
+    const od = legacy('old-data', b.o);
+    const old = b.o(['run', 'fl.cmd'], { cwd: p, env: { RVR_DATA_DIR: od } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry the legacy list flags: ${show(old)}`);
+    expect(!fs.existsSync(path.join(od, 'confirm.json')) && fs.existsSync(path.join(od, 'confirm.json.backup')), '1.3.0 did not rename the legacy file aside');
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data', b.r);
+  const env = { RVR_DATA_DIR: d };
+  const before = read(path.join(d, 'confirm.json'));
+  for (const args of [['run', 'fl.cmd'], ['run', 'fl.cmd', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
+    const r = b.r(['--json', ...args], { cwd: p, env });
+    const message = r.json?.error?.message ?? '';
+    // A list alone is no legacy store to keep: the one way out is the file moved out, and what that costs is said.
+    expect(r.ecode === 'IO' && message.includes('holds a store') && message.includes(`move confirm.json out of ${d}`) && message.includes('what only that file holds (an entry, an alias, a flag) is not in it') && message.includes('there is no legacy store to keep instead'), `${args.join(' ')}: ${show(r)}`);
+  }
+  expect(!fs.existsSync(mark), 'the entry ran');
+  expect(read(path.join(d, 'confirm.json')) === before && !fs.readdirSync(d).some(n => n.endsWith('.backup')), 'the legacy file was changed or renamed aside');
+  expect(!fs.existsSync(path.join(d, 'store', 'x.json')), 'a refused write wrote');
+  // The file moved out, as the message says: the store is read as it was.
+  fs.renameSync(path.join(d, 'confirm.json'), path.join(b.dir, 'confirm-moved-out.json'));
+  const kept = b.r(['get', '-G', 'g.x', '-p'], { cwd: p, env });
+  expect(kept.code === 0 && kept.out.trim() === 'kept', `with the file moved out the store was not read: ${show(kept)}`);
+  // A unified data.json beside the store: either can be kept, and the message names both ways.
+  const d2 = legacy('new-data-unified', b.r, 'data.json');
+  const env2 = { RVR_DATA_DIR: d2 };
+  const both = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: env2 });
+  const said = both.json?.error?.message ?? '';
+  expect(both.ecode === 'IO' && said.includes(`move data.json out of ${d2}`) && said.includes(`move ${path.join(d2, 'store')} aside`) && !said.includes('holds everything'), `a unified data.json beside the store: ${show(both)}`);
+  // What moving the directory aside costs is said too (F146): what only it holds is not in the migrated store.
+  expect(said.includes(`What only ${path.join(d2, 'store')} holds (an entry, an alias, a flag) is not in the migrated store.`), `the cost of moving the store aside is not said: ${show(both)}`);
+  expect(!fs.existsSync(mark) && !fs.readdirSync(d2).some(n => n.endsWith('.backup')), 'the entry ran, or the file was renamed aside');
+  // The directory moved aside, as the message says: the legacy store is migrated, and its flag gates the project's entry.
+  fs.renameSync(path.join(d2, 'store'), path.join(b.dir, 'store-aside'));
+  const asked = b.r(['--json', 'run', 'fl.cmd'], { cwd: p, env: env2 });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !fs.existsSync(mark), `after the directory is moved aside, the entry did not ask: ${show(asked)}`);
+  // And as it said: the entry only the directory held is not in the migrated store, and is where the directory was moved.
+  const gone = b.r(['--json', 'get', '-G', 'g.x'], { cwd: p, env: env2 });
+  expect(gone.ecode === 'NOT_FOUND' && fs.existsSync(path.join(b.dir, 'store-aside', 'g.x.json')), `what only the directory held: ${show(gone)}`);
+});
+
+await check('Runs (#305 F147): a store/ moved aside to store.tmp is left alone by the migration that follows', () => {
+  const b = box('legacy-store-tmp');
+  const p = b.proj();
+  /** A store that holds an entry, moved to `store.tmp`; then a legacy `data.json` put in the data directory, and migrated by the next command. */
+  const moved = (name, run) => {
+    const d = path.join(b.dir, name);
+    const env = { RVR_DATA_DIR: d };
+    const made = run(['set', '-G', 'g.x', 'kept'], { cwd: p, env });
+    expect(made.code === 0 && fs.existsSync(path.join(d, 'store', 'g.x.json')), `no store was made: ${show(made)}`);
+    fs.renameSync(path.join(d, 'store'), path.join(d, 'store.tmp'));
+    fs.writeFileSync(path.join(d, 'data.json'), JSON.stringify({ entries: { lg: { v: 'legacy' } }, aliases: {}, confirm: {} }));
+    const got = run(['get', '-G', 'lg.v', '-p'], { cwd: p, env });
+    expect(got.code === 0 && got.out.trim() === 'legacy', `the legacy store was not migrated: ${show(got)}`);
+    return d;
+  };
+  if (OLD) expect(!fs.existsSync(path.join(moved('old-data', b.o), 'store.tmp')), '1.3.0 did not delete store.tmp');
+  const d = moved('new-data', b.r);
+  expect(fs.existsSync(path.join(d, 'store.tmp', 'g.x.json')), 'store.tmp, or the entry in it, is gone');
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
@@ -2350,6 +2425,53 @@ await check('Known issues: a regular file named store in the data directory ends
   expect(j.ecode === 'RUNTIME' && /ENOTDIR/.test(j.json?.error?.message ?? ''), `get -G --json: ${show(j)}`);
   expect(b.r(['--version']).code === 0, 'a command that reaches no store failed');
   expect(read(path.join(b.data, 'store')) === 'x', 'the file was changed');
+});
+
+await check('Known issues: the refusal for a legacy file that cannot be read says "with its flags" where no legacy file holds one', () => {
+  const b = box('known-flags-tail');
+  fs.mkdirSync(path.join(b.data, 'store'), { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'entries.json'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(b.data, 'aliases.json'), '{"short":');
+  const r = b.r(['--json', 'get', '-G']);
+  const message = r.json?.error?.message ?? '';
+  expect(r.ecode === 'IO' && message.includes(`the legacy store is migrated, with its flags, once ${path.join(b.data, 'aliases.json')} can be read too`), `get -G: ${show(r)}`);
+  // Followed: the file repaired and the directory removed, the store is migrated, and it has no flag.
+  fs.writeFileSync(path.join(b.data, 'aliases.json'), JSON.stringify({ short: 'lg.v' }));
+  fs.rmSync(path.join(b.data, 'store'), { recursive: true });
+  const kept = b.r(['get', '-G', 'short', '-p']);
+  expect(kept.code === 0 && kept.out.trim() === 'echo kept', `the store was not migrated: ${show(kept)}`);
+  expect(read(path.join(b.data, 'store', '_confirm.json')).trim() === '{}', 'the migrated store has a flag');
+});
+
+await check('Known issues: the rename-back hint names entries.json.backup and not the aliases.json.backup beside it', () => {
+  const b = box('known-aliases-backup');
+  fs.mkdirSync(path.join(b.data, 'store'), { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'confirm.json'), JSON.stringify({ 'lg.v': true }));
+  fs.writeFileSync(path.join(b.data, 'entries.json.backup'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(b.data, 'aliases.json.backup'), JSON.stringify({ short: 'lg.v' }));
+  const r = b.r(['--json', 'get', '-G']);
+  const message = r.json?.error?.message ?? '';
+  expect(r.ecode === 'IO' && message.includes('entries.json.backup is there') && message.includes('rename it back') && !message.includes('aliases.json.backup'), `get -G: ${show(r)}`);
+  // Followed as written: the entries and the flag are migrated, the alias is not.
+  fs.renameSync(path.join(b.data, 'entries.json.backup'), path.join(b.data, 'entries.json'));
+  fs.rmSync(path.join(b.data, 'store'), { recursive: true });
+  const kept = b.r(['get', '-G', 'lg.v', '-p']);
+  expect(kept.code === 0 && kept.out.trim() === 'echo kept', `the entry was not migrated: ${show(kept)}`);
+  expect(b.r(['--json', 'run', '-G', 'lg.v']).ecode === 'REQUIRES_CONFIRMATION', 'the flag was not migrated');
+  const al = b.r(['--json', 'get', '-G', 'short']);
+  expect(al.ecode === 'NOT_FOUND', `the alias was migrated: ${show(al)}`);
+  expect(fs.existsSync(path.join(b.data, 'aliases.json.backup')), 'aliases.json.backup is gone');
+  // With the line's own step, both renamed back: the alias is migrated too, and the entry asks by either name.
+  const c = box('known-aliases-backup-both');
+  fs.mkdirSync(c.data, { recursive: true });
+  fs.writeFileSync(path.join(c.data, 'confirm.json'), JSON.stringify({ 'lg.v': true }));
+  fs.writeFileSync(path.join(c.data, 'entries.json'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(c.data, 'aliases.json'), JSON.stringify({ short: 'lg.v' }));
+  const viaAlias = c.r(['get', '-G', 'short', '-p']);
+  expect(viaAlias.code === 0 && viaAlias.out.trim() === 'echo kept', `with both renamed back the alias was not migrated: ${show(viaAlias)}`);
+  for (const name of ['lg.v', 'short']) {
+    expect(c.r(['--json', 'run', '-G', name]).ecode === 'REQUIRES_CONFIRMATION', `with both renamed back, run ${name} did not ask`);
+  }
 });
 
 await check('Known issues: a directory at config.format makes config set fail with EISDIR, and settings read as before', () => {

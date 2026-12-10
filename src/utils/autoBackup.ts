@@ -3,7 +3,7 @@ import path from 'path';
 import { getDataDirectory, findProjectStoreDir } from './paths';
 import { debug } from './debug';
 import { assertNotTestCheckout } from './directoryStore';
-import { LegacyMigrationRefusal, noStoreBesideLegacy, unreadableLegacyFile } from './legacyStore';
+import { LegacyMigrationRefusal, refusalBesideStore, unreadableLegacyFile } from './legacyStore';
 import { getConfigSetting } from '../config';
 import { assertProjectScope, type Scope } from '../store';
 
@@ -73,13 +73,14 @@ function backupGlobalStore(label: string): string | null {
 
   // #305 F129: a global store that cannot be opened is not reset or imported
   // into, and takes no backup first: the refusal the store would give, given
-  // before anything is copied. Beside a store directory the legacy files are
-  // copied as they are, below.
-  // F138: nor is one whose directory is no store beside a legacy file.
-  const noStore = noStoreBesideLegacy(dataDir, path.join(dataDir, 'store'));
-  if (noStore !== undefined) throw new LegacyMigrationRefusal(noStore);
+  // before anything is copied.
+  // F141: nor is one with a legacy file beside its directory, whatever the
+  // directory holds (F138: one that holds nothing). With no store directory
+  // the legacy files that read are copied as they are, below.
+  const beside = refusalBesideStore(dataDir, path.join(dataDir, 'store'));
+  if (beside !== undefined) throw beside;
   const unreadable = unreadableLegacyFile(dataDir);
-  if (unreadable !== undefined && !fs.existsSync(path.join(dataDir, 'store'))) throw new LegacyMigrationRefusal(unreadable);
+  if (unreadable !== undefined) throw new LegacyMigrationRefusal(unreadable);
 
   ensureBackupDir(backupDir, true);   // #285: a link to a directory is followed here
 

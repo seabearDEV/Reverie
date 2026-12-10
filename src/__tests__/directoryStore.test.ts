@@ -682,6 +682,24 @@ describe('migrateFileToDirectory concurrency', () => {
     expect(() => migrateFileToDirectory(oldFile, newDir)).toThrow();
     expect(fs.existsSync(newDir)).toBe(false);
     expect(fs.existsSync(newDir + '.tmp')).toBe(false);
+    expect(fs.readdirSync(tmpRoot).filter(name => name.includes('.migrating-'))).toEqual([]);
+  });
+
+  // #305 F147: the working directory is the migration's own, under a name it
+  // makes, and it removes that one when a write fails. A directory it finds
+  // at the old fixed name is not its to remove.
+  it('removes its own working directory when a write fails part-way, and leaves a .tmp directory it found', () => {
+    const oldFile = path.join(tmpRoot, 'data.json');
+    const newDir = path.join(tmpRoot, 'store');
+    fs.mkdirSync(newDir + '.tmp');
+    fs.writeFileSync(path.join(newDir + '.tmp', 'mine.json'), '{"value":"v"}');
+    // A key too long for a file name: the write of its entry file fails (ENAMETOOLONG) after others were written.
+    fs.writeFileSync(oldFile, JSON.stringify({ entries: { fine: 'v', ['k'.repeat(300)]: 'v' }, aliases: {}, confirm: {} }));
+
+    expect(() => migrateFileToDirectory(oldFile, newDir)).toThrow();
+    expect(fs.existsSync(newDir)).toBe(false);
+    expect(fs.readdirSync(tmpRoot).sort()).toEqual(['data.json', 'store.tmp']);
+    expect(fs.readFileSync(path.join(newDir + '.tmp', 'mine.json'), 'utf8')).toBe('{"value":"v"}');
   });
 });
 

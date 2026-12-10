@@ -24,6 +24,12 @@
 // replaced `data.json.backup`, the second took a `data.json` link whose
 // target was gone for a file just renamed aside, and the entry ran.
 //
+// F141 (owner, 2026-12-07; ledger-f141.test.ts): a legacy file is refused
+// beside a store that holds data too, so what a directory holds only picks
+// the advice, and the question is asked with the store's lock held: a
+// command that arrives between a migration's last two renames waits for
+// that lock, and is answered.
+//
 // Spawns the built dist (assumes `bun run build` has run) with a private
 // HOME and RVR_DATA_DIR; every spawn has a kill timeout.
 
@@ -35,7 +41,6 @@ import { assertDistHonorsDataDir } from './helpers/spawnGuard';
 import { openMcpSession } from './helpers/mcpSession';
 
 const CLI = path.resolve('dist/index.js');
-const HOOK = path.resolve('src/__tests__/helpers/legacyFileChanges.ts');
 const KILL_MS = 10_000;
 const LEGACY = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
 
@@ -385,35 +390,40 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
   //   happened": a `data.json` that is a link to a file that is gone gives
   //   the same error, and the entry the legacy list flagged ran.
   //
-  // So the skip is gone (owner, 2026-12-08), and that command is refused.
-  // The tool loses nothing by it. Once the migrating command has made its
-  // second rename the next command answers; if it is killed before that,
-  // every command is refused until the directory is removed. F141's PR asks
-  // the question under the store's lock, where no command arrives in between.
+  // So the skip is gone (owner, 2026-12-08): no state is told from the files
+  // alone. F141 asks with the store's lock held, which the migrating command
+  // holds across both renames, so a command that arrives in between waits
+  // and is answered (ledger-f141.test.ts). What is refused here is that
+  // state with no lock held: a migration killed there, once its lock has
+  // cleared, until the directory is removed.
   const seeded = () => {
     fs.mkdirSync(store());
     for (const [name, bytes] of Object.entries({ '_README.md': 'x', '_aliases.json': '{}', '_confirm.json': '{}', '_epoch.json': '{"epoch":0}' })) put(name, bytes);
   };
   const EMPTY_UNIFIED = JSON.stringify({ aliases: {}, confirm: {}, entries: {} });
 
-  const REFUSED: [string, Record<string, string>, string[]][] = [
-    ['a unified data.json with three empty sections (what the second stage leaves between its two renames, until F141)', { 'data.json': EMPTY_UNIFIED }, ['data.json']],
-    ['an empty data.json', { 'data.json': '' }, ['data.json']],
-    ['a data.json that holds {}', { 'data.json': '{}' }, ['data.json']],
+  // What each is promised of the migration to come (the review of #346, 5):
+  // no flag where no file there holds one, and a unified `data.json` is
+  // migrated alone, whatever the list beside it holds.
+  const NO_FLAG = 'the legacy store is then migrated, with no flag: there is no confirm.json.';
+  const REFUSED: [string, Record<string, string>, string[], string?][] = [
+    ['a unified data.json with three empty sections (what a second stage killed between its two renames leaves)', { 'data.json': EMPTY_UNIFIED }, ['data.json']],
+    ['an empty data.json', { 'data.json': '' }, ['data.json'], NO_FLAG],
+    ['a data.json that holds {}', { 'data.json': '{}' }, ['data.json'], NO_FLAG],
     ['three files that each hold {}', { 'entries.json': '{}', 'aliases.json': '{}', 'confirm.json': '{}' }, ['entries.json', 'aliases.json', 'confirm.json']],
     ['two lists that hold {}', { 'aliases.json': '{}', 'confirm.json': '{}' }, ['aliases.json', 'confirm.json']],
-    ['the empty unified file and a list beside it', { 'data.json': EMPTY_UNIFIED, 'confirm.json': '{}' }, ['data.json', 'confirm.json']],
+    ['the empty unified file and a list beside it', { 'data.json': EMPTY_UNIFIED, 'confirm.json': '{}' }, ['data.json', 'confirm.json'], 'data.json is then migrated, with its flags, and nothing is taken from confirm.json.'],
     ['a unified file with one flag and nothing else', { 'data.json': JSON.stringify({ aliases: {}, confirm: { 'k.v': true }, entries: {} }) }, ['data.json']],
     ['a legacy store with one flag and nothing else', { 'entries.json': '{}', 'confirm.json': JSON.stringify({ 'k.v': true }) }, ['entries.json', 'confirm.json']],
   ];
-  for (const [what, files, named] of REFUSED) {
+  for (const [what, files, named, then] of REFUSED) {
     it(`${what}: refused`, () => {
       projectEntry();
       seeded();
       writeLegacy(files);
-      refused(rvr(['get', '-G']), named, 'get -G');
-      refused(rvr(['run', 'k.v']), named, 'run k.v');
-      refused(rvr(['set', '-G', 'x', '1']), named, 'set -G x 1');
+      refused(rvr(['get', '-G']), named, 'get -G', undefined, then);
+      refused(rvr(['run', 'k.v']), named, 'run k.v', undefined, then);
+      refused(rvr(['set', '-G', 'x', '1']), named, 'set -G x 1', undefined, then);
       for (const [name, bytes] of Object.entries(files)) expect(fs.readFileSync(at(name), 'utf8'), name).toBe(bytes);
       expect(fs.readdirSync(dataDir).filter(n => n.endsWith('.backup'))).toEqual([]);
       expect(fs.existsSync(inStore('x.json')), 'nothing was written into the directory').toBe(false);
@@ -472,8 +482,11 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
         expect(fs.existsSync(ran()), `${step}: nothing ran`).toBe(false);
       };
 
-      // The link leads nowhere: the refusal is the directory's, and says the file has to be read too.
-      const then = `the legacy store is migrated, with its flags, once ${at('data.json')} can be read too (it is a symbolic link that leads to no file).`;
+      // The link leads nowhere: the refusal is the directory's. F141 (O2 of
+      // the pass on this round): it says the link has to become a file. It
+      // said "once it can be read too", and with its target back the second
+      // stage still read no store file through the link, as below.
+      const then = `the legacy store is migrated, with its flags, once ${at('data.json')} is a regular file that holds the store (it is a symbolic link, and a unified store file is not read through one).`;
       for (const args of [['run', 'k.v'], ['run', 'k.v', '-y'], ['get', '-G'], ['set', '-G', 'x', '1']]) {
         refused(rvr(args), ['data.json'], args.join(' '), undefined, then);
         asItWas(args.join(' '));
@@ -507,70 +520,16 @@ describe('#305 F138, #344\'s third round: no legacy store beside a directory tha
     }, 60_000);
   }
 
-  // What is kept from the second round: the legacy files are looked at again
-  // after the directory. A migration that ends while the check looks has
-  // renamed its file aside by then, and there is nothing left to refuse for
-  // (92 of 9,000 concurrent reads on an empty legacy store were refused
-  // without it). The second rename is made to land in that window by a
-  // preload (helpers/legacyFileChanges.ts): no outside write lands there.
-  // With a `.DS_Store` in the directory too: the pass on the third round
-  // kept the second look only for a directory that holds nothing else, and
-  // the first test stayed green.
-  for (const [what, make] of [
-    ['', seeded],
-    [', a .DS_Store in it', () => { seeded(); put('.DS_Store', 'x'); }],
-  ] as [string, () => void][]) {
-    it(`a migration that ends while the directory is looked at${what}: the command is answered, not refused`, () => {
-      make();
-      writeLegacy({ 'data.json': EMPTY_UNIFIED });
-      const r = spawnSync('bun', ['--preload', HOOK, CLI, 'get', '-G'], {
-        cwd: proj, env: { ...env(), LEGACY_CHANGE_FILE: path.join('store', '_confirm.json'), LEGACY_CHANGE_AT: 'store-look', LEGACY_CHANGE: 'second-stage-ends' }, input: '', timeout: KILL_MS, killSignal: 'SIGKILL',
-      });
-      const all = r.stdout.toString() + r.stderr.toString();
-      expect(fs.existsSync(at('data.json')), 'the preload renamed the file aside').toBe(false);
-      expect(fs.existsSync(at('data.json.backup'))).toBe(true);
-      expect(r.status, all).toBe(0);
-      expect(all).not.toContain('The global store is not available');
-      ok(['set', '-G', 'x', '1']);
-      expect(ok(['get', '-G', 'x', '-p']).stdout.trim()).toBe('1');
-    }, 60_000);
-  }
+  // The second round looked at the legacy files again after the directory,
+  // so that a migration ending while the check looked was answered. F141
+  // lists them once, with the store's lock held: its tests have the
+  // migration that ends while a command waits for that lock.
 });
 
 describe('#305 F138: what is unchanged beside a legacy store', () => {
-  /** A store that holds `what`, beside a readable legacy store: read as it is, and the legacy file renamed aside, as before. */
-  function readAsItIs(what: string, hold: () => void): void {
-    it(`a store directory that holds ${what} is a store: it is read, and the legacy file is renamed aside unmigrated`, () => {
-      hold();
-      fs.writeFileSync(at('data.json'), unified());
-      const r = ok(['get', '-G']);
-      expect(r.all).not.toContain('The global store is not available');
-      expect(fs.existsSync(at('data.json'))).toBe(false);
-      expect(fs.existsSync(at('data.json.backup'))).toBe(true);
-      expect(rvr(['get', '-G', 'a.b']).status, 'the legacy entry was not migrated').toBe(1);
-    }, 60_000);
-  }
-  readAsItIs('an entry', () => { ok(['set', '-G', 'mine', 'v']); });
-  readAsItIs('only an alias', () => { ok(['set', '-G', 'mine', 'v', '-a', 'm']); fs.rmSync(path.join(store(), 'mine.json')); });
-  readAsItIs('only a flag', () => { ok(['set', '-G', 'mine', 'v', '--confirm']); fs.rmSync(path.join(store(), 'mine.json')); });
-  readAsItIs('a reply', () => {
-    ok(['set', '-G', 'mine', 'v']);
-    ok(['reply', '-G', 'mine', 'a note']);
-    fs.rmSync(path.join(store(), 'mine.json'));
-    expect(fs.readdirSync(path.join(store(), '_replies')).length).toBe(1);
-  });
-
-  it('a store that holds an entry and a list that cannot be read is a store: it is read, and every run asks', () => {
-    projectEntry();
-    ok(['set', '-G', 'mine', 'v']);
-    fs.writeFileSync(path.join(store(), '_confirm.json'), '{"k.v": tr');
-    fs.writeFileSync(at('data.json'), unified());
-    const r = rvr(['run', 'k.v']);
-    expect(r.status, r.all).toBe(1);
-    expect(r.all).not.toContain('The global store is not available');
-    expect(fs.existsSync(ran()), 'a list that cannot be read gates every run').toBe(false);
-  }, 60_000);
-
+  // Until F141 a store that held an entry, an alias, a flag or a reply was
+  // read as it was beside a legacy file, which was renamed aside unmigrated.
+  // It is refused now (ledger-f141.test.ts). What is unchanged is below.
   it('with no legacy file, an empty store directory is an empty global store', () => {
     fs.mkdirSync(store());
     expect(ok(['get', '-G']).all).not.toContain('The global store is not available');
