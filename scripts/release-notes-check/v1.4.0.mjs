@@ -1641,6 +1641,26 @@ await check('Runs (#305 F141): beside a store that holds data, a legacy store is
   expect(gone.ecode === 'NOT_FOUND' && fs.existsSync(path.join(b.dir, 'store-aside', 'g.x.json')), `what only the directory held: ${show(gone)}`);
 });
 
+await check('Runs (#305 F147): a store/ moved aside to store.tmp is left alone by the migration that follows', () => {
+  const b = box('legacy-store-tmp');
+  const p = b.proj();
+  /** A store that holds an entry, moved to `store.tmp`; then a legacy `data.json` put in the data directory, and migrated by the next command. */
+  const moved = (name, run) => {
+    const d = path.join(b.dir, name);
+    const env = { RVR_DATA_DIR: d };
+    const made = run(['set', '-G', 'g.x', 'kept'], { cwd: p, env });
+    expect(made.code === 0 && fs.existsSync(path.join(d, 'store', 'g.x.json')), `no store was made: ${show(made)}`);
+    fs.renameSync(path.join(d, 'store'), path.join(d, 'store.tmp'));
+    fs.writeFileSync(path.join(d, 'data.json'), JSON.stringify({ entries: { lg: { v: 'legacy' } }, aliases: {}, confirm: {} }));
+    const got = run(['get', '-G', 'lg.v', '-p'], { cwd: p, env });
+    expect(got.code === 0 && got.out.trim() === 'legacy', `the legacy store was not migrated: ${show(got)}`);
+    return d;
+  };
+  if (OLD) expect(!fs.existsSync(path.join(moved('old-data', b.o), 'store.tmp')), '1.3.0 did not delete store.tmp');
+  const d = moved('new-data', b.r);
+  expect(fs.existsSync(path.join(d, 'store.tmp', 'g.x.json')), 'store.tmp, or the entry in it, is gone');
+});
+
 await check('Runs (#234): a key spelled another way is gated', () => {
   const b = box('gate-spelling');
   const p = b.proj();
@@ -2405,6 +2425,22 @@ await check('Known issues: a regular file named store in the data directory ends
   expect(j.ecode === 'RUNTIME' && /ENOTDIR/.test(j.json?.error?.message ?? ''), `get -G --json: ${show(j)}`);
   expect(b.r(['--version']).code === 0, 'a command that reaches no store failed');
   expect(read(path.join(b.data, 'store')) === 'x', 'the file was changed');
+});
+
+await check('Known issues: the refusal for a legacy file that cannot be read says "with its flags" where no legacy file holds one', () => {
+  const b = box('known-flags-tail');
+  fs.mkdirSync(path.join(b.data, 'store'), { recursive: true });
+  fs.writeFileSync(path.join(b.data, 'entries.json'), JSON.stringify({ lg: { v: 'echo kept' } }));
+  fs.writeFileSync(path.join(b.data, 'aliases.json'), '{"short":');
+  const r = b.r(['--json', 'get', '-G']);
+  const message = r.json?.error?.message ?? '';
+  expect(r.ecode === 'IO' && message.includes(`the legacy store is migrated, with its flags, once ${path.join(b.data, 'aliases.json')} can be read too`), `get -G: ${show(r)}`);
+  // Followed: the file repaired and the directory removed, the store is migrated, and it has no flag.
+  fs.writeFileSync(path.join(b.data, 'aliases.json'), JSON.stringify({ short: 'lg.v' }));
+  fs.rmSync(path.join(b.data, 'store'), { recursive: true });
+  const kept = b.r(['get', '-G', 'short', '-p']);
+  expect(kept.code === 0 && kept.out.trim() === 'echo kept', `the store was not migrated: ${show(kept)}`);
+  expect(read(path.join(b.data, 'store', '_confirm.json')).trim() === '{}', 'the migrated store has a flag');
 });
 
 await check('Known issues: the rename-back hint names entries.json.backup and not the aliases.json.backup beside it', () => {
