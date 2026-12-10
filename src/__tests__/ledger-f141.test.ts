@@ -2138,6 +2138,98 @@ describe('#305 F141, the pass on the third round (G1): the hint gives the rule f
   }, 60_000);
 });
 
+describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a directory of its own, and deletes none it finds', () => {
+  // The second stage built the new store in `<store>.tmp` and first deleted
+  // whatever was at that path, as a failed attempt's leftover. A store
+  // directory moved aside to that name, as a refusal says to move it (none
+  // says where), was gone after the next command, with all in it and nothing
+  // said. It builds the store in a directory it makes, under a name of its
+  // own, and deletes no directory it finds.
+  const working = (dir = dataDir) => fs.readdirSync(dir).filter(name => name.includes('.migrating-'));
+
+  it('a store that holds data, moved aside to store.tmp as the refusal offers: it is there after the migration, as it was', () => {
+    projectEntry();
+    ok(['set', '-G', 'mine', 'v']);
+    ok(['confirm', 'set', '-G', 'k.v']);
+    writeLegacy({ ...threeFiles(), 'confirm.json': JSON.stringify({ 'a.b': true }) });
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`To keep the legacy store instead, move ${store()} aside and run the command again`);
+    fs.renameSync(store(), at('store.tmp'));
+
+    expect(ok(['get', '-G']).stdout).toContain('a.b');
+    expect(JSON.parse(fs.readFileSync(path.join(at('store.tmp'), 'mine.json'), 'utf8')).value).toBe('v');
+    expect(JSON.parse(fs.readFileSync(path.join(at('store.tmp'), '_confirm.json'), 'utf8'))).toEqual({ 'k.v': true });
+    expect(fs.existsSync(inStore('mine.json'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true });
+    expect(working()).toEqual([]);
+  }, 60_000);
+
+  it("a directory that holds a file of the user's own, moved aside to store.tmp: the file is there after the migration", () => {
+    fs.mkdirSync(store());
+    put('notes-of-mine.txt', 'kept');
+    writeLegacy({ 'entries.json': threeFiles()['entries.json'] });
+    const r = rvr(['get', '-G']);
+    expect(r.status, r.all).toBe(1);
+    expect(r.stderr).toContain(`Move ${store()} aside, or remove it if nothing in it is wanted, and run the command again`);
+    fs.renameSync(store(), at('store.tmp'));
+
+    expect(ok(['get', '-G']).stdout).toContain('a.b');
+    expect(fs.readFileSync(path.join(at('store.tmp'), 'notes-of-mine.txt'), 'utf8')).toBe('kept');
+    expect(working()).toEqual([]);
+  }, 60_000);
+
+  it('with no refusal, in the order the notes give a restore script: store/ moved to store.tmp, then a data.json restored', () => {
+    ok(['set', '-G', 'mine', 'v']);
+    fs.renameSync(store(), at('store.tmp'));
+    fs.writeFileSync(at('data.json'), unified());
+
+    expect(ok(['get', '-G']).stdout).toContain('a.b');
+    expect(JSON.parse(fs.readFileSync(path.join(at('store.tmp'), 'mine.json'), 'utf8')).value).toBe('v');
+    expect(fs.existsSync(inStore('mine.json'))).toBe(false);
+    expect(working()).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)('a store.tmp that cannot be read does not stop the migration, and is left as it is', () => {
+    ok(['set', '-G', 'mine', 'v']);
+    fs.renameSync(store(), at('store.tmp'));
+    fs.chmodSync(at('store.tmp'), 0o000);
+    fs.writeFileSync(at('data.json'), unified());
+
+    const r = rvr(['get', '-G']);
+    fs.chmodSync(at('store.tmp'), 0o700);
+    expect(r.status, r.all).toBe(0);
+    expect(r.stdout).toContain('a.b');
+    expect(fs.existsSync(path.join(at('store.tmp'), 'mine.json'))).toBe(true);
+  }, 60_000);
+
+  it('what a migration that was killed left behind is left as it is, and the store is migrated whole', () => {
+    // As a kill between the working directory's first write and its rename leaves it.
+    fs.mkdirSync(at('store.migrating-abc123'));
+    fs.writeFileSync(path.join(at('store.migrating-abc123'), 'a.b.json'), '{"value": "tou');
+    fs.writeFileSync(at('data.json'), unified());
+
+    expect(ok(['get', '-G', 'a.b', '-p']).stdout).toContain('touch');
+    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+    expect(working()).toEqual(['store.migrating-abc123']);
+    expect(fs.readFileSync(path.join(at('store.migrating-abc123'), 'a.b.json'), 'utf8')).toBe('{"value": "tou');
+  }, 60_000);
+
+  it("in a project: a .reverie.tmp directory beside a legacy .codexcli.json is there after that file's migration", () => {
+    const other = path.join(root, 'other-project');
+    fs.mkdirSync(path.join(other, '.reverie.tmp'), { recursive: true });
+    fs.writeFileSync(path.join(other, '.reverie.tmp', 'notes-of-mine.txt'), 'kept');
+    fs.writeFileSync(path.join(other, '.codexcli.json'), JSON.stringify({ entries: { p: { q: 'v' } }, aliases: {}, confirm: {} }));
+
+    const r = spawnSync('bun', [CLI, 'get'], { cwd: other, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+    expect(r.status, r.stdout.toString() + r.stderr.toString()).toBe(0);
+    expect(r.stdout.toString()).toContain('p.q');
+    expect(fs.existsSync(path.join(other, '.reverie', 'p.q.json'))).toBe(true);
+    expect(fs.readFileSync(path.join(other, '.reverie.tmp', 'notes-of-mine.txt'), 'utf8')).toBe('kept');
+    expect(working(other)).toEqual([]);
+  }, 60_000);
+});
+
 describe('#305 F146 (owner, 2026-12-09): a refusal that offers moving the store directory aside says what that costs', () => {
   // Moved aside as offered, the flags that store held were gone, and a
   // project's entry that only its list flagged ran, with nothing said of it.

@@ -853,7 +853,7 @@ describe('#305 F138: a legacy migration that does not finish leaves the global s
   }, 60_000);
 
   it('a migration killed part-way: a write makes no store directory beside the legacy file, and the store migrates whole once the lock is stale', () => {
-    // As the kill leaves it: the unified file, a half-written store.tmp, and the lock.
+    // As a kill under 1.3.0 leaves it: the unified file, a half-written store.tmp, and the lock.
     fs.writeFileSync(at('data.json'), unified());
     fs.mkdirSync(at('store.tmp'));
     fs.writeFileSync(path.join(at('store.tmp'), 'a.b.json'), '{"value": "tou');
@@ -868,7 +868,8 @@ describe('#305 F138: a legacy migration that does not finish leaves the global s
     expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
     expect(JSON.parse(fs.readFileSync(path.join(globalStore(), '_aliases.json'), 'utf8'))).toEqual({ al: 'a.b' });
     expect(fs.existsSync(at('data.json.backup'))).toBe(true);
-    expect(fs.existsSync(at('store.tmp'))).toBe(false);
+    // #305 F147: the migration deletes no directory it finds. That one is left as it is (it was cleared).
+    expect(fs.readFileSync(path.join(at('store.tmp'), 'a.b.json'), 'utf8')).toBe('{"value": "tou');
     const asked = finishes(['run', '-G', 'a.b']);
     expect(asked.status, asked.all).toBe(1);
     expect(asked.stderr).toContain('requires confirmation');

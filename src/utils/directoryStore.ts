@@ -2164,16 +2164,17 @@ function migrateFileToDirectoryLocked(
   // leaves a partially-populated newDirPath that would be treated as authoritative
   // on the next run (the existsSync guard at the top would skip migration if it
   // found a partially-written newDirPath).
-  const tmpDirPath = newDirPath + '.tmp';
-
-  // Clean up any leftover tmp dir from a previous failed attempt.
-  if (fs.existsSync(tmpDirPath)) {
-    fs.rmSync(tmpDirPath, { recursive: true, force: true });
-  }
-  fs.mkdirSync(tmpDirPath, { recursive: true, mode: 0o700 });
+  //
+  // #305 F147 (owner, 2026-12-09): a directory this migration makes, under a
+  // name of its own, and no directory it finds is deleted. It was
+  // `<newDirPath>.tmp`, cleared first as a failed attempt's leftover: a store
+  // directory that had been moved aside to that name (`store.tmp`, or a
+  // project's `.reverie.tmp`) was deleted with all in it, and nothing said.
+  // What a migration that is killed leaves behind now stays where it is.
+  const flat = flattenObject(entries);
+  const tmpDirPath = fs.mkdtempSync(newDirPath + '.migrating-');
 
   // Write each entry as a wrapper file.
-  const flat = flattenObject(entries);
   let entryCount = 0;
   try {
     for (const [key, value] of Object.entries(flat)) {
