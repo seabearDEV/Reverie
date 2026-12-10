@@ -51,6 +51,7 @@ import { openMcpSession } from './helpers/mcpSession';
 const CLI = path.resolve('dist/index.js');
 const HOOK = path.resolve('src/__tests__/helpers/legacyFileChanges.ts');
 const PAUSE = path.resolve('src/__tests__/helpers/migrationPause.ts');
+const PID = path.resolve('src/__tests__/helpers/pidMark.ts');
 const KILL_MS = 10_000;
 const LEGACY = ['data.json', 'entries.json', 'aliases.json', 'confirm.json'];
 
@@ -2139,13 +2140,14 @@ describe('#305 F141, the pass on the third round (G1): the hint gives the rule f
   }, 60_000);
 });
 
-describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a directory of its own, and deletes none it finds', () => {
+describe('#305 F147 (owner, 2026-12-09): the migration\'s working directory, and the directories it finds beside the store\'s path', () => {
   // The second stage built the new store in `<store>.tmp` and first deleted
   // whatever was at that path, as a failed attempt's leftover. A store
   // directory moved aside to that name, as a refusal says to move it (none
   // says where), was gone after the next command, with all in it and nothing
   // said. It builds the store in a directory it makes, under a name of its
-  // own, and deletes no directory it finds.
+  // own, and deletes no directory it finds. Of that, the tests below hold the
+  // states their titles name.
   const working = (dir = dataDir) => fs.readdirSync(dir).filter(name => name.includes('.migrating-'));
 
   it('a store that holds data, moved aside to store.tmp as the refusal offers: it is there after the migration, as it was', () => {
@@ -2204,17 +2206,37 @@ describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a
     expect(fs.existsSync(path.join(at('store.tmp'), 'mine.json'))).toBe(true);
   }, 60_000);
 
-  it('what a migration that was killed left behind is left as it is, and the store is migrated whole', () => {
-    // As a kill between the working directory's first write and its rename leaves it.
-    fs.mkdirSync(at('store.migrating-abc123'));
-    fs.writeFileSync(path.join(at('store.migrating-abc123'), 'a.b.json'), '{"value": "tou');
-    fs.writeFileSync(at('data.json'), unified());
+  // The leftover is made by hand, under a name of the kind the migration
+  // makes. `an hour back`: the access and modification times of the directory
+  // and of the file in it are set there (utimes), and their change times stay
+  // a moment old. One that is old by its change time too is in the test on
+  // the clock, under F148 below.
+  for (const [age, back] of [['a moment old', 0], ['its modification times set an hour back', 3_600_000]] as const) {
+    it(`what a migration that was killed left behind, ${age}, is left as it is, and the store is migrated whole: the global store and a project's`, () => {
+      // As a kill between the working directory's first write and its rename leaves it.
+      const other = path.join(root, 'other-project');
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, '.codexcli.json'), JSON.stringify({ entries: { p: { q: 'v' } }, aliases: {}, confirm: {} }));
+      fs.writeFileSync(at('data.json'), unified());
+      const left = [at('store.migrating-abc123'), path.join(other, '.reverie.migrating-abc123')];
+      for (const dir of left) {
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'a.b.json'), '{"value": "tou');
+        const then = new Date(Date.now() - back);
+        if (back > 0) for (const each of [path.join(dir, 'a.b.json'), dir]) fs.utimesSync(each, then, then);
+      }
 
-    expect(ok(['get', '-G', 'a.b', '-p']).stdout).toContain('touch');
-    expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
-    expect(working()).toEqual(['store.migrating-abc123']);
-    expect(fs.readFileSync(path.join(at('store.migrating-abc123'), 'a.b.json'), 'utf8')).toBe('{"value": "tou');
-  }, 60_000);
+      expect(ok(['get', '-G', 'a.b', '-p']).stdout).toContain('touch');
+      expect(JSON.parse(fs.readFileSync(inStore('_confirm.json'), 'utf8'))).toEqual({ 'a.b': true, 'k.v': true });
+      const r = spawnSync('bun', [CLI, 'get'], { cwd: other, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+      expect(r.status, r.stdout.toString() + r.stderr.toString()).toBe(0);
+      expect(r.stdout.toString()).toContain('p.q');
+      expect(fs.existsSync(path.join(other, '.reverie', 'p.q.json'))).toBe(true);
+      expect(working(), 'beside the global store').toEqual(['store.migrating-abc123']);
+      expect(working(other), 'beside the project\'s store').toEqual(['.reverie.migrating-abc123']);
+      for (const dir of left) expect(fs.readFileSync(path.join(dir, 'a.b.json'), 'utf8'), dir).toBe('{"value": "tou');
+    }, 60_000);
+  }
 
   it('the store it puts in place, the global one or a project\'s, is its owner\'s alone (0700) under a umask that would give more', () => {
     // The working directory is made 0700 whatever the umask, and it is that directory that becomes the store.
@@ -2246,7 +2268,7 @@ describe('#305 F147 (owner, 2026-12-09): the migration builds the new store in a
   }, 60_000);
 });
 
-describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store never build in the same directory', () => {
+describe('#305 F148 (owner, 2026-12-09), and K1 and K2 of the pass on the seventh round: the working directories of two migrations of one legacy store', () => {
   // Older, and closed by F147's fix. The second stage built the new store in
   // one fixed directory, `<store>.tmp`, cleared first. A second command that
   // found the first's lock stale (ten seconds on, the first still running)
@@ -2256,40 +2278,100 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
   // Each migration builds in a directory of its own. These hold for any one
   // fixed name, not only for the old one, and for a project's store as for
   // the global one: it is one function.
+  //
+  // K1: they did not hold for a name that is used again once its last user
+  // looks stale (directories named by a slot, those more than ten seconds old
+  // cleared first, the lowest free slot taken). Only the lock was aged, by
+  // hand; where the clock does it, what the first command made is about as
+  // old as its lock. The lock goes stale in two ways here:
+  //
+  // - by hand (utimes): the lock's access and modification times are set
+  //   eleven seconds back, and those of the first's directory and of each
+  //   file in it an hour back. Their change times stay a moment old, so K1's
+  //   rule fails these four where it reads a modification time and passes
+  //   them where it reads a change time.
+  // - on the clock: no time is set. The second command starts once the first
+  //   has been stopped for more than the lock's ten seconds, and the lock,
+  //   the first's directory and each file in it are then that old by their
+  //   modification, change and birth times (the test looks). K1's rule fails
+  //   it whichever of those it reads. A directory from before the first
+  //   command, named as a migration's is, is as old, and is left as it is.
+  //
+  // K2: nor for a directory named by the command's process id, which the next
+  // command to get that number shares with what a killed migration left. The
+  // last two tests rename such a leftover to the prefix and the next
+  // command's process id in decimal, and to no other name made from it.
+  //
+  // Among what no test here holds: a rule that reads a change time and waits
+  // longer than the test on the clock does (about ten and a half seconds);
+  // and how many names a name drawn at random is drawn from. Such a name
+  // fails a run only when the two commands of one interleave draw the same.
   const STEP_MS = 15_000;
   const CHILD_MS = 40_000;
+  /** How long a lock stays fresh (utils/fileLock.ts). */
+  const STALE_MS = 10_000;
   const live: ChildProcess[] = [];
   const other = () => path.join(root, 'other-project');
-  const asks = (cwd: string, args: string[]) => {
-    const asked = spawnSync('bun', [CLI, ...args], { cwd, env: env(), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
-    expect(asked.status, `${args.join(' ')}: ${asked.stdout.toString()}${asked.stderr.toString()}`).toBe(1);
-    expect(asked.stderr.toString(), args.join(' ')).toContain('requires confirmation');
-  };
 
   /** Where a legacy store is migrated: the directory its file is in, the store's name there, and the command that lists it. */
-  interface Place { name: string; dir: () => string; store: string; cwd: () => string; list: string[]; key: string; seed: () => void; whole: () => void }
+  interface Place {
+    name: string; dir: () => string; store: string; cwd: () => string; list: string[]; key: string;
+    /** The data directory of the place's commands. */
+    data: () => string;
+    /** What names the place's store to `run`. */
+    scope: string[];
+    seed: () => void;
+    /** Writes the legacy file; `withOld`: with a flagged `old.cmd` before its entry. */
+    legacy: (withOld?: boolean) => void;
+    /** The store whole, with its flags and its alias, and no working directory beside it but those in `left`. */
+    whole: (left?: string[]) => void;
+  }
+  const withOldCmd = (legacy: string): string => {
+    const held = JSON.parse(legacy) as { entries: Record<string, unknown>; aliases: Record<string, string>; confirm: Record<string, true> };
+    return JSON.stringify({ ...held, entries: { old: { cmd: `touch ${ran()}` }, ...held.entries }, confirm: { 'old.cmd': true, ...held.confirm } });
+  };
+  const working = (place: Place) => fs.readdirSync(place.dir()).filter(name => name.includes('.migrating-')).sort();
   const GLOBAL: Place = {
     name: 'the global store', dir: () => dataDir, store: 'store', cwd: () => proj, list: ['get', '-G'], key: 'a.b',
-    seed: () => { projectEntry(); fs.writeFileSync(at('data.json'), unified()); },
-    whole: () => expectMigrates(['data.json']),
+    data: () => dataDir, scope: ['-G'],
+    seed: () => { projectEntry(); GLOBAL.legacy(); },
+    legacy: (withOld = false) => fs.writeFileSync(at('data.json'), withOld ? withOldCmd(unified()) : unified()),
+    whole: (left = []) => {
+      expectMigrates(['data.json']);
+      expect(working(GLOBAL), 'the working directories beside the global store').toEqual([...left].sort());
+    },
   };
   const PROJECT: Place = {
     name: 'a project\'s store', dir: other, store: '.reverie', cwd: other, list: ['get'], key: 'p.q',
+    // A data directory of its own: with both stores migrated at once, its
+    // commands would take part in the global store's migration too.
+    data: () => path.join(root, 'data-of-other'), scope: [],
     seed: () => {
       fs.mkdirSync(other());
-      fs.writeFileSync(path.join(other(), '.codexcli.json'), JSON.stringify({ entries: { p: { q: `touch ${ran()}` } }, aliases: { al: 'p.q' }, confirm: { 'p.q': true } }));
+      fs.mkdirSync(PROJECT.data());
+      PROJECT.legacy();
     },
-    whole: () => {
+    legacy: (withOld = false) => {
+      const held = JSON.stringify({ entries: { p: { q: `touch ${ran()}` } }, aliases: { al: 'p.q' }, confirm: { 'p.q': true } });
+      fs.writeFileSync(path.join(other(), '.codexcli.json'), withOld ? withOldCmd(held) : held);
+    },
+    whole: (left = []) => {
       const made = path.join(other(), '.reverie');
       expect(JSON.parse(fs.readFileSync(path.join(made, '_confirm.json'), 'utf8'))).toEqual({ 'p.q': true });
       expect(JSON.parse(fs.readFileSync(path.join(made, '_aliases.json'), 'utf8'))).toEqual({ al: 'p.q' });
-      expect(fs.readdirSync(other()).sort()).toEqual(['.codexcli.json.backup', '.reverie']);
-      asks(other(), ['run', 'p.q']);
-      asks(other(), ['run', 'al']);
+      expect(fs.readdirSync(other()).sort()).toEqual(['.codexcli.json.backup', '.reverie', ...left].sort());
+      asks(PROJECT, ['run', 'p.q']);
+      asks(PROJECT, ['run', 'al']);
       expect(fs.existsSync(ran())).toBe(false);
     },
   };
   const storeOf = (place: Place) => path.join(place.dir(), place.store);
+  const envOf = (place: Place): NodeJS.ProcessEnv => ({ ...env(), RVR_DATA_DIR: place.data() });
+  function asks(place: Place, args: string[]) {
+    const asked = spawnSync('bun', [CLI, ...args], { cwd: place.cwd(), env: envOf(place), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+    expect(asked.status, `${args.join(' ')}: ${asked.stdout.toString()}${asked.stderr.toString()}`).toBe(1);
+    expect(asked.stderr.toString(), args.join(' ')).toContain('requires confirmation');
+  }
 
   afterEach(() => {
     for (const child of live.splice(0)) {
@@ -2299,11 +2381,11 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
 
   /** The listing command, started and left running: it stops at one step of its second stage (helpers/migrationPause.ts) until `goOn()`. */
   function start(place: Place, name: string, step: string) {
-    const mark = path.join(root, `${name}.at`);
-    const until = path.join(root, `${name}.go`);
+    const mark = path.join(root, `${place.store}.${name}.at`);
+    const until = path.join(root, `${place.store}.${name}.go`);
     const child = spawn('bun', ['--preload', PAUSE, CLI, ...place.list], {
       cwd: place.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...env(), MIGRATION_PAUSE_AT: step, MIGRATION_PAUSE_MARK: mark, MIGRATION_PAUSE_UNTIL: until, MIGRATION_PAUSE_STORE: storeOf(place) },
+      env: { ...envOf(place), MIGRATION_PAUSE_AT: step, MIGRATION_PAUSE_MARK: mark, MIGRATION_PAUSE_UNTIL: until, MIGRATION_PAUSE_STORE: storeOf(place) },
     });
     live.push(child);
     let stdout = '';
@@ -2319,26 +2401,44 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
     const stopped = async (): Promise<string> => {
       const end = Date.now() + STEP_MS;
       while (!fs.existsSync(mark)) {
-        if (child.exitCode !== null || child.signalCode !== null || Date.now() > end) throw new Error(`the ${name} command did not reach ${step}: ${all}`);
+        if (child.exitCode !== null || child.signalCode !== null || Date.now() > end) throw new Error(`the ${name} command (${place.name}) did not reach ${step}: ${all}`);
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       return fs.readFileSync(mark, 'utf8');
     };
-    return { stopped, goOn: () => fs.writeFileSync(until, ''), ended };
+    return { stopped, goOn: () => fs.writeFileSync(until, ''), ended, kill: () => { child.kill('SIGKILL'); } };
   }
 
   /**
    * The first command stops with its working directory complete, before the
-   * rename to the store's path, and its lock goes stale. The second finds it
-   * so, starts its own migration and stops after its first file. The first
-   * goes on to its end, then the second.
+   * rename to the store's path, and its lock goes stale: `by hand` or `on the
+   * clock`, as the comment above has them. The second finds it so, starts
+   * its own migration and stops after its first file. The first goes on to
+   * its end, then the second.
+   *
+   * `before`: what is put beside the store before the first command starts.
+   * It gives back the paths it made.
    */
-  async function twoUnderAStaleLock(place: Place) {
+  async function twoUnderAStaleLock(place: Place, stale: 'by hand' | 'on the clock' = 'by hand', before: () => string[] = () => []) {
     place.seed();
+    const fromBefore = before();
+    const lock = `${storeOf(place)}.lock`;
     const first = start(place, 'first', 'before-swap');
     const firstDir = await first.stopped();
-    const before = new Date(Date.now() - 11_000);
-    fs.utimesSync(`${storeOf(place)}.lock`, before, before);
+    const itsOwn = [firstDir, ...fs.readdirSync(firstDir).map(name => path.join(firstDir, name))];
+    if (stale === 'by hand') {
+      const elevenSeconds = new Date(Date.now() - 11_000);
+      const anHour = new Date(Date.now() - 3_600_000);
+      fs.utimesSync(lock, elevenSeconds, elevenSeconds);
+      for (const each of itsOwn) fs.utimesSync(each, anHour, anHour);
+    } else {
+      await new Promise(resolve => setTimeout(resolve, STALE_MS + 500));
+      const now = Date.now();
+      for (const each of [lock, ...itsOwn, ...fromBefore]) {
+        const { mtimeMs, ctimeMs, birthtimeMs } = fs.statSync(each);
+        expect(now - Math.max(mtimeMs, ctimeMs, birthtimeMs), `${each} is not yet as old as a stale lock`).toBeGreaterThan(STALE_MS);
+      }
+    }
     const second = start(place, 'second', 'write:1');
     const secondDir = await second.stopped();
     first.goOn();
@@ -2349,7 +2449,7 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
   }
 
   for (const place of [GLOBAL, PROJECT]) {
-    it(`${place.name}: each builds in a directory of its own, beside the store's path, named ${place.store}.migrating- and more; neither is left`, async () => {
+    it(`${place.name}, the lock stale by hand: each builds in a directory of its own, beside the store's path, named ${place.store}.migrating- and more; neither is left`, async () => {
       const { firstDir, secondDir } = await twoUnderAStaleLock(place);
 
       const prefix = `${place.store}.migrating-`;
@@ -2363,11 +2463,11 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
       expect(fs.existsSync(secondDir), 'the second\'s directory is removed').toBe(false);
     }, 60_000);
 
-    it(`${place.name}: the store is whole, with its flags and its alias; the first command is answered from it, and a flagged entry asks`, async () => {
+    it(`${place.name}, the lock stale by hand: the store is whole, with its flags and its alias; the first command is answered from it, and a flagged entry asks`, async () => {
       const { firstEnd, secondEnd } = await twoUnderAStaleLock(place);
 
       expect(firstEnd.status, firstEnd.all).toBe(0);
-      expect(firstEnd.stdout).toContain(place.key);
+      expect(firstEnd.stdout, `the first command is not answered from the store: ${firstEnd.all}`).toContain(place.key);
       // The second's own migration ends at a store that is in place. For the
       // global store it is then answered from that store. In a project a
       // migration that does not go through says nothing, and that command
@@ -2378,6 +2478,73 @@ describe('#305 F148 (owner, 2026-12-09): two migrations of one legacy store neve
       }
       expect(fs.existsSync(path.join(storeOf(place), '_confirm.json')), 'the store has its list of flags').toBe(true);
       place.whole();
+    }, 60_000);
+  }
+
+  it('both stores, the lock stale on the clock: each command builds in a directory of its own, a directory from before them is left as it is, and each store is whole, with its flags and its alias', async () => {
+    // Both at once, each in a data directory of its own: one wait for the two.
+    const places = [GLOBAL, PROJECT];
+    const leftover = (place: Place) => `${storeOf(place)}.migrating-abc123`;
+    const runs = await Promise.all(places.map(place => twoUnderAStaleLock(place, 'on the clock', () => {
+      // A directory named as a migration's is, with one file in it.
+      fs.mkdirSync(leftover(place));
+      fs.writeFileSync(path.join(leftover(place), 'a.b.json'), '{"value": "tou');
+      return [leftover(place), path.join(leftover(place), 'a.b.json')];
+    })));
+
+    for (const [i, place] of places.entries()) {
+      const { firstDir, secondDir, firstEnd } = runs[i]!;
+      expect(secondDir, `${place.name}: the second command built in the first's directory`).not.toBe(firstDir);
+      expect(firstEnd.status, `${place.name}: ${firstEnd.all}`).toBe(0);
+      expect(firstEnd.stdout, `${place.name}: the first command is not answered from the store: ${firstEnd.all}`).toContain(place.key);
+      expect(working(place), `${place.name}: the directory from before is the one working directory left`).toEqual([path.basename(leftover(place))]);
+      expect(fs.readFileSync(path.join(leftover(place), 'a.b.json'), 'utf8'), place.name).toBe('{"value": "tou');
+      expect(fs.existsSync(path.join(storeOf(place), '_confirm.json')), `${place.name}: the store has its list of flags`).toBe(true);
+      place.whole([path.basename(leftover(place))]);
+    }
+  }, 90_000);
+
+  for (const place of [GLOBAL, PROJECT]) {
+    it(`${place.name}: what a killed migration left, renamed to ${place.store}.migrating-<the next command's process id>, is as it was after that command; the entry only it holds is not in the store and does not run, and the store is whole`, async () => {
+      // A migration of a legacy store that holds `old.cmd`, flagged, killed after its second file.
+      place.seed();
+      place.legacy(true);
+      const killed = start(place, 'killed', 'write:2');
+      const left = await killed.stopped();
+      killed.kill();
+      await killed.ended;
+      const held = fs.readdirSync(left).sort();
+      expect(held, 'what the killed migration left').toEqual([`${place.key}.json`, 'old.cmd.json'].sort());
+      const bytes = held.map(name => fs.readFileSync(path.join(left, name), 'utf8'));
+
+      // Its lock is set eleven seconds back, which is stale, and the legacy store is written again without `old.cmd` and its flag.
+      const lock = `${storeOf(place)}.lock`;
+      expect(fs.existsSync(lock), 'the killed command left its lock').toBe(true);
+      const elevenSeconds = new Date(Date.now() - 11_000);
+      fs.utimesSync(lock, elevenSeconds, elevenSeconds);
+      place.legacy();
+
+      // The next command, under the process id its shell had: the leftover is renamed to that number first.
+      const prefix = `${storeOf(place)}.migrating-`;
+      const [shellPid, commandPid] = [path.join(root, 'shell.pid'), path.join(root, 'command.pid')];
+      const r = spawnSync('sh', ['-c', 'printf %s "$$" > "$0" && mv "$1" "$2$$" && shift 2 && exec bun "$@"', shellPid, left, prefix, '--preload', PID, CLI, ...place.list], {
+        cwd: place.cwd(), env: { ...envOf(place), PID_MARK: commandPid }, input: '', timeout: KILL_MS, killSignal: 'SIGKILL',
+      });
+      const out = r.stdout.toString() + r.stderr.toString();
+      const pid = fs.readFileSync(shellPid, 'utf8');
+      expect(fs.existsSync(commandPid) ? fs.readFileSync(commandPid, 'utf8') : out, 'the command did not run under the process id its leftover was renamed to').toBe(pid);
+      const renamed = `${prefix}${pid}`;
+
+      expect(r.status, out).toBe(0);
+      expect(r.stdout.toString()).toContain(place.key);
+      expect(fs.existsSync(path.join(storeOf(place), 'old.cmd.json')), 'the store holds the entry that only the killed migration\'s leftover held').toBe(false);
+      expect(fs.existsSync(renamed) ? fs.readdirSync(renamed).sort() : 'gone', 'what the killed migration left').toEqual(held);
+      expect(held.map(name => fs.readFileSync(path.join(renamed, name), 'utf8')), 'what the killed migration left').toEqual(bytes);
+      place.whole([path.basename(renamed)]);
+      const run = spawnSync('bun', [CLI, 'run', ...place.scope, 'old.cmd'], { cwd: place.cwd(), env: envOf(place), input: '', timeout: KILL_MS, killSignal: 'SIGKILL' });
+      expect(run.status, run.stdout.toString() + run.stderr.toString()).toBe(1);
+      expect(run.stderr.toString()).toContain('not found');
+      expect(fs.existsSync(ran()), 'old.cmd ran').toBe(false);
     }, 60_000);
   }
 });
