@@ -2566,5 +2566,40 @@ await check('Known issues: reverie_get has no exact form and ignores the paramet
   }
 });
 
+await check('Known issues: the fold steps reverie_stale and reverie_get print carry no exact; followed for an entry under an alias of its name they rewrite the alias\'s target and delete its replies; rvr get --exact and rvr set --exact --fold fold the entry', async () => {
+  const b = box('known-mcp-fold');
+  const p = b.proj();
+  const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
+  const replies = (key) => fs.readdirSync(store(p, '_replies')).filter((f) => f.startsWith(`${key}@`)).length;
+  b.r(['set', 'ex.oth', 'the target'], { cwd: p });
+  b.r(['set', 'ex.named', 'mine'], { cwd: p });
+  // Five replies each: both threads are due for a fold.
+  for (let i = 1; i <= 5; i++) {
+    b.r(['reply', 'ex.oth', `about the target ${i}`], { cwd: p });
+    b.r(['reply', 'ex.named', `about the entry ${i}`], { cwd: p });
+  }
+  fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth' }));
+  const s = mcp(p, b.env);
+  try {
+    const stale = await s.call('reverie_stale', {});
+    expect(!stale.isError && stale.text.includes('ex.named') && stale.text.includes('reverie_set it with fold: true') && !stale.text.includes('exact'), `reverie_stale: ${stale.text}`);
+    // The first step reads the alias's target, with the warning that names the fix, and prints the second step.
+    const got = await s.call('reverie_get', { key: 'ex.named' });
+    expect(!got.isError && got.text.includes('about the target 1') && !got.text.includes('about the entry') && /Remove the alias, or give it another name/.test(got.text), `reverie_get: ${got.text}`);
+    const step = got.text.split('\n').find((l) => l.startsWith('Due for a fold'));
+    expect(step !== undefined && step.includes('reverie_set it with fold: true') && !step.includes('exact'), `reverie_get's fold line: ${step}`);
+    // The second rewrites the target and deletes its replies; the entry and its replies stay.
+    const set = await s.call('reverie_set', { key: 'ex.named', value: 'folded', fold: true });
+    expect(!set.isError && value('ex.oth') === 'folded' && replies('ex.oth') === 0 && value('ex.named') === 'mine' && replies('ex.named') === 5, `reverie_set with fold: ${set.text} / ${value('ex.oth')} / ${replies('ex.oth')} / ${value('ex.named')} / ${replies('ex.named')}`);
+  } finally {
+    s.close();
+  }
+  // The CLI's steps fold the entry.
+  const read5 = b.r(['get', '--exact', 'ex.named'], { cwd: p });
+  expect(read5.out.includes('about the entry 5') && !read5.out.includes('about the target'), `get --exact: ${show(read5)}`);
+  const fold = b.r(['set', '--exact', 'ex.named', 'taken in', '--fold'], { cwd: p });
+  expect(fold.code === 0 && value('ex.named') === 'taken in' && replies('ex.named') === 0 && value('ex.oth') === 'folded', `set --exact --fold: ${show(fold)}`);
+});
+
 console.log(`\n${counts.PASS} passed, ${counts.FAIL} failed, ${counts.SKIP} skipped. Scratch: ${ROOT}`);
 process.exit(counts.FAIL > 0 ? 1 : 0);
