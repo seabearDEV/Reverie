@@ -23,10 +23,11 @@
 //   - an entry file that does not parse, under an alias of its name, written
 //     to: both refuse and write nothing, the command because it cannot read
 //     the file, the tool because the name is an alias's;
-//   - is_alias with exact: the command is refused before it writes a row.
+//   - is_alias with exact: the command is refused before it writes a row,
+//     as a removal or as an alias's removal, so the tool's row alone is read.
 // Without exact the rows name the key differently through an alias, as
-// before (the last tests say how); a removal with is_alias has its rows
-// read by no test here.
+// before (the last tests say how), and the removal with is_alias that those
+// tests make has its rows read by none.
 //
 // Spawns the built dist (assumes `bun run build` has run), each sandbox with
 // a private HOME and RVR_DATA_DIR.
@@ -400,8 +401,10 @@ describe('#305 F142: reverie_set and reverie_remove with exact read the name as 
     expect((JSON.parse(refused.stdout) as { error: { code: string } }).error.code).toBe('INVALID_INPUT');
     expect(removed.isError, removed.text).toBe(true);
     expect(removed.text).toContain('exact');
-    expect(mcp.row('mcp', 'reverie_remove').errorCode).toBe('INVALID_INPUT');
-    expect(cli.count('cli', 'reverie_remove'), 'the command is refused before it writes a row').toBe(0);
+    // The tool's row is the refused name's: no value before, no alias resolved.
+    expect(mcp.row('mcp', 'reverie_remove')).toEqual({ key: 'al', success: false, before: undefined, after: undefined, aliasResolved: undefined, errorCode: 'INVALID_INPUT' });
+    // The command is refused before it writes a row: `rm -a` writes its rows as reverie_alias_remove, `rm` as reverie_remove.
+    expect(cli.count('cli', 'reverie_alias_remove') + cli.count('cli', 'reverie_remove'), 'the command wrote a row').toBe(0);
     expect(mcp.holds(), 'nothing is removed').toEqual(before);
     expect(mcp.holds()).toEqual(cli.holds());
   }, 60_000);
