@@ -1,7 +1,7 @@
 {
-  "value": "21 tools via @modelcontextprotocol/sdk (reverie_config_unset added by #275, reverie_reply by #320). All tools accept optional scope param; config tools record scope global. Telemetry + audit auto-logged per call. Tool descriptions total under 3000 bytes (2,984 after #320: a new tool must cut words elsewhere), enforced by handshake-size.test.ts. No MCP tool sets a confirmation flag — flags are CLI-only by design.",
+  "value": "21 tools via @modelcontextprotocol/sdk (reverie_config_unset added by #275, reverie_reply by #320). All tools accept optional scope param; config tools record scope global. Telemetry + audit auto-logged per call. Tool descriptions total under 3000 bytes (2,984 after #320: a new tool must cut words elsewhere), enforced by handshake-size.test.ts. MCP has no confirm tool — one key's flag is set and removed with the CLI, by design; reverie_import and reverie_reset with type \"confirm\" do change the list whole (a merge adds the names its data holds, a replace keeps only those, a reset empties it). EXACT (#305 F142): reverie_set and reverie_remove take `exact` (the CLI's --exact, #341). The wrapper works out a row's aliasResolved and its `before` itself, before the handler runs, so a tool that takes `exact` must be in EXACT_TOOLS or its audit row is the alias target's while the handler wrote the entry. A tool that does not declare the parameter answers as without it, with no word (reverie_get, reverie_copy, reverie_rename, reverie_reply were run); handshake-size.test.ts holds which tools declare it.",
   "meta": {
     "created": 1775497222452,
-    "updated": 1796068655464
+    "updated": 1796940196196
   }
 }

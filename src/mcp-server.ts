@@ -230,6 +230,13 @@ setAbsoluteDisplayPaths(true);
 // project is refused by every tool, reads included (#294, #296).
 const SCOPE_PARAM = z.enum(["project", "global"]).optional().describe("Data scope (omit for auto: project if available, else global; \"project\" with no project refuses)");
 
+// #305 F142: the CLI's `--exact` (#341) for the two tools that write or
+// remove the entry a name means. Without it a name is read through the
+// aliases and loses one trailing colon, so with an alias that has an entry's
+// name the call writes or removes the alias's target.
+const EXACT_PARAM = z.boolean().optional().describe("The name is the key itself: no alias is looked up, no trailing colon dropped");
+const EXACT_TOOLS = new Set(['reverie_set', 'reverie_remove']);
+
 // Human labels for import/reset section types.
 const TYPE_LABELS = { all: "Entries, aliases, and confirm keys", entries: "Entries", aliases: "Aliases", confirm: "Confirm keys" } as const;
 
@@ -425,6 +432,10 @@ server.tool = ((...args: any[]) => {
       try { assertProjectScope('project'); } catch (err) { scopeRefusal = err instanceof Error ? err : new Error(String(err)); }
     }
 
+    // #305 F142: with `exact` the name is the key itself. No alias is looked
+    // up for the row, and the value before is that entry's.
+    const exactKey = EXACT_TOOLS.has(name) && params.exact === true;
+
     // Resolve alias for audit trail. reverie_copy is special-cased: extractKey
     // returns dest for the audit-key field, but the alias that matters is the
     // source alias (dest is usually a new canonical key, not an alias). #94.
@@ -439,7 +450,7 @@ server.tool = ((...args: any[]) => {
           if (resolved !== source) aliasResolved = resolved;
         } catch { /* ignore — alias resolution is best-effort */ }
       }
-    } else if (key && !configTool) {
+    } else if (key && !configTool && !exactKey) {
       try {
         const resolved = resolveTypedName(key, scope).key;
         if (resolved !== key) aliasResolved = resolved;
@@ -463,7 +474,7 @@ server.tool = ((...args: any[]) => {
     if (scopeRefusal !== undefined) {
       // Refused: nothing is read.
     } else if (isWrite && !BULK_OPS.has(name)) {
-      before = captureValue(name, key, scope);
+      before = captureValue(name, key, scope, exactKey);
       if (name === 'reverie_copy') {
         copySourceValue = captureCopySource(params.source as string | undefined, scope);
       }
@@ -630,12 +641,12 @@ server.tool = ((...args: any[]) => {
 server.tool(
   "reverie_set",
   "Store a project-knowledge entry at a dot-notation key (e.g. arch.api) — persists insights across sessions. For a nickname pointing at an existing key, use reverie_alias_set (aliases store no data).",
-  { key: z.string().describe("Dot-notation key (e.g. server.prod.ip)"), value: z.string().describe("Value to store"), alias: z.string().optional().describe("Create an alias for this key"), encrypt: z.boolean().optional().describe("Encrypt the value with the provided password"), password: z.string().optional().describe("Password for encryption (required when encrypt is true)"), fold: z.boolean().optional().describe("Delete the entry's replies: the value takes them in"), scope: SCOPE_PARAM },
-  async ({ key, value, alias, encrypt, password, fold, scope: scopeParam }) => {
+  { key: z.string().describe("Dot-notation key (e.g. server.prod.ip)"), value: z.string().describe("Value to store"), alias: z.string().optional().describe("Create an alias for this key"), encrypt: z.boolean().optional().describe("Encrypt the value with the provided password"), password: z.string().optional().describe("Password for encryption (required when encrypt is true)"), fold: z.boolean().optional().describe("Delete the entry's replies: the value takes them in"), exact: EXACT_PARAM, scope: SCOPE_PARAM },
+  async ({ key, value, alias, encrypt, password, fold, exact, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
-      const resolved = resolveTypedName(key, scope).key;
+      const resolved = resolveTypedName(key, scope, exact === true).key;
       // #305 F7 / F68: a key no entry may have is refused as the input it
       // is, with its code; setValue's throw answered with none.
       if (!isValidEntryKey(resolved)) {
@@ -961,11 +972,18 @@ server.tool(
   {
     key: z.string().describe("Dot-notation key to remove"),
     is_alias: z.boolean().optional().describe("If true, remove the alias only (keep the entry)"),
+    exact: EXACT_PARAM,
     scope: SCOPE_PARAM,
   },
-  async ({ key, is_alias, scope: scopeParam }) => {
+  async ({ key, is_alias, exact, scope: scopeParam }) => {
     try {
       const scope = toScope(scopeParam);
+      // #305 F142: exact names an entry's key, is_alias an alias. One call
+      // cannot mean both, and dropping either without a word would remove
+      // the other thing (as `rvr rm -a --exact`, #341).
+      if (is_alias && exact) {
+        return errorResponse('exact names an entry by its key, and is_alias removes an alias: use one. reverie_alias_remove takes an alias by its exact name.', 'INVALID_INPUT');
+      }
       if (is_alias) {
         // #215: an unreadable map loads as empty — "not found" would be the
         // wrong answer about a file that could not be read.
@@ -977,7 +995,7 @@ server.tool(
         return aliasRemovalResponse(key, scope, removeAlias(key, scope));
       }
 
-      const resolvedKey = resolveTypedName(key, scope).key;
+      const resolvedKey = resolveTypedName(key, scope, exact === true).key;
       // #215: a file that exists but does not parse must not be reported as
       // "not found" (getValue throws for it), and the cascade below cannot
       // see what points at this key while a sidecar is unreadable — refuse
