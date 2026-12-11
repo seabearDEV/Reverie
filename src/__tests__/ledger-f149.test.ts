@@ -367,6 +367,32 @@ describe('#305 F149: the fold steps printed for MCP, called as they are written,
     expect(mcp.holds()).toEqual(cli.holds());
   }, 120_000);
 
+  it('the line under a thread read through a project\'s alias into the global store: the write it names folds the entry shown', async () => {
+    // `gx` and `Gk` are entries of the global store, both due; in the project, `Gk` is an alias of `gx`.
+    const [cli, mcp] = twice(s => {
+      due(s, 'global', 'gx');
+      due(s, 'global', 'Gk');
+      s.aliases('project', { Gk: 'gx' });
+    });
+    const before = mcp.holds();
+
+    // `Gk` without exact is the project's alias: `gx` is shown, from the global store.
+    const read = await mcp.tool('reverie_get', { key: 'Gk' });
+    expect(shows(read.text)).toEqual(['gx']);
+    // The line's call. It carries the global scope, under which the project's alias is not looked up: naming `Gk`, it would fold the entry `Gk`.
+    const written = await mcp.tool('reverie_set', foldLineSays(read.text, 'Gk', 'folded'));
+
+    expect(written.isError, written.text).toBe(false);
+    // Its entries and replies: a fold also leaves the global store an alias file, empty, where it had none.
+    const after = mcp.holds();
+    expect({ entries: after.global?.entries, replies: after.global?.replies }, 'the replies that were shown are the replies that are gone; `Gk` and its replies are as they were')
+      .toEqual({ entries: { Gk: 'echo Gk', gx: 'folded' }, replies: { Gk: 5 } });
+    expect(after.project, 'the project\'s store is as it was').toEqual(before.project);
+    expect(shows(cli.ok(['get', 'Gk']).all)).toEqual(['gx']);
+    cli.ok(['set', '-G', '--exact', 'gx', 'folded', '--fold']);
+    expect(mcp.holds()).toEqual(cli.holds());
+  }, 120_000);
+
   it('a project\'s entry under a global alias of its name, and the alias\'s target in the global store: each listed thread is folded in its own store', async () => {
     const [cli, mcp] = twice(s => {
       due(s, 'global', 'goth');
