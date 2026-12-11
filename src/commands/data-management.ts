@@ -88,6 +88,27 @@ function exportedRepliesSection(entries: CodexData, scope: Scope | undefined, in
 // project when a project store exists, else global — mirroring the lookup
 // fallthrough that actually produced the exported data (getEffectiveScope).
 
+/** #305 F151: something is at the name an export with no `-o` would take. */
+class ExportNameTaken extends Error {}
+
+/**
+ * Write one export file (#305 F151). A file named with `-o` is written as
+ * before. A default name is in the working directory, which a cloned
+ * repository fills, and it can be told in advance, to the second: that file
+ * is created with 'wx'. O_EXCL follows no symbolic link, one that points at
+ * nothing included, and writes over nothing.
+ */
+function writeExportFile(file: string, json: string, named: boolean): void {
+  try {
+    fs.writeFileSync(file, json, { encoding: 'utf8', mode: 0o600, flag: named ? 'w' : 'wx' });
+  } catch (err) {
+    if (named || (err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    throw new ExportNameTaken(
+      `Not exporting to ${file}: something is already at that name. Without -o an export makes a new file: it does not write over one, or through a symbolic link. Name the file with -o <file>.`,
+    );
+  }
+}
+
 export function exportData(type: string, options: ExportOptions): { type: string; files: string[] } | undefined {
   debug('exportData called', { type, options });
   if (!validateDataType(type)) {
@@ -105,6 +126,8 @@ export function exportData(type: string, options: ExportOptions): { type: string
     const envelopeScope = getEffectiveScope(scope);
     const includesEncrypted = !!options.includeEncrypted;
     const written: string[] = [];
+    // As getOutputFile below reads it: an empty -o is no name.
+    const named = !!options.output;
 
     // Single-file 'all' export (default in v1.12.2+). Produces one wrapped
     // file that `data import all` can consume directly — restores the
@@ -126,7 +149,7 @@ export function exportData(type: string, options: ExportOptions): { type: string
         replies: exportedRepliesSection(entries, scope, includesEncrypted),
         version: pkgVersion,
       });
-      fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
+      writeExportFile(outputFile, JSON.stringify(wrapped, null, indent), named);
       printSuccess(`All data exported to: ${color.cyan(outputFile)}`);
       if (includesEncrypted) {
         printWarning('Export contains decryptable ciphertext. Store the file securely.');
@@ -156,7 +179,7 @@ export function exportData(type: string, options: ExportOptions): { type: string
         replies: exportedRepliesSection(entries, scope, includesEncrypted),
         version: pkgVersion,
       });
-      fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
+      writeExportFile(outputFile, JSON.stringify(wrapped, null, indent), named);
       printSuccess(`Entries exported to: ${color.cyan(outputFile)}`);
       if (includesEncrypted) {
         printWarning('Export contains decryptable ciphertext. Store the file securely.');
@@ -173,7 +196,7 @@ export function exportData(type: string, options: ExportOptions): { type: string
         payload: { aliases: loadAliases(scope) },
         version: pkgVersion,
       });
-      fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
+      writeExportFile(outputFile, JSON.stringify(wrapped, null, indent), named);
       printSuccess(`Aliases exported to: ${color.cyan(outputFile)}`);
       written.push(outputFile);
     }
@@ -187,12 +210,17 @@ export function exportData(type: string, options: ExportOptions): { type: string
         payload: { confirm: loadConfirmKeys(scope) },
         version: pkgVersion,
       });
-      fs.writeFileSync(outputFile, JSON.stringify(wrapped, null, indent), { encoding: 'utf8', mode: 0o600 });
+      writeExportFile(outputFile, JSON.stringify(wrapped, null, indent), named);
       printSuccess(`Confirm keys exported to: ${color.cyan(outputFile)}`);
       written.push(outputFile);
     }
     return { type, files: written };
   } catch (error) {
+    // #305 F151: a refusal that says what is in the way and what to do, not a fault.
+    if (error instanceof ExportNameTaken) {
+      printError(error.message, 'IO');
+      return undefined;
+    }
     handleError('Error exporting data:', error);
     return undefined;
   }
