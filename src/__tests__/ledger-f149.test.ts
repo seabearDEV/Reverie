@@ -155,12 +155,15 @@ function staleSays(text: string) {
     expect(m, l).not.toBeNull();
     return { key: m![1], global: m![2] !== undefined };
   });
-  const m = /^To fold one: reverie_get it( with [^,]*)?, rewrite the entry to take in what its replies settled, then reverie_set it( with [^.]*)\.( For one marked \[global\], use scope "global"\.)?$/.exec(lines[end]);
+  const m = /^To fold one: reverie_get it( with [^,]*)?, rewrite the entry to take in what its replies settled, then reverie_set it( with [^.]*)\.( For one marked \[global\], use scope "global"( on both calls)?\.)?$/.exec(lines[end]);
   expect(m, lines[end]).not.toBeNull();
-  /** For one marked [global] the hint says to use the global scope: on both calls. */
-  const marked = (k: { global: boolean }) => (k.global && m![3] !== undefined ? { scope: 'global' } : {});
+  // #305 F150: for one marked [global] the hint names the global scope, and says which calls take it: both.
+  // A hint that names the scope and not the calls is followed here with the scope on neither.
+  const marked = (k: { global: boolean }) => (k.global && m![4] !== undefined ? { scope: 'global' } : {});
   return {
     listed,
+    /** Whether the hint for a mixed list says which calls take the global scope. */
+    scopeOnBoth: m![3] === undefined ? undefined : m![4] !== undefined,
     get: (k: { key: string; global: boolean }) => ({ key: k.key, ...named(m![1]), ...marked(k) }),
     set: (k: { key: string; global: boolean }, value: string) => ({ key: k.key, value, ...named(m![2]), ...marked(k) }),
   };
@@ -374,6 +377,7 @@ describe('#305 F149: the fold steps printed for MCP, called as they are written,
     const says = staleSays((await mcp.tool('reverie_stale', {})).text);
     expect(says.listed, 'both stores\' threads are listed, the global one marked').toEqual(expect.arrayContaining([{ key: 'Dxp', global: false }, { key: 'goth', global: true }]));
     expect(says.listed.length).toBe(2);
+    expect(says.scopeOnBoth, 'the hint says which calls take the global scope: both (F150)').toBe(true);
 
     for (const k of says.listed) {
       const where: Where = k.global ? 'global' : 'project';

@@ -186,7 +186,7 @@ describe('a thread in the global store names the global scope (review of #331, R
     expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set 'tools\.git' with fold: true, exact: true and scope "global"\.$/);
     const mcpStale = text(await s.call('reverie_stale', { days: 100 }));
     expect(mcpStale).toContain('tools.git  (5 replies) [global]');
-    expect(mcpStale).toContain('For one marked [global], use scope "global".');
+    expect(mcpStale).toContain('For one marked [global], use scope "global" on both calls.');
     // Refused in the default scope and in the project scope named (owner, review R4): neither folds the global thread.
     for (const scope of [undefined, 'project'] as const) {
       const refused = await s.call('reverie_set', { key: 'tools.git', value: 'project value', fold: true, ...(scope && { scope }) });

@@ -217,7 +217,9 @@ export function dueStoreMark(d: DueThread, due: readonly DueThread[]): string {
  * a thread in the global store: a default-scope write goes to the project's
  * store inside a project and is refused outside one (review of #331, R2).
  * All global: the commands carry it. Mixed: global threads are marked, and
- * the hint says what to add for them.
+ * the hint says what to add for them, and that both steps take it (#305
+ * F150: with the scope on one alone the read and the write can name two
+ * entries).
  */
 export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): string {
   const allGlobal = due.length > 0 && due.every(d => d.store === 'global');
@@ -235,5 +237,5 @@ export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): 
   // exact on both calls, as the commands above (#305 F149).
   return allGlobal
     ? 'To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".'
-    : `To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.${mixed ? ' For one marked [global], use scope "global".' : ''}`;
+    : `To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.${mixed ? ' For one marked [global], use scope "global" on both calls.' : ''}`;
 }

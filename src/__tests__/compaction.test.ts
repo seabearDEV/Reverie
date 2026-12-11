@@ -287,7 +287,8 @@ describe('a store on disk', () => {
       // #305 F149: exact on both calls, as on both commands.
       expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.');
       expect(dueFoldHint(glob, 'mcp')).toBe('To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".');
-      expect(dueFoldHint(mixed, 'mcp')).toBe(`${dueFoldHint(proj, 'mcp')} For one marked [global], use scope "global".`);
+      // #305 F150: on both calls, as the command's hint says "to both".
+      expect(dueFoldHint(mixed, 'mcp')).toBe(`${dueFoldHint(proj, 'mcp')} For one marked [global], use scope "global" on both calls.`);
       expect(glob.map(x => dueStoreMark(x, glob))).toEqual(['', '']);
       expect(mixed.map(x => dueStoreMark(x, mixed))).toEqual(['', ' [global]']);
     });
