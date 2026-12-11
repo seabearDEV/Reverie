@@ -235,7 +235,7 @@ const SCOPE_PARAM = z.enum(["project", "global"]).optional().describe("Data scop
 // aliases and loses one trailing colon, so with an alias that has an entry's
 // name the call writes or removes the alias's target.
 const EXACT_PARAM = z.boolean().optional().describe("The name is the key itself: no alias is looked up, no trailing colon dropped");
-const EXACT_TOOLS = new Set(['reverie_set', 'reverie_remove']);
+const EXACT_TOOLS = new Set(['reverie_set', 'reverie_remove', 'reverie_get']);
 
 // Human labels for import/reset section types.
 const TYPE_LABELS = { all: "Entries, aliases, and confirm keys", entries: "Entries", aliases: "Aliases", confirm: "Confirm keys" } as const;
@@ -788,9 +788,12 @@ server.tool(
     password: z.string().optional().describe("Password for decryption (required when decrypt is true)"),
     scope: SCOPE_PARAM,
     all: z.boolean().optional().describe("Show entries from all scopes (project + global) when listing"),
+    exact: EXACT_PARAM,
   },
-  async ({ key, format, aliases_only, values, depth, decrypt: decryptOpt, password, scope: scopeParam, all: showAll }) => {
+  async ({ key, format, aliases_only, values, depth, decrypt: decryptOpt, password, scope: scopeParam, all: showAll, exact }) => {
     try {
+      // #305 F149: a listing has no name to read as a key, as `rvr get --exact` says.
+      if (exact && !key) return errorResponse('exact names an entry by its key: give the key.', 'INVALID_INPUT');
       const hasProject = hasProjectStore();
       // For listings: default to project-only when project exists (unless --all or explicit scope)
       const listingScope: Scope = scopeParam ?? ((hasProject && !showAll) ? 'project' : 'auto');
@@ -862,14 +865,15 @@ server.tool(
         return textResponse(sections.join("\n"));
       }
 
-      // Resolve potential alias
-      const resolvedKey = resolveTypedName(key, lookupScope).key;
+      // Resolve potential alias; with `exact` the name is the key (#305 F149).
+      const resolvedKey = resolveTypedName(key, lookupScope, exact === true).key;
       const found = getValueWithStore(resolvedKey, lookupScope);
       const value = found?.value;
 
       // #305 L42 (#300): read through an alias that stands in front of an
       // entry — said also when the alias's target is missing.
-      const overEntry = aliasOverEntryFor(key, lookupScope);
+      // Not with `exact`: no alias stood in front of the name, as `get --exact`.
+      const overEntry = exact ? undefined : aliasOverEntryFor(key, lookupScope);
       const overNote = overEntry ? `\nwarning: ${aliasOverEntryMessage(overEntry)}` : '';
 
       if (found === undefined || value === undefined) {

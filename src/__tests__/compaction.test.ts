@@ -252,7 +252,8 @@ describe('a store on disk', () => {
       expect(foldDueNote('arch.api', 'project', 'cli'))
         .toMatch(/^Due for a fold: rewrite the entry to take in what these replies settled, then `\S+ set --exact arch\.api <value> --fold`\.$/);
       expect(foldDueNote("it's a key", 'project', 'cli')).toContain(` set --exact 'it'\\''s a key' <value> --fold\``);
-      expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true.');
+      // #305 F149: the call names the key and `exact`, as the command does.
+      expect(foldDueNote('arch.api', 'project', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set \'arch.api\' with fold: true and exact: true.');
     });
 
     // #305 F23: a key starting with `-` would be read as an option, so it is
@@ -269,7 +270,7 @@ describe('a store on disk', () => {
     it('a post in the global store always names the global scope (review of #331, R2)', () => {
       // Outside a project a default-scope write is refused (#99); inside one it goes to the project's store.
       expect(foldDueNote('arch.api', 'global', 'cli')).toMatch(/ set -G --exact arch\.api <value> --fold`\.$/);
-      expect(foldDueNote('arch.api', 'global', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true and scope "global".');
+      expect(foldDueNote('arch.api', 'global', 'mcp')).toBe('Due for a fold: rewrite the entry to take in what these replies settled, then reverie_set \'arch.api\' with fold: true, exact: true and scope "global".');
     });
   });
 
@@ -283,10 +284,10 @@ describe('a store on disk', () => {
       expect(dueFoldHint(proj, 'cli')).toMatch(/get --exact <key>`.* set --exact <key> <value> --fold`\.$/);
       expect(dueFoldHint(glob, 'cli')).toMatch(/get -G --exact <key>`.* set -G --exact <key> <value> --fold`\.$/);
       expect(dueFoldHint(mixed, 'cli')).toMatch(/ set --exact <key> <value> --fold`\. For one marked \[global\], add -G to both\.$/);
-      expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.');
-      expect(dueFoldHint(glob, 'mcp')).toContain('reverie_get it with scope "global"');
-      expect(dueFoldHint(glob, 'mcp')).toEndWith('reverie_set it with fold: true and scope "global".');
-      expect(dueFoldHint(mixed, 'mcp')).toEndWith('fold: true. For one marked [global], use scope "global".');
+      // #305 F149: exact on both calls, as on both commands.
+      expect(dueFoldHint(proj, 'mcp')).toBe('To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.');
+      expect(dueFoldHint(glob, 'mcp')).toBe('To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".');
+      expect(dueFoldHint(mixed, 'mcp')).toBe(`${dueFoldHint(proj, 'mcp')} For one marked [global], use scope "global".`);
       expect(glob.map(x => dueStoreMark(x, glob))).toEqual(['', '']);
       expect(mixed.map(x => dueStoreMark(x, mixed))).toEqual(['', ' [global]']);
     });
