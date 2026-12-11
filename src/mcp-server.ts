@@ -230,10 +230,10 @@ setAbsoluteDisplayPaths(true);
 // project is refused by every tool, reads included (#294, #296).
 const SCOPE_PARAM = z.enum(["project", "global"]).optional().describe("Data scope (omit for auto: project if available, else global; \"project\" with no project refuses)");
 
-// #305 F142: the CLI's `--exact` (#341) for the two tools that write or
-// remove the entry a name means. Without it a name is read through the
-// aliases and loses one trailing colon, so with an alias that has an entry's
-// name the call writes or removes the alias's target.
+// #305 F142, F149: the CLI's `--exact` (#341) for the tools that write,
+// remove or read the entry a name means. Without it a name is read through
+// the aliases and loses one trailing colon, so with an alias that has an
+// entry's name the call writes, removes or shows the alias's target.
 const EXACT_PARAM = z.boolean().optional().describe("The name is the key itself: no alias is looked up, no trailing colon dropped");
 const EXACT_TOOLS = new Set(['reverie_set', 'reverie_remove', 'reverie_get']);
 

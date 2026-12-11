@@ -2576,6 +2576,13 @@ await check('New (#305 F149): over MCP, reverie_get with exact: true shows the e
       `the fold: ${set.text} / ${value('ex.named')} ${replies('ex.named')} / ${value('ex.oth')} ${replies('ex.oth')}`);
     const none = await s.call('reverie_get', { exact: true });
     expect(none.isError && none.text.includes('exact names an entry by its key'), `reverie_get with exact and no key: ${none.text}`);
+    // The global forms of both texts.
+    b.r(['set', '-G', 'ex.g', 'global'], { cwd: p });
+    for (let i = 1; i <= 5; i++) b.r(['reply', '-G', 'ex.g', `global ${i}`], { cwd: p });
+    const gStale = await s.call('reverie_stale', { scope: 'global' });
+    expect(gStale.text.includes('To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".'), `reverie_stale with scope global: ${gStale.text}`);
+    const gGot = await s.call('reverie_get', { key: 'ex.g' });
+    expect(!gGot.isError && gGot.text.includes(`reverie_set 'ex.g' with fold: true, exact: true and scope "global".`), `the line under a global thread: ${gGot.text}`);
   } finally {
     s.close();
   }

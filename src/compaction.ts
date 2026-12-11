@@ -116,9 +116,10 @@ export function threadFoldDue(key: string, replies: readonly Pick<Reply, 'type'>
  * command. A post in the global store always names the global scope: inside
  * a project a default-scope write goes to the project's store (foldRefusal
  * refuses it), and outside one it is refused (#99) (review of #331, R2).
- * For MCP too the call names the key and `exact` (#305 F149): the thread
- * shown is this key's, whatever name it was read by, and a write of that
- * name without `exact` goes through an alias of it to another entry.
+ * For MCP too the call names the key and `exact` (#305 F149). The key is
+ * what the name was read as, an alias's target after a read through one, and
+ * a write of it without `exact` goes through an alias of that name to
+ * another entry.
  */
 export function foldDueNote(key: string, store: 'project' | 'global', surface: 'cli' | 'mcp'): string {
   const global = store === 'global';

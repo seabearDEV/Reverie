@@ -5,9 +5,9 @@
 // settled, write it with fold. The CLI's steps name `get --exact` and
 // `set --exact` (#341, #305 F133); the steps printed for MCP named neither,
 // and reverie_get had no exact form. So with an alias that has a listed
-// entry's name, the read showed the alias's target, and the write folded
-// that target or, with the alias in the global store over a project's entry,
-// was refused: the listed entry was neither shown nor folded.
+// entry's name, the steps could read and fold another entry than the one
+// listed: with an entry `Dxp` and an alias `Dxp` of `oth` in one store, they
+// showed `oth` and folded it.
 //
 // The tests here call what the printed text says, parameter for parameter,
 // and hold one thing of every fold they make: the replies it deleted are the
@@ -247,7 +247,7 @@ describe('#305 F149: reverie_get with exact reads the name as the key itself, as
 
     const space = await mcp.tool('reverie_get', { key: 'ns', exact: true });
     expect(space.isError, space.text).toBe(false);
-    expect(space.text.split('\n').filter(l => !l.startsWith('warning')).sort()).toEqual(['ns.a', 'ns.b']);
+    expect(space.text.split('\n').sort()).toEqual(['ns.a', 'ns.b']);
     expect(Object.keys((JSON.parse(cli.ok(['--json', 'get', '--exact', 'ns']).stdout) as { result: Record<string, unknown> }).result).sort()).toEqual(['ns.a', 'ns.b']);
     // Without exact the name is the alias: its target is shown.
     expect((await mcp.tool('reverie_get', { key: 'ns' })).text.startsWith('oth: echo oth')).toBe(true);
@@ -264,6 +264,14 @@ describe('#305 F149: reverie_get with exact reads the name as the key itself, as
     expect(got.isError, got.text).toBe(true);
     expect(got.text).toContain('exact names an entry by its key');
     expect(mcp.row('mcp', 'reverie_get').errorCode).toBe('INVALID_INPUT');
+    // The same with `aliases_only`, and with a key that is empty, as `get --exact -a` and `get --exact ''`.
+    for (const [args, command] of [[{ exact: true, aliases_only: true }, ['--exact', '-a']], [{ key: '', exact: true }, ['--exact', '']]] as const) {
+      const said = await mcp.tool('reverie_get', args);
+      expect(said.isError, `${JSON.stringify(args)}: ${said.text}`).toBe(true);
+      expect(said.text, JSON.stringify(args)).toContain('exact names an entry by its key');
+      expect(mcp.row('mcp', 'reverie_get').errorCode, JSON.stringify(args)).toBe('INVALID_INPUT');
+      expect((JSON.parse(cli.rvr(['--json', 'get', ...command]).stdout) as { error: { code: string } }).error.code, command.join(' ')).toBe('INVALID_INPUT');
+    }
     // exact: false with no key is a listing, as before.
     const listing = await mcp.tool('reverie_get', { exact: false });
     expect(listing.isError, listing.text).toBe(false);
@@ -331,6 +339,28 @@ describe('#305 F149: the fold steps printed for MCP, called as they are written,
     expect(mcp.holds().project, 'the replies that were shown are the replies that are gone; the entry of the typed name is as it was')
       .toEqual({ ...before.project, entries: { Dxp: 'echo Dxp', oth: 'folded' }, replies: { Dxp: 5 } });
     cli.ok(['set', '--exact', 'oth', 'folded', '--fold']);
+    expect(mcp.holds()).toEqual(cli.holds());
+  }, 120_000);
+
+  it('the line under a thread read through an alias, where an alias has the name of that alias\'s target too: the write it names folds the entry shown', async () => {
+    // `al` is an alias of `Dxp`, and `Dxp` is an entry and an alias of `oth`.
+    const [cli, mcp] = twice(s => {
+      pair(s);
+      s.aliases('project', { Dxp: 'oth', al: 'Dxp' });
+    });
+    const before = mcp.holds();
+
+    // `al` means the key `Dxp`: the entry of that name is shown.
+    const read = await mcp.tool('reverie_get', { key: 'al' });
+    expect(shows(read.text)).toEqual(['Dxp']);
+    // The line's call. Naming `Dxp` without exact, it would go through the alias `Dxp` to `oth`.
+    const written = await mcp.tool('reverie_set', foldLineSays(read.text, 'al', 'folded'));
+
+    expect(written.isError, written.text).toBe(false);
+    expect(mcp.holds().project, 'the replies that were shown are the replies that are gone; `oth` and its replies are as they were')
+      .toEqual({ ...before.project, entries: { Dxp: 'folded', oth: 'echo oth' }, replies: { oth: 5 } });
+    expect(shows(cli.ok(['get', 'al']).all)).toEqual(['Dxp']);
+    cli.ok(['set', '--exact', 'Dxp', 'folded', '--fold']);
     expect(mcp.holds()).toEqual(cli.holds());
   }, 120_000);
 
