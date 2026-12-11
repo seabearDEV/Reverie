@@ -183,10 +183,10 @@ describe('a thread in the global store names the global scope (review of #331, R
     expect(due.map(d => [d.key, d.store]).sort()).toEqual([['arch.api', 'project'], ['tools.git', 'global']]);
 
     const s = await (session = await openMcpSession({ cwd: proj, env: env() }));
-    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);
+    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set 'tools\.git' with fold: true, exact: true and scope "global"\.$/);
     const mcpStale = text(await s.call('reverie_stale', { days: 100 }));
     expect(mcpStale).toContain('tools.git  (5 replies) [global]');
-    expect(mcpStale).toContain('For one marked [global], use scope "global".');
+    expect(mcpStale).toContain('For one marked [global], use scope "global" on both calls.');
     // Refused in the default scope and in the project scope named (owner, review R4): neither folds the global thread.
     for (const scope of [undefined, 'project'] as const) {
       const refused = await s.call('reverie_set', { key: 'tools.git', value: 'project value', fold: true, ...(scope && { scope }) });
@@ -208,9 +208,9 @@ describe('a thread in the global store names the global scope (review of #331, R
     expect(rvr(['stale', '100'], '', outside).stdout).toMatch(/ get -G --exact <key>`.* set -G --exact <key> <value> --fold`\.\n/);
 
     const s = await (session = await openMcpSession({ cwd: outside, env: env() }));
-    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set it with fold: true and scope "global"\.$/);
-    expect(text(await s.call('reverie_stale', { days: 100 }))).toContain('reverie_set it with fold: true and scope "global".');
-    expect(text(await s.call('reverie_set', { key: 'tools.git', value: 'folded', fold: true, scope: 'global' }))).toContain("Folded 5 replies into 'tools.git'.");
+    expect(text(await s.call('reverie_get', { key: 'tools.git' }))).toMatch(/reverie_set 'tools\.git' with fold: true, exact: true and scope "global"\.$/);
+    expect(text(await s.call('reverie_stale', { days: 100 }))).toContain('reverie_set it with fold: true, exact: true and scope "global".');
+    expect(text(await s.call('reverie_set', { key: 'tools.git', value: 'folded', fold: true, exact: true, scope: 'global' }))).toContain("Folded 5 replies into 'tools.git'.");
     expect(fs.readdirSync(path.join(dataDir, 'store', '_replies'))).toEqual([]);
   });
 });
@@ -279,9 +279,9 @@ describe('MCP', () => {
 
     const stale = text(await s.call('reverie_stale', { days: 100 }));
     expect(stale).toContain('No entries older than 100 days.\n\n2 threads due for a fold:\narch.api  (5 replies)\nproject.status  (1 reply, 1 changed)');
-    expect(stale).toContain('reverie_set it with fold: true');
+    expect(stale).toContain('reverie_set it with fold: true and exact: true.');
 
-    expect(text(await s.call('reverie_get', { key: 'arch.api' }))).toMatch(/\nDue for a fold: rewrite the entry to take in what these replies settled, then reverie_set it with fold: true\.$/);
+    expect(text(await s.call('reverie_get', { key: 'arch.api' }))).toMatch(/\nDue for a fold: rewrite the entry to take in what these replies settled, then reverie_set 'arch\.api' with fold: true and exact: true\.$/);
     expect(text(await s.call('reverie_get', { key: 'arch.other' }))).not.toContain('Due for a fold');
 
     const retired = text(await s.call('reverie_reply', { key: 'arch.api', text: 'ok', type: 'verified', commit: 'def5678' }));

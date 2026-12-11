@@ -64,6 +64,7 @@ CLI: [`rvr get`](commands.md#get)
 | `password` | string |  | Password for decryption (required when decrypt is true) |
 | `scope` | "project" \| "global" |  | Data scope (omit for auto: project if available, else global; "project" with no project refuses) |
 | `all` | boolean |  | Show entries from all scopes (project + global) when listing |
+| `exact` | boolean |  | The name is the key itself: no alias is looked up, no trailing colon dropped |
 
 ## reverie_remove
 

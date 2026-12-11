@@ -20,7 +20,7 @@ import { type Scope, loadEntries } from './store';
 import { resolveScopeForWrite } from './projectResolution';
 import { ReplyRefusal, isHandoffKey, threadTwinRefusal } from './reply';
 import { HANDOFF_KEY } from './utils/handoff';
-import { storedSpellingOf } from './utils/keyCollision';
+import { quotedName, storedSpellingOf } from './utils/keyCollision';
 import { FOLD_DUE_REPLIES, foldReplyKey, isFoldDue, repliesPhrase, type CascadeOutcome, type Reply } from './utils/replies';
 import { displayPath, getAnyCommand, setAnyCommand, setCommand } from './utils/unreadable';
 import { projectStoreInUse } from './utils/paths';
@@ -116,6 +116,10 @@ export function threadFoldDue(key: string, replies: readonly Pick<Reply, 'type'>
  * command. A post in the global store always names the global scope: inside
  * a project a default-scope write goes to the project's store (foldRefusal
  * refuses it), and outside one it is refused (#99) (review of #331, R2).
+ * For MCP too the call names the key and `exact` (#305 F149). The key is
+ * what the name was read as, an alias's target after a read through one, and
+ * a write of it without `exact` goes through an alias of that name to
+ * another entry.
  */
 export function foldDueNote(key: string, store: 'project' | 'global', surface: 'cli' | 'mcp'): string {
   const global = store === 'global';
@@ -123,7 +127,7 @@ export function foldDueNote(key: string, store: 'project' | 'global', surface: '
   return surface === 'cli'
     // #305 F23: the key as the other hints name one (setCommand): after `--` when it starts with `-`, with --single when it holds `=` (F116).
     ? `${what}\`${setCommand(global ? ' -G' : '', key, ' --fold')}\`.`
-    : `${what}reverie_set it with fold: true${global ? ' and scope "global"' : ''}.`;
+    : `${what}reverie_set ${quotedName(key)} with ${global ? 'fold: true, exact: true and scope "global"' : 'fold: true and exact: true'}.`;
 }
 
 export interface DueThread {
@@ -213,7 +217,9 @@ export function dueStoreMark(d: DueThread, due: readonly DueThread[]): string {
  * a thread in the global store: a default-scope write goes to the project's
  * store inside a project and is refused outside one (review of #331, R2).
  * All global: the commands carry it. Mixed: global threads are marked, and
- * the hint says what to add for them.
+ * the hint says what to add for them, and that both steps take it (#305
+ * F150: with the scope on one alone the read and the write can name two
+ * entries).
  */
 export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): string {
   const allGlobal = due.length > 0 && due.every(d => d.store === 'global');
@@ -228,7 +234,8 @@ export function dueFoldHint(due: readonly DueThread[], surface: 'cli' | 'mcp'): 
     return `To fold one: read it with \`${getAnyCommand(g)}\`, rewrite the entry to take in what its replies settled, `
       + `then \`${setAnyCommand(g, due.map(d => d.key), ' --fold')}\`.${mixed ? ' For one marked [global], add -G to both.' : ''}`;
   }
+  // exact on both calls, as the commands above (#305 F149).
   return allGlobal
-    ? 'To fold one: reverie_get it with scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and scope "global".'
-    : `To fold one: reverie_get it, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true.${mixed ? ' For one marked [global], use scope "global".' : ''}`;
+    ? 'To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".'
+    : `To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.${mixed ? ' For one marked [global], use scope "global" on both calls.' : ''}`;
 }

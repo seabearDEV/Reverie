@@ -2546,21 +2546,43 @@ await check('New (#305 F142): over MCP, reverie_set and reverie_remove with exac
   }
 });
 
-await check('Known issues: reverie_get has no exact form and ignores the parameter; with an alias named as an entry it shows the alias\'s target, and says the entry cannot be reached by that name', async () => {
-  const b = box('known-mcp-exact');
+await check('New (#305 F149): over MCP, reverie_get with exact: true shows the entry of that name; the fold steps reverie_stale and reverie_get print carry exact: true, and followed they fold the listed entry', async () => {
+  const b = box('mcp-exact-fold');
   const p = b.proj();
+  const value = (key) => JSON.parse(read(store(p, `${key}.json`))).value;
+  const replies = (key) => (fs.existsSync(store(p, '_replies')) ? fs.readdirSync(store(p, '_replies')) : []).filter(f => f.startsWith(`${key}@`)).length;
   b.r(['set', 'ex.oth', 'the target'], { cwd: p });
   b.r(['set', 'ex.named', 'mine'], { cwd: p });
+  for (let i = 1; i <= 5; i++) {
+    b.r(['reply', 'ex.named', `named ${i}`], { cwd: p });
+    b.r(['reply', 'ex.oth', `target ${i}`], { cwd: p });
+  }
+  // An alias with an entry's name, as a clone can ship one.
   fs.writeFileSync(store(p, '_aliases.json'), JSON.stringify({ 'ex.named': 'ex.oth' }));
-  const lint = b.r(['--json', 'lint'], { cwd: p });
-  expect(lint.ecode === 'INVALID_INPUT' && JSON.stringify(lint.json?.result ?? {}).includes('ex.named'), `lint does not report it: ${show(lint)}`);
   const s = mcp(p, b.env);
   try {
+    // Without it the name is read as before: through the alias.
+    const plain = await s.call('reverie_get', { key: 'ex.named' });
+    expect(!plain.isError && plain.text.startsWith('ex.oth: the target') && plain.text.includes('target 1') && !plain.text.includes('named 1'), `reverie_get without exact: ${plain.text}`);
+    expect(plain.text.includes("reverie_set 'ex.oth' with fold: true and exact: true."), `the line under the thread shown through the alias: ${plain.text}`);
+    const stale = await s.call('reverie_stale', {});
+    expect(/\nex\.named {2}\(5 replies\)\n/.test(stale.text) && stale.text.includes('To fold one: reverie_get it with exact: true, rewrite the entry to take in what its replies settled, then reverie_set it with fold: true and exact: true.'), `reverie_stale: ${stale.text}`);
+    // The steps, as printed, for the listed entry.
     const got = await s.call('reverie_get', { key: 'ex.named', exact: true });
-    expect(!got.isError && got.text.includes('the target') && !got.text.includes('mine') && /cannot be reached by this name/.test(got.text), `reverie_get with exact: ${got.text}`);
-    // The command the messages name shows the entry.
-    const named = b.r(['get', '--exact', 'ex.named', '-p'], { cwd: p });
-    expect(named.out.trim() === 'mine', `get --exact: ${show(named)}`);
+    expect(!got.isError && got.text.startsWith('ex.named: mine') && got.text.includes('named 1') && !got.text.includes('target 1') && !got.text.includes('alias'), `reverie_get with exact: ${got.text}`);
+    expect(got.text.includes("reverie_set 'ex.named' with fold: true and exact: true."), `the line under the thread: ${got.text}`);
+    const set = await s.call('reverie_set', { key: 'ex.named', value: 'folded', fold: true, exact: true });
+    expect(!set.isError && value('ex.named') === 'folded' && replies('ex.named') === 0 && value('ex.oth') === 'the target' && replies('ex.oth') === 5,
+      `the fold: ${set.text} / ${value('ex.named')} ${replies('ex.named')} / ${value('ex.oth')} ${replies('ex.oth')}`);
+    const none = await s.call('reverie_get', { exact: true });
+    expect(none.isError && none.text.includes('exact names an entry by its key'), `reverie_get with exact and no key: ${none.text}`);
+    // The global forms of both texts.
+    b.r(['set', '-G', 'ex.g', 'global'], { cwd: p });
+    for (let i = 1; i <= 5; i++) b.r(['reply', '-G', 'ex.g', `global ${i}`], { cwd: p });
+    const gStale = await s.call('reverie_stale', { scope: 'global' });
+    expect(gStale.text.includes('To fold one: reverie_get it with exact: true and scope "global", rewrite the entry to take in what its replies settled, then reverie_set it with fold: true, exact: true and scope "global".'), `reverie_stale with scope global: ${gStale.text}`);
+    const gGot = await s.call('reverie_get', { key: 'ex.g' });
+    expect(!gGot.isError && gGot.text.includes(`reverie_set 'ex.g' with fold: true, exact: true and scope "global".`), `the line under a global thread: ${gGot.text}`);
   } finally {
     s.close();
   }
