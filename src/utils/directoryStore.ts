@@ -30,7 +30,8 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 }
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
-import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, listedUnderAnotherName, nameCollisionError } from './unreadable';
+import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, listedUnderAnotherName, nameCollisionError, NO_LIST_LEAD } from './unreadable';
+import { newListInGit } from './trackedList';
 import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong, spelledName } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
@@ -1429,6 +1430,18 @@ export function createDirectoryStore(
       const replaceAliases = !!aliasesCache?.unreadable && aliasesCache.unreadable.reason !== 'name' && asksAliases;
       const replaceConfirm = !!confirmCache?.unreadable && confirmCache.unreadable.reason !== 'name' && asksConfirm;
       const rewriteAliases = replaceAliases || !aliasesCache || aliasesCache.mtimeMs === -1 || !shallowEquals(aliasesCache.data, data.aliases);
+      // #305 F156: a confirmation list that is not on the disk is made by
+      // this write, any write. Where git tracks one (a checkout deleted
+      // it), or gives no answer inside a work tree, that is refused: the
+      // new list would read as the store's own from then on, with none of
+      // the tracked flags, and a write made without it loses them another
+      // way (a rename moves no flag to the new name, and the list, written
+      // back from git, flags the old one). Asked of git only here, where
+      // there is no list. setOne writes one entry file and no list.
+      if (!confirmCache || confirmCache.mtimeMs === -1) {
+        const listInGit = newListInGit(dir);
+        if (listInGit !== undefined) throw new StoreUnreadableError([listInGit], 'write', NO_LIST_LEAD);
+      }
       const rewriteConfirm = replaceConfirm || !confirmCache || confirmCache.mtimeMs === -1 || !shallowEquals(confirmCache.data, data.confirm);
 
       // 3b. Refuse to replace a file that does not parse (#215). An

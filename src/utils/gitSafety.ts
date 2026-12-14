@@ -58,6 +58,11 @@ export function gitSafeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * directory's own `HEAD`; to the root when no directory holds one.
  */
 export function headOnTheWayUp(dir: string): boolean {
+  return headPathOnTheWayUp(dir) !== undefined;
+}
+
+/** headOnTheWayUp's `HEAD`, by its path, for a message that names it; undefined when there is none. */
+export function headPathOnTheWayUp(dir: string): string | undefined {
   let start: string;
   try {
     start = fs.realpathSync(dir);
@@ -65,12 +70,13 @@ export function headOnTheWayUp(dir: string): boolean {
     start = path.resolve(dir);
   }
   for (let d = start; ; d = path.dirname(d)) {
-    if (stopsGit(path.join(d, '.git'))) return false;
+    if (stopsGit(path.join(d, '.git'))) return undefined;
+    const head = path.join(d, 'HEAD');
     try {
-      fs.lstatSync(path.join(d, 'HEAD'));
-      return true;
+      fs.lstatSync(head);
+      return head;
     } catch { /* none here */ }
-    if (path.dirname(d) === d) return false;
+    if (path.dirname(d) === d) return undefined;
   }
 }
 

@@ -18,6 +18,7 @@ import { buildKeyToAliasMap, setAlias, loadAliases, renameAliasAnswer, nameView,
 import { chainMemberContext, typedContext } from '../utils/nameResolver';
 import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } from '../confirm';
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
+import { confirmListInGitReasons } from '../utils/trackedList';
 import { debug } from '../utils/debug';
 import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, confirmSetCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
@@ -291,22 +292,29 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // #305 F103: why the walk stopped can quote a stored value (a `:?`
     // guard's text): in text, spelled as the command is.
     const uncheckedShown = unchecked === undefined ? undefined : indentValue(shownCommand(unchecked));
+    // #215: fail closed. An unreadable confirmation list loads as empty, so
+    // while one is unreadable every entry is gated. hasConfirm runs first —
+    // it does the scan the second check reads.
+    const asksAlready = [...confirmKeys].some(k => hasConfirm(k)) || unchecked !== undefined || confirmListUnreadable() || unusedProject !== undefined
+      || globalAliasesUnread !== undefined;
+    // #305 F155, F156: and when git tracks more of a store's confirmation
+    // list than the store reads: a second path this disk opens the list's
+    // file for, or the list while the disk has none. Asked of git last, and
+    // only for a run that would otherwise go unasked: one git command.
+    const listInGit = asksAlready || options.yes || options.dry ? [] : confirmListInGitReasons();
     const refusalWith = (why: string | undefined): string => {
       const reasons = [
         ...(why === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${why})`]),
         ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
         ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
+        ...listInGit,
       ];
       return reasons.length === 0
         ? 'Entry requires confirmation.'
         : `Entry requires confirmation: ${reasons.join('; ')}.`;
     };
     const refusal = refusalWith(unchecked);
-    // #215: fail closed. An unreadable confirmation list loads as empty, so
-    // while one is unreadable every entry is gated. hasConfirm runs first —
-    // it does the scan the second check reads.
-    const anyKeyNeedsConfirm = [...confirmKeys].some(k => hasConfirm(k)) || unchecked !== undefined || confirmListUnreadable() || unusedProject !== undefined
-      || globalAliasesUnread !== undefined;
+    const anyKeyNeedsConfirm = asksAlready || listInGit.length > 0;
 
     // SECURITY: produce the real shell command ONLY when actually executing —
     // this is the single place `$(key)` exec refs run. Callers invoke it past
@@ -387,6 +395,7 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
         if (uncheckedShown !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${uncheckedShown}).`);
         if (unusedProject !== undefined) console.error(`warning: ${unusedProjectReason(unusedProject)}.`);
         if (globalAliasesUnread !== undefined) console.error(`warning: ${unreadableGlobalAliasesReason(globalAliasesUnread)}.`);
+        for (const why of listInGit) console.error(`warning: ${why}.`);
         const answer = await askConfirmation('Run this? [y/N] ', options.source ? process.stderr : undefined);
         if (answer.toLowerCase() !== 'y') {
           if (options.source) {

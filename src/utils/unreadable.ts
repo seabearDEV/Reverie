@@ -32,8 +32,12 @@ export type UnreadableKind = 'entry' | 'aliases' | 'confirm' | 'reply';
  * `name` (#305 F152): an alias map or a confirmation list whose directory
  * lists it under another name, which a disk that folds names opens for the
  * store's path. Whatever it holds, it is not read as the store's.
+ * `git` (#305 F156): a confirmation list that is not on the disk, where a
+ * write would make a new one, while git tracks one or gives no answer
+ * (trackedList.ts, which gives the words in `git`). Thrown for that write;
+ * no scan reports it.
  */
-export type UnreadableReason = 'conflict' | 'parse' | 'read' | 'name';
+export type UnreadableReason = 'conflict' | 'parse' | 'read' | 'name' | 'git';
 
 export interface UnreadableFile {
   kind: UnreadableKind;
@@ -44,6 +48,8 @@ export interface UnreadableFile {
   reason: UnreadableReason;
   /** For reason 'name': the name the directory lists for the file, when the listing has it. */
   listedAs?: string;
+  /** For reason 'git': what is the matter (a clause after the path), and the way out (sentences). */
+  git?: { why: string; fix: string };
 }
 
 /**
@@ -274,12 +280,13 @@ export function describeUnreadable(f: UnreadableFile): string {
   const why = f.reason === 'conflict' ? 'has unresolved git conflict markers'
     : f.reason === 'read' ? 'is not a regular file the store can read (a symbolic link, a directory, or a file without read permission)'
     : f.reason === 'name' ? listedUnder(f)
+    : f.reason === 'git' ? f.git?.why ?? 'is not on this disk, and git may track it'
     : 'is not a valid store file';
   return `${displayPath(f.path)} ${why}`;
 }
 
 /** A path or a name as one word a shell reads back as it is: spelled `$'…'` when it holds anything but printable ASCII. */
-function spelledWord(s: string): string {
+export function spelledWord(s: string): string {
   return shellSpelling(s) ?? shellWord(s);
 }
 
@@ -333,6 +340,8 @@ export function resolutionHint(f: UnreadableFile): string {
   }
   // #305 F152: before the kinds: a sidecar listed under another name has one way out, whichever it is.
   if (f.reason === 'name') return nameHint(f);
+  // #305 F156: trackedList.ts ran the commands it gives.
+  if (f.reason === 'git') return f.git?.fix ?? '';
   if (f.kind === 'confirm') return confirmListHint(f.reason, displayPath(f.path));
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
@@ -812,6 +821,26 @@ export function assertSidecarsWritable(target: () => string, kinds: ('aliases' |
   }
   const broken = unreadableSidecars(sourceId, kinds);
   if (broken.length > 0) throw new StoreUnreadableError(broken, 'write');
+  // #305 F156: a write to either sidecar is a whole-store write, which the
+  // store refuses where it would make a new confirmation list that git
+  // tracks or cannot be asked about. Asked here too, before the value lands.
+  const noList = newListProbe?.(sourceId);
+  if (noList !== undefined) throw new StoreUnreadableError([noList], 'write', NO_LIST_LEAD);
+}
+
+/** #305 F156: what a write is refused with where the confirmation list is gone and may be in git. */
+export const NO_LIST_LEAD = 'Refusing to write to a store whose confirmation list is missing';
+
+let newListProbe: ((sourceId: string) => UnreadableFile | undefined) | undefined;
+
+/**
+ * trackedList.ts registers its question here (the store `sourceId` names
+ * has no confirmation list on the disk, and git tracks one or gives no
+ * answer): that module imports this one, so this one does not import it.
+ * Unset under a mocked store, as the sources are.
+ */
+export function registerNewListProbe(probe: (sourceId: string) => UnreadableFile | undefined): void {
+  newListProbe = probe;
 }
 
 /**
