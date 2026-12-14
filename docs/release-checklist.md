@@ -55,7 +55,7 @@ bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command
 
 Expect `0 failed`. A FAIL means the notes or the binary is wrong: correct one of them before tagging.
 
-No one disk runs every check: some need a disk that keeps two spellings of a name apart, others one that folds them. On a Mac's own volume v1.4.0's check skips three. Run it once more with its scratch directories on a case-sensitive image, where those three run and eleven others skip (ten need a disk that folds names, one a file of another account that this one can hard-link):
+No one disk runs every check: some need a disk that keeps two spellings of a name apart, others one that folds them. On a Mac's own volume v1.4.0's check skips three. Run it once more with its scratch directories on a case-sensitive image, where those three run and twelve others skip (eleven need a disk that folds names, one a file of another account that this one can hard-link):
 
 ```bash
 hdiutil create -size 3g -fs "Case-sensitive APFS" -volname rvrcs /tmp/rvrcs.dmg
