@@ -7,7 +7,8 @@ import { flattenObject, setNestedValue } from '../utils/objectPath';
 import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand, jsonName } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
-import { hasProjectStore, updateEntries, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
+import { hasProjectStore, updateStore, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
+import { copyFlaggedLine, gatedCopySources } from '../copy';
 import { CodexValue } from '../types';
 import { displayTree } from '../formatting';
 import { color } from '../formatting';
@@ -1658,7 +1659,7 @@ function hiddenUnder(scope: Scope | undefined, key: string): string[] {
   return hiddenKeysUnder(id, storedSpellingOf(id, key) ?? key);
 }
 
-export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean): Promise<{ source: string; dest: string } | undefined> {
+export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean): Promise<{ source: string; dest: string; flagged?: string[] } | undefined> {
   debug('copyEntry called', { sourceKey, destKey, force, global });
   const scope = toScope(global);
   // #305 F68's class: a destination no key may have is refused as the input
@@ -1691,8 +1692,18 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       }
     }
 
+    // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
+    const sources = typeof value === 'string' ? [sourceKey] : Object.keys(flattenObject({ [sourceKey]: value }));
+    const gated = gatedCopySources(sourceKey, sources);
+    let flagged: string[] = [];
     if (typeof value === 'string') {
-      setValue(destKey, value, scope);
+      if (gated.has(sourceKey)) {
+        // The value and its flag in one store write (#268).
+        setValueWithMeta(destKey, value, scope, { confirm: true });
+        flagged = [destKey];
+      } else {
+        setValue(destKey, value, scope);
+      }
     } else {
       // Batch: load once, set all leaves, save once (instead of O(L) file writes).
       // Apply the project-resolution guard here too — this path bypasses
@@ -1704,6 +1715,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       if (!isValidEntryKey(destKey)) throw new Error(`Invalid store key: ${jsonName(destKey)}`);
       const leaves = Object.entries(flattenObject({ [sourceKey]: value }))
         .map(([flatKey, flatVal]): [string, string] => [destKey + flatKey.slice(sourceKey.length), String(flatVal)]);
+      flagged = [...gated].map(from => destKey + from.slice(sourceKey.length)).sort();
       // #305 F37: a source holding a pair (stored by an older build, on a
       // disk that keeps both) would make a new one: refused, as import is.
       const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${sourceKey}' to '${destKey}': the copy contains`);
@@ -1715,17 +1727,21 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
       // #305 L43: no leaf lands under an alias's name, in either store.
       assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), effectiveScope);
       // #254: under the store lock, against the store as it stands there.
-      updateEntries((entries, meta) => {
+      // #305 F158: with the flags of the gated leaves, in the same write.
+      updateStore((current) => {
         // #216 / #224: every destination leaf is checked against the store
         // as it stands, before the first is set. A refusal saves nothing.
-        assertKeysWritable(entries, leaves.map(([leafKey]) => leafKey));
-        for (const [leafKey, leafValue] of leaves) setNestedValue(entries, leafKey, leafValue);
-        meta[destKey] = Date.now();
+        assertKeysWritable(current.entries, leaves.map(([leafKey]) => leafKey));
+        for (const [leafKey, leafValue] of leaves) setNestedValue(current.entries, leafKey, leafValue);
+        const confirm = { ...current.confirm };
+        for (const key of flagged) confirm[key] = true;
+        return { ...current, _meta: { ...(current._meta ?? {}), [destKey]: Date.now() }, confirm };
       }, effectiveScope);
     }
 
     printSuccess(`Entry '${sourceKey}' copied to '${destKey}'.`);
-    return { source: sourceKey, dest: destKey };
+    if (flagged.length > 0) console.log(copyFlaggedLine(sourceKey, destKey, flagged));
+    return { source: sourceKey, dest: destKey, ...(flagged.length > 0 ? { flagged } : {}) };
   } catch (error) {
     handleError('Failed to copy entry:', error);
     return undefined;

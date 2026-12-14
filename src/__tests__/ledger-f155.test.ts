@@ -60,8 +60,8 @@ const PLAIN_ASK = 'Entry requires confirmation. Re-run with --yes to execute.';
 const SECOND = /git tracks 2 paths that are one file on this disk/;
 const MISSING = /git tracks the confirmation list .* and this disk has none/;
 const FOREIGN = /git tracks \S+, which is the confirmation list \S+ on this disk, and does not track the list under its own name/;
-/** A write refused for a list that is gone: the store's own refusal, or a rename's, which looks before it. */
-const LIST_GONE = /Refusing to write to a store whose confirmation list is missing|Refusing to rename 'cmd\.test' while the project store's confirmation list is missing/;
+/** A write refused for a list that is gone: the store's own refusal, or a rename's or a copy's, which look before it. */
+const LIST_GONE = /Refusing to write to a store whose confirmation list is missing|Refusing to (rename|copy) 'cmd\.(test|deploy)' while the project store's confirmation list is missing/;
 
 let root: string;
 let proj: string;
@@ -299,7 +299,7 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     expect(json(['run', 'cmd.deploy'], elsewhere).error?.message).toBe(PLAIN_ASK);
   }, SLOW_TEST_MS);
 
-  it('with the list gone, a plain set and a copy write their one entry file; a flag, an alias, a removal, a rename, a reset and an import are refused, on the CLI and over MCP: none makes a new list, and the flagged entry still does not run unasked after any of them', async () => {
+  it('with the list gone, a plain set writes its one entry file; a copy, a flag, an alias, a removal, a rename, a reset and an import are refused, on the CLI and over MCP: none makes a new list, and the flagged entry still does not run unasked after any of them', async () => {
     fs.rmSync(listPath());
     const exported = path.join(root, 'flags.json');
     fs.writeFileSync(exported, JSON.stringify({ 'cmd.test': true }));
@@ -310,12 +310,12 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
       expect(run.error?.message, after).toMatch(MISSING);
       expect(ran('deployed'), after).toBe(false);
     };
-    // One entry file and no list: the writes that go on. Neither carries a flag in any state.
+    // One entry file and no list: the write that goes on. It carries a flag in no state.
     ok(['set', 'k.plain', 'v']);
     stillAsks('set');
-    ok(['copy', 'cmd.test', 'cmd.copy']);
-    stillAsks('copy');
     for (const write of [
+      // F158: a copy carries its source's flag, and with no list it cannot tell whether there is one.
+      ['copy', 'cmd.test', 'cmd.copy'], ['copy', 'cmd.deploy', 'cmd.copy'],
       ['confirm', 'set', 'cmd.test'], ['set', 'k.flagged', 'v', '--confirm'], ['set', 'k.aliased', 'v', '-a', 'ka'], ['alias', 'set', 'd', 'cmd.deploy'],
       ['rm', 'cmd.test', '-f'], ['rename', 'cmd.test', 'cmd.moved'],
       ['data', 'reset', 'confirm', '-f'], ['data', 'reset', 'aliases', '-f'], ['data', 'reset', 'all', '-f'],
@@ -329,7 +329,7 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     }
     // Nothing of a refused write landed: not the value of a set that also names an alias or a flag.
     const entries = entryFiles;
-    const kept = ['cmd.copy.json', 'cmd.deploy.json', 'cmd.test.json', 'k.plain.json'];
+    const kept = ['cmd.deploy.json', 'cmd.test.json', 'k.plain.json'];
     expect(entries()).toEqual(kept);
     session = await openMcpSession({ cwd: proj, env: env() });
     // MCP has no tool that sets one flag: an import and a reset are its writes to the list.
@@ -337,6 +337,7 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
       ['reverie_import', { type: 'confirm', data: { 'cmd.test': true } }], ['reverie_reset', { type: 'confirm' }],
       ['reverie_alias_set', { alias: 'd', key: 'cmd.deploy' }], ['reverie_remove', { key: 'cmd.test' }],
       ['reverie_set', { key: 'k.mcp', value: 'v', alias: 'km' }], ['reverie_rename', { oldKey: 'cmd.test', newKey: 'cmd.moved' }],
+      ['reverie_copy', { source: 'cmd.test', dest: 'cmd.copy' }],
     ] as const) {
       const overMcp = await session.call(tool, args);
       expect(overMcp.isError, tool).toBe(true);

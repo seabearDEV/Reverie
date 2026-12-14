@@ -49,7 +49,8 @@ import {
   projectStoreInUse,
 } from "./utils/paths";
 import { fileURLToPath } from "url";
-import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
+import { hasProjectStore, updateStore, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
+import { copyFlaggedLine, gatedCopySources } from "./copy";
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
@@ -1142,8 +1143,18 @@ server.tool(
         return errorResponse(`Key '${dest}' already exists. Pass force: true to overwrite.`, 'INVALID_INPUT');
       }
 
+      // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
+      const sources = typeof value === "string" ? [resolvedSource] : Object.keys(flattenObject({ [resolvedSource]: value }));
+      const gated = gatedCopySources(resolvedSource, sources);
+      let flagged: string[] = [];
       if (typeof value === "string") {
-        setValue(dest, value, scope);
+        if (gated.has(resolvedSource)) {
+          // The value and its flag in one store write (#268).
+          setValueWithMeta(dest, value, scope, { confirm: true });
+          flagged = [dest];
+        } else {
+          setValue(dest, value, scope);
+        }
       } else {
         // Batch: load once, set all leaves, save once.
         // Apply the project-resolution guard before the bulk write — this
@@ -1156,23 +1167,29 @@ server.tool(
         if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${jsonName(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
+        flagged = [...gated].map(from => dest + from.slice(resolvedSource.length)).sort();
         // #305 F37: a source holding a pair would make a new one: refused, as import is.
         const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${resolvedSource}' to '${dest}': the copy contains`);
         if (pairs !== undefined) return errorResponse(pairs, 'INVALID_INPUT');
         // #305 L43: no leaf lands under an alias's name, in either store.
         assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), writeScope);
         // #254: under the store lock, against the store as it stands there.
-        updateEntries((entries, meta) => {
+        // #305 F158: with the flags of the gated leaves, in the same write.
+        updateStore((current) => {
           // #216 / #224: every destination leaf is checked against the
           // store as it stands, before the first is set. A refusal saves
           // nothing.
-          assertKeysWritable(entries, leaves.map(([leafKey]) => leafKey));
-          for (const [leafKey, leafValue] of leaves) setNestedValue(entries, leafKey, leafValue);
-          meta[dest] = Date.now();
+          assertKeysWritable(current.entries, leaves.map(([leafKey]) => leafKey));
+          for (const [leafKey, leafValue] of leaves) setNestedValue(current.entries, leafKey, leafValue);
+          const confirm = { ...current.confirm };
+          for (const key of flagged) confirm[key] = true;
+          return { ...current, _meta: { ...(current._meta ?? {}), [dest]: Date.now() }, confirm };
         }, writeScope);
       }
 
-      return textResponse(`Copied: ${resolvedSource} -> ${dest}`);
+      return textResponse(flagged.length > 0
+        ? `Copied: ${resolvedSource} -> ${dest}\n${copyFlaggedLine(resolvedSource, dest, flagged)}`
+        : `Copied: ${resolvedSource} -> ${dest}`);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // #216 / #224: the refusal is complete on its own.
