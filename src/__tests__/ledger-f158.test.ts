@@ -166,6 +166,32 @@ describe('F158: a copy carries the flag of what it copies', () => {
     asks('g.copy');
   }, SLOW_TEST_MS);
 
+  it('a flag under an alias\'s own name (a list written by an import or by hand), which a run by that name asks for: a copy made by that name is flagged and says by which name; one made by the entry\'s key, which runs unasked, is not (CLI and reverie_copy)', async () => {
+    ok(['alias', 'set', 'tt', 'cmd.test']);
+    fs.writeFileSync(path.join(storeDir(), '_confirm.json'), `${JSON.stringify({ tt: true })}\n`);
+    // The run gate's own answer for each name.
+    const byAlias = json(['run', 'tt']);
+    expect(byAlias.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('tested')).toBe(false);
+    ok(['run', 'cmd.test']);
+    expect(ran('tested')).toBe(true);
+
+    expect(json(['copy', 'tt', 'c.alias']).result).toEqual({ source: 'cmd.test', dest: 'c.alias', flagged: ['c.alias'] });
+    expect(ok(['copy', 'tt', 'c.said']).stdout).toContain("'c.said' requires confirmation to run, as 'tt' does.");
+    const overMcp = await mcp('reverie_copy', { source: 'tt', dest: 'c.mcp' });
+    expect(overMcp.text).toContain("'c.mcp' requires confirmation to run, as 'tt' does.");
+    for (const key of ['c.alias', 'c.said', 'c.mcp']) {
+      expect(json(['run', key]).error?.message, key).toBe(PLAIN_ASK);
+      expect(ran('tested'), key).toBe(false);
+    }
+
+    expect(json(['copy', 'cmd.test', 'c.key']).result).toEqual({ source: 'cmd.test', dest: 'c.key' });
+    expect((await mcp('reverie_copy', { source: 'cmd.test', dest: 'c.key2' })).text).toBe('Copied: cmd.test -> c.key2');
+    expect(Object.keys(listOf(storeDir())).sort()).toEqual(['c.alias', 'c.mcp', 'c.said', 'tt']);
+    ok(['run', 'c.key']);
+    expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
   it('a flag already on the destination stays when an entry with no flag is copied over it', () => {
     ok(['set', 'cmd.kept', 'touch deployed.mark', '--confirm']);
     expect(json(['copy', 'cmd.test', 'cmd.kept', '-f']).result).toEqual({ source: 'cmd.test', dest: 'cmd.kept' });

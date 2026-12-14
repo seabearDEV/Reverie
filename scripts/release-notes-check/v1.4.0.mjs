@@ -2237,7 +2237,7 @@ await check('Upgrading (#305): a clone of a repository that tracks two keys this
   }
 }, { only: () => (FOLDS_CASE ? null : 'needs a case-insensitive disk') });
 
-await check('Runs (#305): a copy of a flagged entry asks before it runs, and a copy of a namespace flags the copies of its flagged entries; 1.3.0 ran the copy unasked', () => {
+await check('Runs (#305): a copy of a flagged entry asks before it runs, a copy of a namespace flags the copies of its flagged entries, and a copy made by an alias whose own name is flagged is flagged; 1.3.0 ran the copy unasked', () => {
   const b = box('copy-flag');
   const world = (sub, by) => {
     const p = b.proj(sub, by);
@@ -2257,6 +2257,14 @@ await check('Runs (#305): a copy of a flagged entry asks before it runs, and a c
   const leaf = b.r(['--json', 'run', 'cp.two.a'], { cwd: w.p });
   const other = b.r(['--json', 'run', 'cp.two.b'], { cwd: w.p });
   expect(leaf.ecode === 'REQUIRES_CONFIRMATION' && !w.ran() && other.code === 0, `runs of the namespace copy: ${show(leaf)} ${show(other)}`);
+  // A flag under an alias's own name, as an import or a hand may have listed it: a run by that name asks, and so does a copy made by it.
+  b.r(['alias', 'set', 'al', 'cp.ns.b'], { cwd: w.p });
+  const list = JSON.parse(read(store(w.p, '_confirm.json')));
+  fs.writeFileSync(store(w.p, '_confirm.json'), `${JSON.stringify({ ...list, al: true })}\n`);
+  const byName = b.r(['--json', 'run', 'al'], { cwd: w.p });
+  const byAlias = b.r(['--json', 'copy', 'al', 'cp.byalias'], { cwd: w.p });
+  const byKey = b.r(['--json', 'copy', 'cp.ns.b', 'cp.bykey'], { cwd: w.p });
+  expect(byName.ecode === 'REQUIRES_CONFIRMATION' && JSON.stringify(byAlias.json.result.flagged) === '["cp.byalias"]' && byKey.code === 0 && byKey.json.result.flagged === undefined, `a copy by a flagged alias: ${show(byName)} ${show(byAlias)} ${show(byKey)}`);
   if (OLD) {
     const o = world('o', 'o');
     b.o(['copy', 'cp.deploy', 'cp.again'], { cwd: o.p });

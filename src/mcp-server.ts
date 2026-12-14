@@ -1145,7 +1145,7 @@ server.tool(
 
       // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
       const sources = typeof value === "string" ? [resolvedSource] : Object.keys(flattenObject({ [resolvedSource]: value }));
-      const gated = gatedCopySources(resolvedSource, sources);
+      const { gated, by: flaggedBy } = gatedCopySources(resolvedSource, sources, source);
       let flagged: string[] = [];
       if (typeof value === "string") {
         if (gated.has(resolvedSource)) {
@@ -1188,7 +1188,7 @@ server.tool(
       }
 
       return textResponse(flagged.length > 0
-        ? `Copied: ${resolvedSource} -> ${dest}\n${copyFlaggedLine(resolvedSource, dest, flagged)}`
+        ? `Copied: ${resolvedSource} -> ${dest}\n${copyFlaggedLine(flaggedBy, dest, flagged)}`
         : `Copied: ${resolvedSource} -> ${dest}`);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;

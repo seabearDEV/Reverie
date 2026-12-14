@@ -367,7 +367,7 @@ reverie
     const resolvedSource = resolveTyped(source, scope);
     await withCliInstrumentation(
       { tool: 'reverie_copy', key: dest, rawKey: source, scope, copySourceKey: resolvedSource, params: { source: resolvedSource, dest } },
-      () => commands.copyEntry(resolvedSource, dest, options.force, options.global)
+      () => commands.copyEntry(resolvedSource, dest, options.force, options.global, source)
     );
   });
 

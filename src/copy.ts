@@ -24,23 +24,33 @@ const WHY = 'a copy flags the new key of every gated entry it copies, and the fl
 
 /**
  * Those of `sources` (entry keys, as stored) that a run would ask for.
+ * `typed`: the name the copy was asked by, where it is another name for
+ * `source` (an alias). A run by that name asks for a flag under it too
+ * (the gates' gateNames), so a copy of the one entry made by it is
+ * flagged: the list can hold such a name by an import or by hand.
+ *
  * Refuses where the run gate itself would not rely on a list, since the
  * copy would then be made with no flag and run unasked once the list is
  * back: a list that does not parse (#215: it loads as empty; a rename
  * refuses the same, #245), and what git shows of either store
  * (assertStoresAsGitHasThem). Both stores' lists, as the gate reads them.
  */
-export function gatedCopySources(source: string, sources: readonly string[]): Set<string> {
+export function gatedCopySources(source: string, sources: readonly string[], typed: string = source): { gated: Set<string>; by: string } {
   assertStoresAsGitHasThem(`copy '${source}'`, 'a copy takes the entry and its flag from those files');
   // The gate's own read of both lists; what it could not read is listed by it.
-  const gated = gatedAmong(sources);
+  const byName = typed !== source && sources.length === 1 && sources[0] === source;
+  const gated = gatedAmong(byName ? [source, typed] : sources);
+  const byTyped = byName && gated.delete(typed);
+  // The name the reply gives the flag: the one it is under.
+  const by = byTyped && !gated.has(source) ? typed : source;
+  if (byTyped) gated.add(source);
   for (const store of ['project', 'global'] as const) {
     const broken = listUnreadableFiles(store).filter(f => f.kind === 'confirm');
     if (broken.length > 0) {
       throw new StoreUnreadableError(broken, 'write', `Refusing to copy '${source}' while the ${store} store's confirmation list cannot be read (${WHY})`);
     }
   }
-  return gated;
+  return { gated, by };
 }
 
 /** What a copy says of the flags it carried. */

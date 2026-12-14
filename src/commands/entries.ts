@@ -1659,7 +1659,7 @@ function hiddenUnder(scope: Scope | undefined, key: string): string[] {
   return hiddenKeysUnder(id, storedSpellingOf(id, key) ?? key);
 }
 
-export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean): Promise<{ source: string; dest: string; flagged?: string[] } | undefined> {
+export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean, typedSource: string = sourceKey): Promise<{ source: string; dest: string; flagged?: string[] } | undefined> {
   debug('copyEntry called', { sourceKey, destKey, force, global });
   const scope = toScope(global);
   // #305 F68's class: a destination no key may have is refused as the input
@@ -1694,7 +1694,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
 
     // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
     const sources = typeof value === 'string' ? [sourceKey] : Object.keys(flattenObject({ [sourceKey]: value }));
-    const gated = gatedCopySources(sourceKey, sources);
+    const { gated, by: flaggedBy } = gatedCopySources(sourceKey, sources, typedSource);
     let flagged: string[] = [];
     if (typeof value === 'string') {
       if (gated.has(sourceKey)) {
@@ -1740,7 +1740,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
     }
 
     printSuccess(`Entry '${sourceKey}' copied to '${destKey}'.`);
-    if (flagged.length > 0) console.log(copyFlaggedLine(sourceKey, destKey, flagged));
+    if (flagged.length > 0) console.log(copyFlaggedLine(flaggedBy, destKey, flagged));
     return { source: sourceKey, dest: destKey, ...(flagged.length > 0 ? { flagged } : {}) };
   } catch (error) {
     handleError('Failed to copy entry:', error);
