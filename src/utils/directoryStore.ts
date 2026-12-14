@@ -30,8 +30,8 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 }
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
-import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, listedUnderAnotherName, nameCollisionError, NO_LIST_LEAD } from './unreadable';
-import { newListInGit } from './trackedList';
+import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, listedUnderAnotherName, nameCollisionError } from './unreadable';
+import { sidecarRefusal } from './trackedList';
 import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong, spelledName } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
@@ -1430,19 +1430,28 @@ export function createDirectoryStore(
       const replaceAliases = !!aliasesCache?.unreadable && aliasesCache.unreadable.reason !== 'name' && asksAliases;
       const replaceConfirm = !!confirmCache?.unreadable && confirmCache.unreadable.reason !== 'name' && asksConfirm;
       const rewriteAliases = replaceAliases || !aliasesCache || aliasesCache.mtimeMs === -1 || !shallowEquals(aliasesCache.data, data.aliases);
-      // #305 F156: a confirmation list that is not on the disk is made by
-      // this write, any write. Where git tracks one (a checkout deleted
-      // it), or gives no answer inside a work tree, that is refused: the
-      // new list would read as the store's own from then on, with none of
-      // the tracked flags, and a write made without it loses them another
-      // way (a rename moves no flag to the new name, and the list, written
-      // back from git, flags the old one). Asked of git only here, where
-      // there is no list. setOne writes one entry file and no list.
-      if (!confirmCache || confirmCache.mtimeMs === -1) {
-        const listInGit = newListInGit(dir);
-        if (listInGit !== undefined) throw new StoreUnreadableError([listInGit], 'write', NO_LIST_LEAD);
-      }
       const rewriteConfirm = replaceConfirm || !confirmCache || confirmCache.mtimeMs === -1 || !shallowEquals(confirmCache.data, data.confirm);
+      // #305 F156, F157: a confirmation list or an alias map that is not on
+      // the disk is made by this write, any write. Where git tracks one (a
+      // checkout deleted it), or gives no answer inside a work tree, that is
+      // refused: the new file would read as the store's own from then on,
+      // with none of the tracked flags or names, and a write made without
+      // it loses them another way (a rename moves no flag to the new name,
+      // and the list, written back from git, flags the old one). So is a
+      // change to one that git tracks a second path for (F155): the way
+      // out of that state writes git's text over it. Asked of git only
+      // here, where one is absent or changes. setOne writes one entry
+      // file and neither of the two.
+      const absent = [
+        ...(!confirmCache || confirmCache.mtimeMs === -1 ? [CONFIRM_FILE] as const : []),
+        ...(!aliasesCache || aliasesCache.mtimeMs === -1 ? [ALIASES_FILE] as const : []),
+      ];
+      const changing = [
+        ...(rewriteConfirm && !absent.some(f => f === CONFIRM_FILE) ? [CONFIRM_FILE] as const : []),
+        ...(rewriteAliases && !absent.some(f => f === ALIASES_FILE) ? [ALIASES_FILE] as const : []),
+      ];
+      const inGit = sidecarRefusal(dir, absent, changing);
+      if (inGit !== undefined) throw inGit;
 
       // 3b. Refuse to replace a file that does not parse (#215). An
       //     unreadable entry is absent from entryCache, so a write to its key

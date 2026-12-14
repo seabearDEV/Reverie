@@ -811,36 +811,51 @@ export function listUnreadableFiles(sourceId?: string): UnreadableFile[] {
  * way. Scans that store first. A no-op when no such store is registered (a
  * mocked store). 'project' with no project store reports nothing either: the
  * store refuses that write before it writes anything (#294).
+ *
+ * Also asked before the backup of `data reset` (#305 F152, F156; review of
+ * #351): the store's refusal came after it, so each refused try left a
+ * backup and rotated the oldest one out. `kinds` may be empty, and then
+ * nothing is scanned: any write of the whole store is still refused where
+ * a sidecar is not on the disk and git tracks it.
  */
-export function assertSidecarsWritable(target: () => string, kinds: ('aliases' | 'confirm')[]): void {
+export function assertSidecarsWritable(target: () => string, kinds: ('aliases' | 'confirm')[], replacing = false): void {
   let sourceId: string;
   try {
     sourceId = target();
   } catch {
     return;
   }
-  const broken = unreadableSidecars(sourceId, kinds);
+  // `replacing`: the write puts a new sidecar in place of one it cannot
+  // read (`data reset`, #305 L16), all but one its directory lists under
+  // another name, which a write goes through and leaves (F152).
+  const broken = kinds.length === 0 ? [] : unreadableSidecars(sourceId, kinds).filter(f => !replacing || f.reason === 'name');
   if (broken.length > 0) throw new StoreUnreadableError(broken, 'write');
-  // #305 F156: a write to either sidecar is a whole-store write, which the
-  // store refuses where it would make a new confirmation list that git
-  // tracks or cannot be asked about. Asked here too, before the value lands.
-  const noList = newListProbe?.(sourceId);
-  if (noList !== undefined) throw new StoreUnreadableError([noList], 'write', NO_LIST_LEAD);
+  // #305 F156, F157: what git shows of the sidecars this command writes,
+  // which no read of the store can: one the disk does not have and git
+  // tracks, one git tracks a second path for. The store refuses the write
+  // itself; asked here too, before the value lands.
+  assertSidecarsAsGitHasThem(sourceId, kinds);
 }
 
-/** #305 F156: what a write is refused with where the confirmation list is gone and may be in git. */
-export const NO_LIST_LEAD = 'Refusing to write to a store whose confirmation list is missing';
+/**
+ * The git half of assertSidecarsWritable, alone: for a replacing import,
+ * whose own check has read the sidecars it rewrites (assertReplaceStorable)
+ * and refuses only those. `kinds`: the sections the import names.
+ */
+export function assertSidecarsAsGitHasThem(sourceId: string, kinds: readonly ('aliases' | 'confirm')[]): void {
+  const refusal = sidecarProbe?.(sourceId, kinds);
+  if (refusal !== undefined) throw refusal;
+}
 
-let newListProbe: ((sourceId: string) => UnreadableFile | undefined) | undefined;
+let sidecarProbe: ((sourceId: string, kinds: readonly ('aliases' | 'confirm')[]) => StoreUnreadableError | undefined) | undefined;
 
 /**
- * trackedList.ts registers its question here (the store `sourceId` names
- * has no confirmation list on the disk, and git tracks one or gives no
- * answer): that module imports this one, so this one does not import it.
- * Unset under a mocked store, as the sources are.
+ * trackedList.ts registers its question here: that module imports this
+ * one, so this one does not import it. Unset under a mocked store, as the
+ * sources are.
  */
-export function registerNewListProbe(probe: (sourceId: string) => UnreadableFile | undefined): void {
-  newListProbe = probe;
+export function registerSidecarProbe(probe: (sourceId: string, kinds: readonly ('aliases' | 'confirm')[]) => StoreUnreadableError | undefined): void {
+  sidecarProbe = probe;
 }
 
 /**

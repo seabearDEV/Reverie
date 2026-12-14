@@ -44,6 +44,17 @@ const LONG_S = String.fromCodePoint(0x17f);
 type Sidecar = '_confirm.json' | '_aliases.json';
 const KIND = { '_confirm.json': 'confirm', '_aliases.json': 'aliases' } as const;
 
+/** Whether the disk the rows run on opens a file under another ASCII case of its name. */
+const FOLDS = ((): boolean => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-folds-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a'), '');
+    return fs.existsSync(path.join(dir, 'A'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 /** [the list or the map, a spelling of its name that folds ASCII case alone]. */
 const ASCII_SPELLINGS: [Sidecar, string][] = [
   ['_confirm.json', '_Confirm.json'],
@@ -361,7 +372,7 @@ describe('F152, on this disk: another spelling of a sidecar\'s name', () => {
     expect(json(['run', 'cmd.deploy']).error?.code).toBe('REQUIRES_CONFIRMATION');
   }, SLOW_TEST_MS);
 
-  it.each(SPELLINGS)('%s listed as %s: the rename the message prints, pasted, is the way out, and the store then reads the file under its name', (file, variant) => {
+  it.each(SPELLINGS)('%s listed as %s: the rename the message prints, pasted, is the way out, and the store then reads the file under its name (a spelling this disk keeps apart from the name is no file of the store\'s, and the row then holds nothing)', (file, variant) => {
     const text = fs.readFileSync(path.join(storeDir(), file), 'utf8');
     if (!fs.existsSync(path.join(storeDir(), variant))) return; // this disk keeps the two apart: nothing to rename
     fs.renameSync(path.join(storeDir(), file), path.join(storeDir(), variant));
@@ -382,9 +393,10 @@ describe('F152, on this disk: another spelling of a sidecar\'s name', () => {
     expect(ok(['get', 'd', '-p']).stdout.trim()).toBe('touch deployed.mark');
   }, SLOW_TEST_MS);
 
-  it('a list listed as _Confirm.json that holds conflict markers: resolve says how it is listed, and writes nothing', () => {
+  // Kept apart, it is no list of the store's: nothing to resolve.
+  it.skipIf(!FOLDS)('a list listed as _Confirm.json that holds conflict markers: resolve says how it is listed, and writes nothing', () => {
     const text = '<<<<<<< HEAD\n{"cmd.deploy": true}\n=======\n{}\n>>>>>>> other\n';
-    if (!bring('_confirm.json', '_Confirm.json', text)) return; // kept apart, it is no list of the store's: nothing to resolve
+    bring('_confirm.json', '_Confirm.json', text);
     const r = json(['resolve', '_confirm']);
     expect(r.error?.code).toBe('STORE_UNREADABLE');
     expect(r.error?.message).toContain('is listed in its directory as _Confirm.json');
