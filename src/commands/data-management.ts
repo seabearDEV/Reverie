@@ -31,7 +31,7 @@ import { version as pkgVersion } from '../../package.json';
 import { getConfigSetting } from '../config';
 import { getBinaryName } from '../utils/binaryName';
 import { isJsonMode, setResult } from '../utils/output';
-import { StoreUnreadableError, describeUnreadable, markUnreadableShown, displayPath } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsAsGitHasThem, assertSidecarsWritable, describeUnreadable, markUnreadableShown, displayPath } from '../utils/unreadable';
 import { KeyCollisionError, entriesUnderEntries, printableName, storedKeysOf } from '../utils/keyCollision';
 
 function resolveImportMaxBytes(): number {
@@ -485,6 +485,9 @@ export async function importData(type: string, file: string, options: ImportOpti
           otherEntryKeys: () => otherStoreEntryKeys(target),
           unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
         });
+        // #305 F156 (review of #351): and what git shows of the sidecars,
+        // which the store refuses after the backup.
+        assertSidecarsAsGitHasThem(target, [...(aliasesSection ? ['aliases'] as const : []), ...(confirmSection ? ['confirm'] as const : [])]);
       }
       try {
         createAutoBackup('pre-import', scope);
@@ -623,6 +626,11 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
     // reverie_reset does. An unscoped reset that refused (no project, or one
     // this process is not using) wrote a global backup first.
     const target = resolveScopeForWrite(scope);
+
+    // #305 F152, F156 (review of #351): what the store would refuse, asked
+    // before the backup, which a refused reset otherwise leaves behind,
+    // rotating the oldest one out.
+    assertSidecarsWritable(() => target, type === 'all' ? ['aliases', 'confirm'] : type === 'aliases' || type === 'confirm' ? [type] : [], true);
 
     // Auto-backup before reset. Abort if the backup can't be written —
     // see #74.

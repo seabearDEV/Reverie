@@ -406,6 +406,20 @@ describe('F152, on this disk: another spelling of a sidecar\'s name', () => {
     expect(ran('deployed')).toBe(false);
   }, SLOW_TEST_MS);
 
+  // Review of #351: the refusal came after the backup, which each refused try left behind, rotating the oldest out.
+  it.skipIf(!FOLDS)('a list listed as _Confirm.json: the reset the store refuses makes no backup, and a reset of the alias map, which it does not refuse, makes one', () => {
+    const backups = (): string[] => fs.existsSync(path.join(proj, '.reverie.backups')) ? fs.readdirSync(path.join(proj, '.reverie.backups')).sort() : [];
+    bring('_confirm.json', '_Confirm.json', '{"cmd.deploy": true}\n');
+    for (const type of ['confirm', 'all']) {
+      const refused = json(['data', 'reset', type, '-f']);
+      expect(refused.error?.code, type).toBe('STORE_UNREADABLE');
+      expect(refused.error?.message, type).toContain('is listed in its directory as _Confirm.json');
+      expect(backups(), type).toEqual([]);
+    }
+    ok(['data', 'reset', 'aliases', '-f']);
+    expect(backups().length).toBe(1);
+  }, SLOW_TEST_MS);
+
   it('over MCP, a server that had read the list: once the directory lists it as _Confirm.json with nothing flagged, the flagged entry is not run', async () => {
     session = await openMcpSession({ cwd: proj, env: env() });
     const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join('\n');

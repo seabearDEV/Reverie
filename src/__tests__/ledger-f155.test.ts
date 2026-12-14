@@ -1040,6 +1040,36 @@ describe.skipIf(!haveGit)('review of #351: the store\'s own path, and writes mad
     expect(fs.existsSync(listPath())).toBe(false);
   }, SLOW_TEST_MS);
 
+  it('a reset and a replacing import that the store refuses make no backup, on the CLI and over MCP (the list gone from the disk, and git tracks it)', async () => {
+    seedProject();
+    commitAll();
+    ok(['data', 'reset', 'aliases', '-f']);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'an alias map', '--allow-empty']);
+    const backups = (): string[] => fs.readdirSync(path.join(proj, '.reverie.backups')).sort();
+    const had = backups();
+    expect(had.length).toBe(1);
+    fs.rmSync(listPath());
+    const flags = path.join(root, 'flags.json');
+    fs.writeFileSync(flags, JSON.stringify({ 'cmd.test': true }));
+    const entries = path.join(root, 'entries.json');
+    fs.writeFileSync(entries, JSON.stringify({ e: { a: '1' } }));
+    for (const write of [
+      ['data', 'reset', 'confirm', '-f'], ['data', 'reset', 'aliases', '-f'], ['data', 'reset', 'entries', '-f'], ['data', 'reset', 'all', '-f'],
+      ['data', 'import', 'confirm', flags, '-f'], ['data', 'import', 'entries', entries, '-f'],
+    ]) {
+      expect(json(write).error?.code, write.join(' ')).toBe('STORE_UNREADABLE');
+      expect(backups(), write.join(' ')).toEqual(had);
+    }
+    session = await openMcpSession({ cwd: proj, env: env() });
+    for (const [tool, args] of [
+      ['reverie_reset', { type: 'confirm' }], ['reverie_reset', { type: 'entries' }], ['reverie_import', { type: 'confirm', data: { 'cmd.test': true }, merge: false }],
+    ] as const) {
+      expect((await session.call(tool, args)).isError, tool).toBe(true);
+      expect(backups(), tool).toEqual(had);
+    }
+  }, SLOW_TEST_MS);
+
   it('a store git ignores, and a tracked path of another spelling that opens its list (a link stands in for the folding disk): the run asks, says the list as it was is not in git, and the printed command takes the path out of git and leaves the file', () => {
     seedProject();
     fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');

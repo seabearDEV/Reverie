@@ -87,7 +87,7 @@ import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, auto
 import { confirmListInGitReasons } from "./utils/trackedList";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsAsGitHasThem, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -2021,6 +2021,8 @@ server.tool(
           otherEntryKeys: () => otherStoreEntryKeys(target),
           unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
         });
+        // #305 F156 (review of #351): and what git shows of the sidecars, as the CLI asks.
+        assertSidecarsAsGitHasThem(target, [...(aliasesSection ? ['aliases'] as const : []), ...(confirmSection ? ['confirm'] as const : [])]);
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {
@@ -2132,6 +2134,8 @@ server.tool(
       // Resolved first: a reset that is refused (no project for an
       // unscoped write) writes no backup either.
       const target = resolveScopeForWrite(scope);
+      // #305 F152, F156 (review of #351): what the store would refuse, before the backup, as the CLI asks.
+      assertSidecarsWritable(() => target, type === 'all' ? ['aliases', 'confirm'] : type === 'aliases' || type === 'confirm' ? [type] : [], true);
       try {
         createAutoBackup('pre-reset', target);
       } catch (err) {
