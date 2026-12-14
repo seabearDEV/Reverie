@@ -19,7 +19,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
+import { GIT_SAFE_CONFIG, gitSafeEnv, headOnTheWayUp } from './gitSafety';
 
 /** The handle of a writer whose identity could not be resolved. */
 export const UNKNOWN_COMMITTER = 'unknown';
@@ -142,10 +142,12 @@ function spawnDir(dir: string): string {
 /**
  * git's `user.email` as seen from `dir`: the repository's own setting, else
  * the user's or the system's. Undefined outside a work tree, when it is not
- * set (git exits 1), or when git cannot be started or does not answer.
+ * set (git exits 1), or when git cannot be started or does not answer. Not
+ * asked with a `HEAD` on the way up from the store (#305 F153): a git that
+ * does not know `safe.bareRepository` would read another config's.
  */
 export function gitUserEmail(dir: string): string | undefined {
-  if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
+  if (gitUnavailable || !inGitWorkTree(dir) || headOnTheWayUp(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
     r = spawnSync('git', ['-C', path.resolve(dir), ...GIT_SAFE_CONFIG, 'config', '--get', 'user.email'], {

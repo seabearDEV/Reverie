@@ -23,7 +23,7 @@ import { isEntryFilename, isValidEntryKey, keyFromFilename } from './directorySt
 import { storedSpellingOf } from './entryIdentity';
 import { storedKeysOf } from './keyCollision';
 import { findProjectStoreDir } from './paths';
-import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
+import { GIT_SAFE_CONFIG, gitSafeEnv, headOnTheWayUp } from './gitSafety';
 
 /** How long the bootstrap waits on git before going on without the check. */
 const GIT_TIMEOUT_MS = 2000;
@@ -75,10 +75,12 @@ function spawnDir(dir: string): string {
  * looked up in the working directory first on some systems (Windows), and
  * the store is the repository's to fill. gitSafety.ts's options keep a
  * repository's config from making git start a program (core.fsmonitor, a
- * bare repository found on the way up, a lazy fetch: #305 L68).
+ * bare repository found on the way up, a lazy fetch: #305 L68). Not asked
+ * with a `HEAD` on the way up from the store (#305 F153): a git that does
+ * not know the second option would list another index's files.
  */
 export function gitTrackedEntryKeys(dir: string): string[] | undefined {
-  if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
+  if (gitUnavailable || !inGitWorkTree(dir) || headOnTheWayUp(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
     r = spawnSync('git', ['-C', dir, ...GIT_SAFE_CONFIG, 'ls-files', '-z', '--', '.'], {

@@ -7,7 +7,8 @@
  * factory): ask the filesystem for a work tree before starting git, start
  * git from the home directory, point it at the store with -C, no shell, a
  * timeout, and gitSafety.ts's options (#305 L68: no fsmonitor, no bare
- * repository found on the way up, no lazy fetch). A stage is read by its
+ * repository found on the way up, no lazy fetch; F153: not started where a
+ * git that does not know the second would find one). A stage is read by its
  * blob id with `cat-file blob`, which applies no filter or textconv a
  * repository's config could name, and needs no path quoting.
  */
@@ -15,7 +16,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { GIT_SAFE_CONFIG, gitSafeEnv } from './gitSafety';
+import { GIT_SAFE_CONFIG, gitSafeEnv, headOnTheWayUp } from './gitSafety';
 
 /** How long a command waits on git before going on without it. */
 const GIT_TIMEOUT_MS = 2000;
@@ -96,9 +97,12 @@ function spawnDir(dir: string): string {
   return path.parse(path.resolve(dir)).root;
 }
 
-/** git's stdout for `args` run against `dir`, or undefined when git cannot say. */
+/**
+ * git's stdout for `args` run against `dir`, or undefined when git cannot
+ * say, or is not asked: a `HEAD` on the way up from `dir` (#305 F153).
+ */
 function git(dir: string, args: string[]): Buffer | undefined {
-  if (gitUnavailable || !inGitWorkTree(dir)) return undefined;
+  if (gitUnavailable || !inGitWorkTree(dir) || headOnTheWayUp(dir)) return undefined;
   let r: ReturnType<typeof spawnSync>;
   try {
     r = spawnSync('git', ['-C', path.resolve(dir), ...GIT_SAFE_CONFIG, ...args], {
