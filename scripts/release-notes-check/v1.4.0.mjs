@@ -1993,7 +1993,7 @@ await check('Runs (#305): on a disk that folds names, a merged .Reverie/_confirm
   }
 }, { only: () => (FOLDS_CASE ? null : 'needs a case-insensitive disk') });
 
-await check('Runs (#305): a confirmation list git tracks and the disk lacks makes every run ask, also under GIT_LITERAL_PATHSPECS; no write makes a new one (alias set, rm, rename, copy, confirm set and data reset refuse, the reset with no backup; a plain set goes on), and the printed checkout writes it back; a staged removal ends the asking; 1.3.0 ran the flagged entry and made an empty list', () => {
+await check('Runs (#305): a confirmation list git tracks and the disk lacks makes every run ask, also under GIT_LITERAL_PATHSPECS; no write makes a new one (alias set, rm, rename, copy, confirm set and data reset refuse, the reset with no backup; a plain set goes on), and the printed checkout writes it back; with its removal staged the run still asks; 1.3.0 ran the flagged entry and made an empty list', () => {
   const b = box('list-gone');
   const w = flaggedWorld(b, 'p');
   fs.rmSync(w.list);
@@ -2019,12 +2019,12 @@ await check('Runs (#305): a confirmation list git tracks and the disk lacks make
   const renamed = b.r(['--json', 'rename', 'nf.deploy', 'nf.ship'], { cwd: w.p });
   const asks = b.r(['--json', 'run', 'nf.ship'], { cwd: w.p });
   expect(renamed.code === 0 && asks.ecode === 'REQUIRES_CONFIRMATION' && !w.ran('deploy'), `a rename with the list back: ${show(renamed)} ${show(asks)}`);
-  // The index is what is read: a staged removal is a list that is meant to be gone.
+  // The index is what is read, and a staged removal leaves a list that is neither in git nor on the disk: the run still asks (F159).
   const s = flaggedWorld(b, 'staged');
   fs.rmSync(s.list);
   git(s.p, 'add', '-A');
   const staged = b.r(['--json', 'run', 'nf.deploy'], { cwd: s.p });
-  expect(staged.code === 0 && s.ran('deploy'), `after git add -A: ${show(staged)}`);
+  expect(staged.ecode === 'REQUIRES_CONFIRMATION' && !s.ran('deploy') && staged.json.error.message.includes('is not on this disk, and the store is in a git work tree'), `after git add -A: ${show(staged)}`);
   if (OLD) {
     const o = flaggedWorld(b, 'o', 'o');
     fs.rmSync(o.list);
@@ -2146,27 +2146,68 @@ await check('Runs (#305): while git tracks a second path for the list (a merged 
 
 /**
  * A repository that ignores its store, `sub/<at>/.reverie`, whose `nf.deploy`
- * is flagged, with a branch `other` that tracks `file` holding `{}`.
+ * is flagged and whose `nf.test` is not, with a branch `other` that adds
+ * `files` (path from the top: text). `by`: the binary that makes the store.
+ * `link`: a path the branch adds as a symbolic link, and its target.
  */
-function ignoredStore(b, sub, file, at = '.') {
+function ignoredStore(b, sub, files, { at = '.', by = 'r', link } = {}) {
   const top = path.join(b.dir, sub);
   const p = path.join(top, at);
   fs.mkdirSync(p, { recursive: true });
   for (const args of [['init', '-q'], ['config', 'user.email', 'ada@example.com'], ['config', 'user.name', 'Ada']]) spawnSync('git', args, { cwd: top });
-  b.r(['init', '--no-scan', '--no-claude', '--no-agents'], { cwd: p });
-  const mark = path.join(b.dir, `${sub}-deploy.mark`);
-  b.r(['set', 'nf.deploy', `touch ${mark}`, '--confirm'], { cwd: p });
+  b[by](['init', '--no-scan', '--no-claude', '--no-agents'], { cwd: p });
+  const mark = (n) => path.join(b.dir, `${sub}-${n}.mark`);
+  b[by](['set', 'nf.deploy', `touch ${mark('deploy')}`, '--confirm'], { cwd: p });
+  b[by](['set', 'nf.test', `touch ${mark('test')}`], { cwd: p });
   fs.writeFileSync(path.join(top, '.gitignore'), '.reverie/\n.reverie.backups/\n');
   git(top, 'add', '.gitignore');
   git(top, 'commit', '-qm', 'base');
   expect(!git(top, 'ls-files').includes('.reverie/'), `the store is tracked: ${git(top, 'ls-files')}`);
-  branchAdding(top, file, '{}\n');
-  return { top, p, list: store(p, '_confirm.json'), ran: () => { const there = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return there; } };
+  // The branch, made in git alone.
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(top, '.git', 'other-index') };
+  const g = (args, o = {}) => spawnSync('git', args, { cwd: top, encoding: 'utf8', ...o }).stdout.trim();
+  g(['read-tree', 'HEAD'], { env });
+  for (const [file, text] of Object.entries(typeof files === 'function' ? files(p) : files)) g(['update-index', '--add', '--cacheinfo', `100644,${g(['hash-object', '-w', '--stdin'], { input: text })},${file}`], { env });
+  if (link) g(['update-index', '--add', '--cacheinfo', `120000,${g(['hash-object', '-w', '--stdin'], { input: link.to })},${link.at}`], { env });
+  g(['branch', 'other', g(['commit-tree', g(['write-tree'], { env }), '-p', 'HEAD', '-m', 'other'])]);
+  const ran = (n = 'deploy') => { const there = fs.existsSync(mark(n)); fs.rmSync(mark(n), { force: true }); return there; };
+  const main = git(top, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  return { top, p, main, list: store(p, '_confirm.json'), ran };
 }
 
-await check('Runs (#305): a store git ignores: a merged .Reverie/_confirm.json makes the run ask, and a rename and a copy refuse; a path that differs above the store (Pkg/.reverie/_confirm.json), and a checkout of such a branch and back, are not seen, and the flagged entry runs (what git does not show)', () => {
+/** Each `printf …` a refusal prints: the empty list or alias map to make by hand. */
+const printedByHand = (message) => [...(message ?? '').matchAll(/`(printf [^`]+)`/g)].map((m) => m[1]);
+
+await check('Runs (#305): a store git ignores, on any disk: a merged branch that tracks .reverie/_confirm.json itself replaces the list and git status is clean; the run asks, a rename and a copy refuse, and the printed command takes the path out of git; 1.3.0 ran the flagged entry', () => {
+  const b = box('ignored-store-own-path');
+  const w = ignoredStore(b, 'own', { '.reverie/_confirm.json': '{}\n' });
+  git(w.top, 'merge', '-q', '--no-edit', 'other');
+  expect(read(w.list) === '{}\n' && git(w.top, 'status', '--short').trim() === '', `after the merge: list ${read(w.list)}, status ${git(w.top, 'status', '--short')}`);
+  for (const key of ['nf.deploy', 'nf.test']) {
+    const asked = b.r(['--json', 'run', key], { cwd: w.p });
+    expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !w.ran('deploy') && !w.ran('test') && asked.json.error.message.includes('and its own rules ignore that file (".reverie/", line 1 of ".gitignore")'), `run ${key} after the merge: ${show(asked)}`);
+  }
+  for (const write of [['rename', 'nf.test', 'nf.moved'], ['copy', 'nf.test', 'nf.again']]) {
+    const refused = b.r(['--json', ...write], { cwd: w.p });
+    expect(refused.ecode === 'STORE_UNREADABLE' && refused.json.error.message.includes('that its own rules ignore') && !fs.existsSync(store(w.p, `${write[2]}.json`)), `${write.join(' ')}: ${show(refused)}`);
+  }
+  const message = b.r(['--json', 'run', 'nf.test'], { cwd: w.p }).json.error.message;
+  const cmds = printedGit(message);
+  expect(cmds.length === 1 && cmds[0].endsWith('rm --cached -- _confirm.json') && message.includes('confirm list') && message.includes('take the store out of that rule'), `the way out: ${message}`);
+  paste(cmds[0], w.p);
+  const after = b.r(['--json', 'run', 'nf.test'], { cwd: w.p });
+  expect(after.code === 0 && w.ran('test') && !git(w.top, 'ls-files').includes('_confirm.json') && read(w.list) === '{}\n', `after the printed command: ${show(after)}`);
+  if (OLD) {
+    const o = ignoredStore(b, 'o-own', { '.reverie/_confirm.json': '{}\n' }, { by: 'o' });
+    git(o.top, 'merge', '-q', '--no-edit', 'other');
+    const r = b.o(['run', 'nf.deploy'], { cwd: o.p });
+    expect(r.code === 0 && o.ran('deploy'), `1.3.0: ${show(r)}`);
+  }
+});
+
+await check('Runs (#305): a store git ignores, where the disk folds names: a merged .Reverie/_confirm.json, and one that differs above the store (Pkg/.reverie/_confirm.json), each make the run ask and a rename and a copy refuse; 1.3.0 ran the flagged entry after each', () => {
   const b = box('ignored-store');
-  const m = ignoredStore(b, 'merged', '.Reverie/_confirm.json');
+  const m = ignoredStore(b, 'merged', { '.Reverie/_confirm.json': '{}\n' });
   git(m.top, 'merge', '-q', '--no-edit', 'other');
   const asked = b.r(['--json', 'run', 'nf.deploy'], { cwd: m.p });
   expect(read(m.list) === '{}\n' && asked.ecode === 'REQUIRES_CONFIRMATION' && !m.ran() && asked.json.error.message.includes('does not track the list under its own name'), `after the merge: ${show(asked)}`);
@@ -2176,25 +2217,163 @@ await check('Runs (#305): a store git ignores: a merged .Reverie/_confirm.json m
   }
 
   // The same branch, spelled another way one directory up: one tracked path, under the store's own names.
-  const a = ignoredStore(b, 'above', 'Pkg/.reverie/_confirm.json', 'pkg');
+  const a = ignoredStore(b, 'above', { 'Pkg/.reverie/_confirm.json': '{}\n' }, { at: 'pkg' });
   git(a.top, 'merge', '-q', '--no-edit', 'other');
   const above = b.r(['--json', 'run', 'nf.deploy'], { cwd: a.p });
-  expect(read(a.list) === '{}\n' && above.code === 0 && a.ran(), `a path that differs above the store: ${show(above)}`);
+  expect(read(a.list) === '{}\n' && above.ecode === 'REQUIRES_CONFIRMATION' && !a.ran() && above.json.error.message.includes('and its own rules ignore that file'), `a path that differs above the store: ${show(above)}`);
+  for (const write of [['rename', 'nf.test', 'nf.moved'], ['copy', 'nf.test', 'nf.again']]) {
+    const refused = b.r(['--json', ...write], { cwd: a.p });
+    expect(refused.ecode === 'STORE_UNREADABLE' && refused.json.error.message.includes('that its own rules ignore'), `${write.join(' ')} above: ${show(refused)}`);
+  }
+  for (const cmd of printedGit(above.json.error.message)) paste(cmd, a.p);
+  const after = b.r(['--json', 'run', 'nf.test'], { cwd: a.p });
+  expect(after.code === 0 && a.ran('test'), `after the printed command: ${show(after)}`);
 
-  const c = ignoredStore(b, 'back', '.Reverie/_confirm.json');
-  const main = git(c.top, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
-  git(c.top, 'checkout', '-q', 'other');
-  git(c.top, 'checkout', '-q', main);
-  const unasked = b.r(['--json', 'run', 'nf.deploy'], { cwd: c.p });
-  expect(!fs.existsSync(c.list) && git(c.top, 'status', '--short').trim() === '' && unasked.code === 0 && c.ran(), `after the checkout and back: ${show(unasked)}`);
+  if (OLD) {
+    for (const [sub, file, at] of [['o-merged', '.Reverie/_confirm.json', '.'], ['o-above', 'Pkg/.reverie/_confirm.json', 'pkg']]) {
+      const o = ignoredStore(b, sub, { [file]: '{}\n' }, { at, by: 'o' });
+      git(o.top, 'merge', '-q', '--no-edit', 'other');
+      const r = b.o(['run', 'nf.deploy'], { cwd: o.p });
+      expect(r.code === 0 && o.ran(), `1.3.0, ${file}: ${show(r)}`);
+    }
+  }
 }, { only: () => (FOLDS_CASE ? null : 'needs a case-insensitive disk') });
 
-await check('Runs (#305): a store git ignores, on any disk: a merged branch that tracks .reverie/_confirm.json itself replaces the list, git status is clean, and the flagged entry runs (what git does not show)', () => {
-  const b = box('ignored-store-own-path');
-  const w = ignoredStore(b, 'own', '.reverie/_confirm.json');
-  git(w.top, 'merge', '-q', '--no-edit', 'other');
-  const r = b.r(['--json', 'run', 'nf.deploy'], { cwd: w.p });
-  expect(read(w.list) === '{}\n' && git(w.top, 'status', '--short').trim() === '' && r.code === 0 && w.ran(), `after the merge: list ${read(w.list)}, status ${git(w.top, 'status', '--short')}, ${show(r)}`);
+await check('Runs (#305): a store git ignores, on any disk: a checkout of a branch that tracks its list, and back, deletes the list and leaves git status clean; the run asks, a flag is refused and makes no list, and the printed empty list, made by hand, ends it; the alias map the same way; 1.3.0 ran the flagged entry', () => {
+  const b = box('ignored-store-back');
+  const world = (sub, file, by = 'r') => {
+    const w = ignoredStore(b, sub, { [`.reverie/${file}`]: '{}\n' }, { by });
+    git(w.top, 'checkout', '-q', 'other');
+    git(w.top, 'checkout', '-q', w.main);
+    expect(!fs.existsSync(store(w.p, file)) && git(w.top, 'status', '--short').trim() === '', `after the checkout and back: ${file} ${fs.existsSync(store(w.p, file)) ? 'is there' : 'is gone'}, status ${git(w.top, 'status', '--short')}`);
+    return w;
+  };
+  const c = world('list', '_confirm.json');
+  const asked = b.r(['--json', 'run', 'nf.deploy'], { cwd: c.p });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !c.ran() && asked.json.error.message.includes('is not on this disk, and the store is in a git work tree'), `run with the list gone: ${show(asked)}`);
+  const flag = b.r(['--json', 'confirm', 'set', 'nf.test'], { cwd: c.p });
+  expect(flag.ecode === 'STORE_UNREADABLE' && flag.json.error.message.includes('confirmation list is missing') && !fs.existsSync(c.list), `a flag with the list gone: ${show(flag)}`);
+  const made = printedByHand(asked.json.error.message);
+  expect(made.length === 1 && JSON.stringify(printedByHand(flag.json.error.message)) === JSON.stringify(made), `the by-hand command: ${asked.json.error.message} | ${flag.json.error.message}`);
+  paste(made[0], c.p);
+  const after = b.r(['--json', 'run', 'nf.test'], { cwd: c.p });
+  expect(after.code === 0 && c.ran('test') && read(c.list) === '{}\n', `after the empty list: ${show(after)}`);
+
+  const a = world('map', '_aliases.json');
+  const named = b.r(['--json', 'run', 'nf.test'], { cwd: a.p });
+  expect(named.ecode === 'REQUIRES_CONFIRMATION' && !a.ran('test') && /the alias map \S+ is not on this disk/.test(named.json.error.message), `run with the map gone: ${show(named)}`);
+  const alias = b.r(['--json', 'alias', 'set', 't', 'nf.test'], { cwd: a.p });
+  expect(alias.ecode === 'STORE_UNREADABLE' && !fs.existsSync(store(a.p, '_aliases.json')), `an alias with the map gone: ${show(alias)}`);
+
+  if (OLD) {
+    const o = world('o-list', '_confirm.json', 'o');
+    const r = b.o(['run', 'nf.deploy'], { cwd: o.p });
+    expect(r.code === 0 && o.ran(), `1.3.0: ${show(r)}`);
+  }
+});
+
+await check('Runs (#305): a store git ignores, the limits: a merged branch that tracks the list and also takes the store out of the ignore rules leaves the state of a store git tracks, and the flagged entry runs (a checkout of it and back asks, the list being gone); a branch that tracks .reverie itself as a link to a directory holding its own command for the entry takes the whole store: no store is read through the link, the entry is not found and the branch\'s command does not run; a branch that tracks every file of the store, checked out and back, leaves no directory', () => {
+  const b = box('ignored-store-limits');
+  // The rule gone with the same merge: nothing differs from a store whose list git tracks.
+  const u = ignoredStore(b, 'unignored', { '.reverie/_confirm.json': '{}\n', '.gitignore': '.reverie.backups/\n' });
+  git(u.top, 'merge', '-q', '--no-edit', 'other');
+  const run = b.r(['--json', 'run', 'nf.deploy'], { cwd: u.p });
+  expect(read(u.list) === '{}\n' && run.code === 0 && u.ran(), `the rule and the list in one merge: ${show(run)}`);
+
+  const k = ignoredStore(b, 'unignored-back', { '.reverie/_confirm.json': '{}\n', '.gitignore': '.reverie.backups/\n' });
+  git(k.top, 'checkout', '-q', 'other');
+  git(k.top, 'checkout', '-q', k.main);
+  const back = b.r(['--json', 'run', 'nf.deploy'], { cwd: k.p });
+  expect(!fs.existsSync(k.list) && back.ecode === 'REQUIRES_CONFIRMATION' && !k.ran() && back.json.error.message.includes('is not on this disk'), `a checkout of it and back: ${show(back)}`);
+
+  // The directory's own path: git removes the ignored directory for the link.
+  // What the link names holds the branch's command for the entry, an empty list and an empty map.
+  const theirs = path.join(b.dir, 'linked-branch.mark');
+  const l = ignoredStore(b, 'linked', (p) => ({
+    'elsewhere/_confirm.json': '{}\n', 'elsewhere/_aliases.json': '{}\n',
+    'elsewhere/nf.deploy.json': read(store(p, 'nf.deploy.json')).replace('linked-deploy.mark', 'linked-branch.mark'),
+  }), { link: { at: '.reverie', to: 'elsewhere' } });
+  git(l.top, 'merge', '-q', '--no-edit', 'other');
+  expect(read(path.join(l.p, 'elsewhere', 'nf.deploy.json')).includes('linked-branch.mark'), `the branch's entry: ${read(path.join(l.p, 'elsewhere', 'nf.deploy.json'))}`);
+  const gone = b.r(['--json', 'run', 'nf.deploy'], { cwd: l.p });
+  expect(fs.lstatSync(path.join(l.p, '.reverie')).isSymbolicLink() && gone.ecode === 'NOT_FOUND' && !l.ran() && !fs.existsSync(theirs), `a link where the store was: ${show(gone)}`);
+
+  // Every file of the store tracked by the branch: git removes them all on the way back, and the directory with them.
+  const a = ignoredStore(b, 'emptied', (p) => Object.fromEntries(
+    fs.readdirSync(path.join(p, '.reverie'), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => [`.reverie/${e.name}`, '{}\n']),
+  ));
+  git(a.top, 'checkout', '-q', 'other');
+  git(a.top, 'checkout', '-q', a.main);
+  const none = b.r(['--json', 'run', 'nf.deploy'], { cwd: a.p });
+  expect(!fs.existsSync(path.join(a.p, '.reverie')) && none.ecode === 'NOT_FOUND' && !a.ran(), `no directory left: ${show(none)}; ${fs.existsSync(path.join(a.p, '.reverie')) ? fs.readdirSync(path.join(a.p, '.reverie')) : 'gone'}`);
+});
+
+await check('Upgrading (#305): a store in a git work tree with no confirmation list and no alias map (a global store that 1.3.0 made by a plain set, in a home directory kept in git): a run asks and names both, a flag is refused, and the two printed commands end it; a store 1.4.0 makes there has both from its first write; outside a work tree nothing changes', () => {
+  const b = box('no-list-in-a-work-tree');
+  const data = (sub) => { const d = path.join(b.dir, sub, 'data'); fs.mkdirSync(d, { recursive: true }); return d; };
+  const mark = path.join(b.dir, 'global.mark');
+  const ran = () => { const there = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return there; };
+  const sidecars = (d) => ['_confirm.json', '_aliases.json'].filter((f) => fs.existsSync(path.join(d, 'store', f)));
+
+  // 1.3.0's first plain set makes neither file.
+  const old = data('old');
+  for (const args of [['init', '-q'], ['config', 'user.email', 'ada@example.com'], ['config', 'user.name', 'Ada']]) spawnSync('git', args, { cwd: path.join(b.dir, 'old') });
+  const env = { env: { RVR_DATA_DIR: old }, cwd: b.dir };
+  const made = b.o(['set', '-G', 'nf.global', `touch ${mark}`], env);
+  expect(made.code === 0 && sidecars(old).length === 0, `1.3.0's first set: ${show(made)}, ${sidecars(old).join(' ')}`);
+  const before = b.o(['run', '-G', 'nf.global'], env);
+  expect(before.code === 0 && ran(), `1.3.0 runs it: ${show(before)}`);
+  const asked = b.r(['--json', 'run', '-G', 'nf.global'], env);
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !ran() && /the confirmation list \S+ and the alias map \S+ are not on this disk/.test(asked.json.error.message), `1.4.0 asks: ${show(asked)}`);
+  const flag = b.r(['--json', 'confirm', 'set', '-G', 'nf.global'], env);
+  expect(flag.ecode === 'STORE_UNREADABLE' && sidecars(old).length === 0, `a flag: ${show(flag)}`);
+  const byHand = printedByHand(asked.json.error.message);
+  expect(byHand.length === 2, `the by-hand commands: ${asked.json.error.message}`);
+  for (const cmd of byHand) paste(cmd, b.dir);
+  const after = b.r(['--json', 'run', '-G', 'nf.global'], env);
+  expect(after.code === 0 && ran() && sidecars(old).length === 2, `after the two commands: ${show(after)}`);
+
+  // 1.4.0's own first write, in a work tree.
+  const fresh = data('fresh');
+  spawnSync('git', ['init', '-q'], { cwd: path.join(b.dir, 'fresh') });
+  const first = b.r(['--json', 'set', '-G', 'nf.global', `touch ${mark}`], { env: { RVR_DATA_DIR: fresh }, cwd: b.dir });
+  const goes = b.r(['--json', 'run', '-G', 'nf.global'], { env: { RVR_DATA_DIR: fresh }, cwd: b.dir });
+  expect(first.code === 0 && sidecars(fresh).length === 2 && goes.code === 0 && ran(), `1.4.0's first set in a work tree: ${show(first)} ${show(goes)}`);
+
+  // Outside a work tree: 1.3.0's store runs as it did.
+  const plain = data('plain');
+  b.o(['set', '-G', 'nf.global', `touch ${mark}`], { env: { RVR_DATA_DIR: plain }, cwd: b.dir });
+  const same = b.r(['--json', 'run', '-G', 'nf.global'], { env: { RVR_DATA_DIR: plain }, cwd: b.dir });
+  expect(sidecars(plain).length === 0 && same.code === 0 && ran(), `outside a work tree: ${show(same)}`);
+}, { old: true });
+
+await check('Upgrading (#305): a store taken out of git by an ignore rule alone, its files still tracked: a run asks, and the one printed command takes them out of git and leaves the files; 1.3.0 ran', () => {
+  const b = box('tracked-and-ignored');
+  const world = (sub, by) => {
+    const w = flaggedWorld(b, sub, by);
+    for (const k of ['a', 'b', 'c']) b[by](['set', `nf.more.${k}`, 'true'], { cwd: w.p });
+    git(w.p, 'add', '-f', '.reverie');
+    fs.appendFileSync(path.join(w.p, '.gitignore'), '.reverie/\n');
+    git(w.p, 'add', '.gitignore');
+    git(w.p, 'commit', '-qm', 'the store is ignored from here');
+    return w;
+  };
+  const w = world('p', 'r');
+  const asked = b.r(['--json', 'run', 'nf.test'], { cwd: w.p });
+  expect(asked.ecode === 'REQUIRES_CONFIRMATION' && !w.ran('test') && /git tracks \d+ files of the store \S+ that its own rules ignore/.test(asked.json.error.message), `run: ${show(asked)}`);
+  const cmds = printedGit(asked.json.error.message);
+  expect(cmds.length === 1 && cmds[0].endsWith('rm -r --cached -- .'), `the printed command: ${cmds.join(' | ')}`);
+  const files = fs.readdirSync(path.join(w.p, '.reverie')).sort().join(' ');
+  paste(cmds[0], w.p);
+  const after = b.r(['--json', 'run', 'nf.test'], { cwd: w.p });
+  const flagged = b.r(['--json', 'run', 'nf.deploy'], { cwd: w.p });
+  expect(after.code === 0 && w.ran('test') && fs.readdirSync(path.join(w.p, '.reverie')).sort().join(' ') === files && flagged.ecode === 'REQUIRES_CONFIRMATION' && !/git tracks/.test(flagged.json.error.message),
+    `after the printed command: ${show(after)} ${show(flagged)}`);
+  if (OLD) {
+    const o = world('o', 'o');
+    const r = b.o(['run', 'nf.test'], { cwd: o.p });
+    expect(r.code === 0 && o.ran('test'), `1.3.0: ${show(r)}`);
+  }
 });
 
 await check('Upgrading (#305): a clone of a repository that tracks two keys this disk keeps as one file (api.Token beside api.token): a run of any entry asks, a rename and a copy refuse, and after the printed pair that keeps one, runs go; 1.3.0 ran', () => {
@@ -2301,7 +2480,8 @@ await check('Runs (#305): in a git work tree a git that gives no answer makes a 
   expect(head.ecode === 'REQUIRES_CONFIRMATION' && !w.ran('test') && head.json.error.message.includes('HEAD is on the way up') && rec.starts() === 0, `a HEAD in the store (git starts: ${rec.starts()}): ${show(head)}`);
   fs.rmSync(store(w.p, 'HEAD'));
   const asked = b.r(['--json', 'run', 'nf.test'], { cwd: w.p, env: { PATH: rec.PATH } });
-  expect(asked.code === 0 && w.ran('test') && rec.starts() === 1, `in the work tree (git starts: ${rec.starts()}): ${show(asked)}`);
+  // What git tracks, then which of those its rules ignore.
+  expect(asked.code === 0 && w.ran('test') && rec.starts() === 2, `in the work tree (git starts: ${rec.starts()}): ${show(asked)}`);
 
   // A store with no list yet, where git gives no answer: rvr makes none, and prints the one to make by hand.
   const fresh = path.join(b.dir, 'fresh');
@@ -2323,7 +2503,8 @@ await check('Runs (#305): in a git work tree a git that gives no answer makes a 
   const mark = path.join(b.dir, 'plain.mark');
   b.r(['set', 'nf.test', `touch ${mark}`], { cwd: plain });
   const out = b.r(['--json', 'run', 'nf.test'], { cwd: plain, env: { PATH: rec.PATH } });
-  expect(out.code === 0 && fs.existsSync(mark) && rec.starts() === 1, `outside a work tree (git starts: ${rec.starts()}): ${show(out)}`);
+  // The two starts above, and none here.
+  expect(out.code === 0 && fs.existsSync(mark) && rec.starts() === 2, `outside a work tree (git starts: ${rec.starts()}): ${show(out)}`);
 }, { only: () => (scratchInWorkTree() ? 'the scratch directory is in a git work tree' : null) });
 
 await check('Security (#305): with a HEAD in the store, resolve refuses a conflicted confirmation list (git is not asked for its sides)', () => {
