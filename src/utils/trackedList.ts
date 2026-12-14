@@ -23,6 +23,18 @@
  * the two states above would go unseen (owner decision 2026-12-14). Not
  * sticky: every run asks git again.
  *
+ * #305 F159: a store git ignores. Git holds an ignored file to be
+ * expendable: a branch that tracks a path there is written over it by a
+ * merge or a checkout with no conflict, on any disk, and the way back
+ * deletes it. Two more things are looked for, then. Git tracks a path that
+ * is a file of the store while its own rules ignore that file (asked with
+ * one `git check-ignore`, only where git tracks something of the store).
+ * And the list or the alias map is not on the disk at all, where git
+ * tracks none: nothing shows there was one, and a store in a work tree is
+ * made with both (owner decision 2026-12-14). Not seen by either: a branch
+ * that also changes the ignore rules, which leaves the state of a store git
+ * tracks, and one that puts a link where the store's directory was.
+ *
  * Its own spawn helper, as gitIndex.ts, trackedKeys.ts and committer.ts
  * each have (suites mock them apart), and the store directories from the
  * registry store.ts fills, so a suite that mocks the store asks nothing.
@@ -81,6 +93,15 @@ export type TrackedListFinding =
    * and git writes it through the other spelling all the same.
    */
   | Where & { kind: 'foreign'; file: Sidecar; tracked: string }
+  /**
+   * git tracks a path that is a file of the store (the list, the alias map,
+   * an entry file) and its own rules ignore that file (F159). `tracked`:
+   * the path. `rule`: the rule, as git names it. Only for a file with no
+   * finding above: those have their own way out.
+   */
+  | Where & { kind: 'ignored'; file: string; tracked: string; rule: string }
+  /** The list or the alias map is not on the disk, and git tracks none (F159). */
+  | Where & { kind: 'absent'; file: Sidecar }
   /** Inside a work tree, and git was not asked (`head`: the `HEAD` in the way) or gave no answer (`said`: why, when known). */
   | Where & { kind: 'unanswered'; head?: string; said?: string };
 
@@ -106,21 +127,21 @@ function spawnDir(dir: string): string {
 }
 
 /**
- * Every path git tracks in the repository `dir` is in, each once, relative
- * to `dir` (`../../.Reverie/_confirm.json`): the form git reads back as a
- * pathspec from there. Or why there is no answer.
+ * git, started in `dir` with `args`: what it printed, split at NUL, or why
+ * there is no answer. `answers`: the exit codes that are an answer.
+ * `input`: its standard input.
  */
-function trackedPaths(dir: string): string[] | { said?: string } {
+function gitFields(dir: string, args: readonly string[], answers: readonly number[] = [0], input?: string): string[] | { said?: string } {
   let r: ReturnType<typeof spawnSync>;
   try {
-    r = spawnSync('git', ['--no-literal-pathspecs', '-C', dir, ...GIT_SAFE_CONFIG, 'ls-files', '-z', '--', ':(top)'], {
+    r = spawnSync('git', ['--no-literal-pathspecs', '-C', dir, ...GIT_SAFE_CONFIG, ...args], {
       cwd: spawnDir(dir),
       // Bun gives a child the environment the process started with unless
       // one is passed (context.bunSpawnEnv).
       env: gitEnv(),
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: MAX_LISTING_BYTES,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(input === undefined ? { stdio: ['ignore', 'pipe', 'pipe'] as const } : { input, stdio: ['pipe', 'pipe', 'pipe'] as const }),
       windowsHide: true,
     });
   } catch {
@@ -132,11 +153,55 @@ function trackedPaths(dir: string): string[] | { said?: string } {
     const code = (r.error as NodeJS.ErrnoException).code;
     return { said: code === 'ENOENT' ? 'git was not found' : code === 'ETIMEDOUT' ? 'git did not answer in time' : `git could not be started (${String(code)})` };
   }
-  if (r.status !== 0) {
+  if (r.status === null || !answers.includes(r.status)) {
     const line = (r.stderr as Buffer | string | null)?.toString().split('\n').find(l => l.trim() !== '')?.trim().slice(0, 200);
     return line === undefined ? {} : { said: `git said ${jsonName(line)}` };
   }
-  return [...new Set((r.stdout as Buffer | string | null)?.toString().split('\0').filter(p => p !== '') ?? [])];
+  return (r.stdout as Buffer | string | null)?.toString().split('\0') ?? [];
+}
+
+/**
+ * Every path git tracks in the repository `dir` is in, each once, relative
+ * to `dir` (`../../.Reverie/_confirm.json`): the form git reads back as a
+ * pathspec from there. Or why there is no answer.
+ */
+function trackedPaths(dir: string): string[] | { said?: string } {
+  const fields = gitFields(dir, ['ls-files', '-z', '--', ':(top)']);
+  return Array.isArray(fields) ? [...new Set(fields.filter(p => p !== ''))] : fields;
+}
+
+/**
+ * #305 F159: which of `names`, files of the store `dir`, git's own rules
+ * ignore, each with the rule as git names it; or why there is no answer.
+ *
+ * `--no-index`: a path git tracks is otherwise never called ignored, and
+ * that pair is what is looked for. Every place a rule can be kept is read,
+ * the user's own files too (run with each). The names are the store's own,
+ * from the store's real path: git decided by the rules when it wrote the
+ * file, and under `core.ignorecase`, which a disk that folds names is given
+ * when a repository is made on it, the spelling of the path it tracks
+ * matches where this one does. Each as `./name`: this command reads a
+ * path it is given as it is, but for a leading `:`, which it takes for
+ * pathspec magic and then refuses the whole question (it knows no
+ * `--literal-pathspecs`). Exit 1 is an answer: none of them.
+ */
+function ignoredAmong(dir: string, names: readonly string[]): Map<string, string> | { said?: string } {
+  const fields = gitFields(dir, ['check-ignore', '--no-index', '-v', '-z', '--stdin'], [0, 1], names.map(n => `./${n}\0`).join(''));
+  if (!Array.isArray(fields)) return fields;
+  const ignored = new Map<string, string>();
+  // source, line, pattern, path: a path that matches a rule. A rule that
+  // starts with `!` takes the path back in: not ignored.
+  for (let i = 0; i + 3 < fields.length; i += 4) {
+    const [source, line, pattern, asked] = fields.slice(i, i + 4);
+    if (pattern.startsWith('!')) continue;
+    ignored.set(asked.startsWith('./') ? asked.slice(2) : asked, `${jsonName(pattern)}, line ${line.replace(/\D/g, '')} of ${jsonName(source)}`);
+  }
+  return ignored;
+}
+
+/** A name the store reads an entry from: as directoryStore.ts's isEntryFilename, which imports this module. */
+function entryFileName(name: string): boolean {
+  return name.endsWith('.json') && !name.startsWith('_');
 }
 
 interface FileId { dev: bigint; ino: bigint }
@@ -159,9 +224,11 @@ function dirAtStoreDepth(rel: string): string | undefined {
 }
 
 /**
- * What git tracks that the store's files do not show: none when nothing,
- * or when `storeDir` is in no git work tree. One `unanswered`, or any
- * number of the other two.
+ * What git tracks that the store's files do not show, and what a store in
+ * a work tree lacks: none when nothing, or when `storeDir` is in no git
+ * work tree. One `unanswered` alone where git said nothing of what it
+ * tracks; else any number of the others, with an `unanswered` after them
+ * where git said that and not what it ignores.
  *
  * A deleted entry file is not among them: git tracks it and the disk has
  * none after an `rvr rm` that is not committed yet, too.
@@ -222,13 +289,16 @@ export function trackedFindings(storeDir: string): TrackedListFinding[] {
       return undefined;
     }
   };
-  // A sidecar that no spelling opens, and that git tracks by its name:
-  // through the store's own directory name, where it has it so.
+  // A sidecar that no spelling opens. Git tracks it by its name: through
+  // the store's own directory name, where it has it so. Or git tracks none
+  // (F159): a checkout takes away a file git ignores, and nothing then
+  // says there was one. A store is made with both (init, a migration, the
+  // global store's first write), so one without is not an ordinary state.
   for (const file of SIDECARS) {
     if (idOf(file) !== undefined) continue;
     const tracked = inStore.filter(t => t.base === file);
     const mine = tracked.find(t => dirNameOf(t.rel) === ownDir) ?? tracked.at(0);
-    if (mine !== undefined) findings.push({ kind: 'missing', store, named, file, tracked: mine.rel });
+    findings.push(mine !== undefined ? { kind: 'missing', store, named, file, tracked: mine.rel } : { kind: 'absent', store, named, file });
   }
 
   // A tracked path is a file's own when git names it in the store's own
@@ -262,6 +332,9 @@ export function trackedFindings(storeDir: string): TrackedListFinding[] {
   let listedById: Map<string, string> | undefined;
   const sidecarIds = SIDECARS.map(file => [file, idOf(file)] as const);
   const second: (TrackedListFinding & { kind: 'second' })[] = [];
+  // Each store file that one tracked path opens, and that has no finding
+  // here: by the name the store reads it by, for the question below.
+  const alone = new Map<string, string>([...own].map(base => [base, base]));
   for (const [id, group] of others) {
     let ownName = group.map(t => t.base).find(base => listed.has(base) && idOf(base) === id);
     if (ownName === undefined) {
@@ -285,18 +358,44 @@ export function trackedFindings(storeDir: string): TrackedListFinding[] {
       // still has the old name. A sidecar has one name and is never
       // renamed: any other path that opens it is one git writes the
       // store's file through, with the file's own name not in git.
+      const name = sidecar ?? ownName;
       if (sidecar !== undefined && !isOwn(tracked[0])) findings.push({ kind: 'foreign', store, named, file: sidecar, tracked: tracked[0] });
+      else if (name !== undefined) alone.set(name, tracked[0]);
       continue;
     }
     // Named as the store reads it: a sidecar by its own name, whatever the directory lists for it (F152).
     const file = sidecar ?? ownName ?? group[0].base;
     const mine = tracked.filter(isOwn);
     second.push({ kind: 'second', store, named, file, tracked, ...(mine.length === 1 ? { keep: mine[0] } : {}) });
+    if (ownName !== undefined) alone.delete(ownName);
   }
   // The list, the alias map, then the entry files by name.
   const rank = (file: string): number => file === CONFIRM_FILE ? 0 : file === ALIASES_FILE ? 1 : 2;
-  second.sort((a, b) => rank(a.file) - rank(b.file) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  return [...findings, ...second];
+  const byFile = (a: { file: string }, b: { file: string }): number => rank(a.file) - rank(b.file) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  second.sort(byFile);
+
+  // #305 F159: of those, the ones git's own rules ignore. A file git
+  // ignores and tracks all the same is one a branch may have written: git
+  // takes a tracked path over an ignored file with no conflict. Asked only
+  // of the files the store reads (a tracked `_epoch.json` is ignored by the
+  // store's own `.gitignore`, and is no finding), and only where git
+  // tracks one: a store git tracks nothing of costs no second start.
+  const asked = [...alone.keys()].filter(name => SIDECARS.some(file => file === name) || entryFileName(name));
+  const ignored: (TrackedListFinding & { kind: 'ignored' })[] = [];
+  let unanswered: TrackedListFinding[] = [];
+  if (asked.length > 0) {
+    const rules = ignoredAmong(store, asked);
+    if (rules instanceof Map) {
+      for (const [file, rule] of rules) {
+        const tracked = alone.get(file);
+        if (tracked !== undefined) ignored.push({ kind: 'ignored', store, named, file, tracked, rule });
+      }
+      ignored.sort(byFile);
+    } else {
+      unanswered = [{ kind: 'unanswered', store, named, ...rules }];
+    }
+  }
+  return [...findings, ...second, ...ignored, ...unanswered];
 }
 
 /** The first of trackedFindings that is about the confirmation list or about git itself: what F155 and F156 look for. */
@@ -307,6 +406,10 @@ export function trackedListFinding(storeDir: string): TrackedListFinding | undef
 type Second = TrackedListFinding & { kind: 'second' };
 type Missing = TrackedListFinding & { kind: 'missing' };
 type Foreign = TrackedListFinding & { kind: 'foreign' };
+type Ignored = TrackedListFinding & { kind: 'ignored' };
+type Absent = TrackedListFinding & { kind: 'absent' };
+/** How many paths a message names before it counts the rest. */
+const MAX_NAMED = 5;
 
 /** A path git printed, as a word to paste: a spelling that prints like another (a ligature for two letters) is written out, when no quoting stands in the way. */
 function gitWord(rel: string): string {
@@ -359,8 +462,9 @@ function fileWords(file: string): { what: string; short: string; lost: string } 
 export function trackedListReason(f: TrackedListFinding): string {
   if (f.kind === 'missing') {
     const { what, short, lost } = fileWords(f.file);
+    // Out of git and not on the disk is the `absent` state: the empty one made by hand ends that.
     return `git tracks ${what} ${shown(f, f.tracked)} and this disk has none, so ${f.file === CONFIRM_FILE ? 'what that list flags' : lost} was not checked `
-      + `(\`${gitFromStore(f, 'checkout', f.tracked)}\` writes it back; if ${short} is meant to be gone, \`${gitFromStore(f, 'rm --cached', f.tracked)}\`)`;
+      + `(\`${gitFromStore(f, 'checkout', f.tracked)}\` writes it back; if ${short} is meant to be gone, \`${gitFromStore(f, 'rm --cached', f.tracked)}\` takes it out of git, and an empty one stands in for it: ${emptyByHand([f])})`;
   }
   if (f.kind === 'second') {
     const { what, lost } = fileWords(f.file);
@@ -371,6 +475,8 @@ export function trackedListReason(f: TrackedListFinding): string {
     const { what, short, lost } = fileWords(f.file);
     return `git tracks ${shown(f, f.tracked)}, which is ${what} ${here(f, f.file)} on this disk, and does not track ${short} under its own name, so ${short} may hold that path's text, and ${lost} was not relied on (${foreignWayOut(f)})`;
   }
+  if (f.kind === 'ignored') return ignoredReason([f]);
+  if (f.kind === 'absent') return absentReason([f]);
   const list = here(f, CONFIRM_FILE);
   const unseen = 'so a list that a merge or a checkout replaced or removed would go unseen';
   if (f.head !== undefined) {
@@ -378,6 +484,90 @@ export function trackedListReason(f: TrackedListFinding): string {
       + '(a file or a directory named `HEAD` there can pass for a repository of its own: remove or rename it if it does not belong)';
   }
   return `the confirmation list ${list} is in a git work tree and git gave no answer about it${f.said === undefined ? '' : ` (${f.said})`}, ${unseen}`;
+}
+
+/** Why git's word on a file it ignores is not taken: said once in a message. */
+const OVER_IGNORED = 'git writes a path it tracks over a file it ignores, with no conflict';
+/** Why a sidecar that is not there is not taken for one that never was. */
+const NO_TRACE = 'the store is in a git work tree, where a checkout takes away a file git ignores and leaves no trace';
+
+/**
+ * Why a run asks, for the `ignored` findings of one store, as one clause:
+ * a store that was taken out of git by a rule alone has one for every file.
+ */
+function ignoredReason(found: readonly Ignored[]): string {
+  const [f] = found;
+  if (found.length === 1) {
+    const { what, short, lost } = fileWords(f.file);
+    const path_ = shown(f, f.tracked);
+    const file = here(f, f.file);
+    const tracks = path_ === file ? `git tracks ${what} ${file}` : `git tracks ${path_}, which is ${what} ${file} on this disk`;
+    return `${tracks}, and its own rules ignore that file (${f.rule}): ${OVER_IGNORED}, so ${short} may hold the text of a branch, and ${lost} was not relied on (${ignoredWayOut(found)})`;
+  }
+  const named = found.slice(0, MAX_NAMED).map(g => here(g, g.file));
+  const more = found.length - named.length;
+  return `git tracks ${found.length} files of the store ${spelledWord(displayPath(f.named))} that its own rules ignore (${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}; the first by ${f.rule}): `
+    + `${OVER_IGNORED}, so each may hold the text of a branch, and none was relied on (${ignoredWayOut(found)})`;
+}
+
+/**
+ * The way out of `ignored` findings, as a clause: the paths leave git,
+ * which leaves the files, and what they hold is the reader's to look over;
+ * or the store leaves the rule, where git is meant to track it. Past
+ * MAX_NAMED paths, one command for the store's directory where every path
+ * is a plain name in it, else the first of them: the rest are named once
+ * those are out.
+ */
+function ignoredWayOut(found: readonly Ignored[]): string {
+  const [f] = found;
+  const paths = found.map(g => g.tracked);
+  const few = paths.length <= MAX_NAMED;
+  const plain = found.every(g => g.tracked === g.file);
+  const from = `git -C ${spelledWord(displayPath(f.named))}`;
+  const out = few ? `\`${from} rm --cached -- ${paths.map(gitWord).join(' ')}\` takes ${paths.length > 1 ? 'the paths' : 'the path'} out of git, which leaves the ${paths.length > 1 ? 'files' : 'file'}`
+    : plain ? `\`${from} rm -r --cached -- .\` takes every path under the store's directory out of git, which leaves the files`
+      : `\`${from} rm --cached -- ${paths.slice(0, MAX_NAMED).map(gitWord).join(' ')}\` takes the first of the paths out of git, which leaves the files, and the rest are named once those are out`;
+  const lists = [
+    ...(found.some(g => g.file === CONFIRM_FILE) ? [`\`${getBinaryName()} confirm list\``] : []),
+    ...(found.some(g => g.file === ALIASES_FILE) ? [`\`${getBinaryName()} alias list\``] : []),
+  ];
+  const look = found.length === 1 ? `look over what ${fileWords(f.file).short} holds` : 'look over what they hold';
+  return `${out}; then ${look}${lists.length > 0 ? `: ${lists.join(', ')}` : ''}; or, if git is meant to track this store, take the store out of that rule`;
+}
+
+/** `ignored` findings as files a write is refused with: the first MAX_NAMED, with the one way out. */
+function ignoredFiles(found: readonly Ignored[]): UnreadableFile[] {
+  if (found.length === 0) return [];
+  const way = ignoredWayOut(found);
+  const more = found.length - MAX_NAMED;
+  const fix = `${way.charAt(0).toUpperCase()}${way.slice(1)}.${more > 0 ? ` (${more} more of the store's files are as these.)` : ''}`;
+  return found.slice(0, MAX_NAMED).map((f): UnreadableFile => {
+    const path_ = shown(f, f.tracked);
+    return {
+      kind: f.file === CONFIRM_FILE ? 'confirm' : f.file === ALIASES_FILE ? 'aliases' : 'entry',
+      path: path.join(f.named, f.file),
+      reason: 'git',
+      git: {
+        why: `is a file git tracks${path_ === here(f, f.file) ? '' : ` (${path_})`} while its own rules ignore it (${f.rule}), and may hold the text of a branch`,
+        fix,
+      },
+    };
+  });
+}
+
+/** `printf '{}\n' > <file>` for each, to paste: an empty list, an empty map. */
+function emptyByHand(found: readonly (Where & { file: Sidecar })[]): string {
+  return found.map(f => `\`printf '{}\\n' > ${spelledWord(displayPath(path.join(f.named, f.file)))}\``).join(' and ');
+}
+
+/** Why a run asks, for the `absent` findings of one store, as one clause. */
+function absentReason(found: readonly Absent[]): string {
+  const both = found.length > 1;
+  const list = found[0].file === CONFIRM_FILE;
+  const files = found.map(f => `${fileWords(f.file).what} ${here(f, f.file)}`).join(' and ');
+  const unknown = both ? 'what they held' : list ? 'what a list there flagged' : 'what a name ran by a map there';
+  return `${files} ${both ? 'are' : 'is'} not on this disk, and ${NO_TRACE}, so ${unknown} is not known `
+    + `(if this store has ${both ? 'neither' : 'none'} to keep, ${both ? 'empty ones end' : 'an empty one ends'} this: ${emptyByHand(found)})`;
 }
 
 /**
@@ -456,17 +646,23 @@ function foreignFile(f: Foreign): UnreadableFile {
  * unasked again. An alias map made the same way hides that the names it
  * held are gone, and a name can then run another store's entry.
  *
- * Empty when the store may make them: outside a git work tree, and where
- * git answers and tracks none. Else the files to refuse the write with:
- * git tracks them, or git gave no answer on whether it does. The file to
- * make by hand is for the second: a store that never had one could not be
- * written there otherwise.
+ * Empty when the store may make them: outside a git work tree. Inside
+ * one, the files to refuse the write with: git tracks them, or git gave no
+ * answer on whether it does, or git tracks none and nothing says whether
+ * there was one (F159: a checkout and back took the list of a store git
+ * ignores, and the next write made an empty one). The file to make by hand
+ * is for the last two: a store that never had one could not be written
+ * there otherwise. A store's first write is not here: `born`, in
+ * sidecarRefusal.
  */
 function absentFiles(found: readonly TrackedListFinding[], absent: readonly Sidecar[]): UnreadableFile[] {
   if (absent.length === 0) return [];
   const kindOf = (file: Sidecar): 'confirm' | 'aliases' => file === CONFIRM_FILE ? 'confirm' : 'aliases';
+  const missing = found.filter((f): f is Missing => f.kind === 'missing' && absent.includes(f.file));
+  const none = found.filter((f): f is Absent => f.kind === 'absent' && absent.includes(f.file));
   const unanswered = found.find(f => f.kind === 'unanswered');
-  if (unanswered?.kind === 'unanswered') {
+  // Git said nothing of what it tracks: that is then the one finding.
+  if (unanswered?.kind === 'unanswered' && missing.length === 0 && none.length === 0) {
     const { named, head, said } = unanswered;
     const files = absent.map(file => path.join(named, file));
     const make = files.map(file => `\`printf '{}\\n' > ${spelledWord(displayPath(file))}\``).join(' and ');
@@ -485,18 +681,27 @@ function absentFiles(found: readonly TrackedListFinding[], absent: readonly Side
         },
     }));
   }
-  const missing = found.filter((f): f is Missing => f.kind === 'missing' && absent.includes(f.file));
-  if (missing.length === 0) return [];
   // One command for all of them: each is read back from the store.
   const all = (verb: string): string => missing.slice(1).reduce((cmd, f) => `${cmd} ${gitWord(f.tracked)}`, gitFromStore(missing[0], verb, missing[0].tracked));
-  const gone = missing.length > 1 ? 'they are' : `${fileWords(missing[0].file).short} is`;
-  return missing.map((f): UnreadableFile => ({
-    kind: kindOf(f.file), path: path.join(f.named, f.file), reason: 'git',
-    git: {
-      why: `is not on this disk, and git tracks it (${shown(f, f.tracked)})`,
-      fix: `\`${all('checkout')}\` writes ${missing.length > 1 ? 'them' : 'it'} back; if ${gone} meant to be gone, \`${all('rm --cached')}\`.`,
-    },
-  }));
+  const gone = missing.length > 1 ? 'they are' : missing.length === 1 ? `${fileWords(missing[0].file).short} is` : '';
+  // F159: git tracks none, and nothing says whether there was one.
+  const keep = none.length > 1 ? 'neither to keep' : none.length === 1 ? `no ${none[0].file === CONFIRM_FILE ? 'list' : 'map'} to keep` : '';
+  return [
+    ...missing.map((f): UnreadableFile => ({
+      kind: kindOf(f.file), path: path.join(f.named, f.file), reason: 'git',
+      git: {
+        why: `is not on this disk, and git tracks it (${shown(f, f.tracked)})`,
+        fix: `\`${all('checkout')}\` writes ${missing.length > 1 ? 'them' : 'it'} back; if ${gone} meant to be gone, \`${all('rm --cached')}\` takes ${missing.length > 1 ? 'them' : 'it'} out of git, and ${missing.length > 1 ? 'empty ones stand in for them' : 'an empty one stands in for it'}: ${emptyByHand(missing)}.`,
+      },
+    })),
+    ...none.map((f): UnreadableFile => ({
+      kind: kindOf(f.file), path: path.join(f.named, f.file), reason: 'git',
+      git: {
+        why: `is not on this disk, and ${NO_TRACE}`,
+        fix: `If this store has ${keep}, make ${none.length > 1 ? 'empty ones' : 'an empty one'} by hand: ${emptyByHand(none)}.`,
+      },
+    })),
+  ];
 }
 
 /** What a write is refused with where the confirmation list or the alias map is gone and may be in git. */
@@ -517,11 +722,16 @@ function missingSidecarLead(absent: readonly UnreadableFile[]): string {
  * printed for that state writes the file back as git has it, over the
  * change. A flag set there was gone again, and its entry ran unasked.
  * A git that gives no answer refuses nothing here: the file is on the
- * disk, and git has shown nothing wrong with it.
+ * disk, and git has shown nothing wrong with it. Nor does a file git
+ * tracks and ignores (F159): its way out leaves the file as it is.
+ *
+ * `born`: this write made the store's directory. Its list and its map are
+ * not there because nothing is, and the write makes them, unless git
+ * tracks one or gives no answer.
  */
-export function sidecarRefusal(storeDir: string, absent: readonly Sidecar[], changing: readonly Sidecar[]): StoreUnreadableError | undefined {
+export function sidecarRefusal(storeDir: string, absent: readonly Sidecar[], changing: readonly Sidecar[], born = false): StoreUnreadableError | undefined {
   if (absent.length === 0 && changing.length === 0) return undefined;
-  const found = trackedFindings(storeDir);
+  const found = trackedFindings(storeDir).filter(f => !(born && f.kind === 'absent'));
   const gone = absentFiles(found, absent);
   if (gone.length > 0) return new StoreUnreadableError(gone, 'write', missingSidecarLead(gone));
   const twice = found.filter((f): f is Second => f.kind === 'second' && changing.some(file => file === f.file));
@@ -573,11 +783,11 @@ registerSidecarProbe((sourceId, kinds) => {
  * file that may hold another branch's text, it took that text to a key
  * git says nothing about. Refused where the run gate would not rely on
  * those files, for everything the gate asks git about: any path tracked
- * twice, a list or a map git tracks that the disk does not have, one git
- * tracks only under a path that is not its own, and a list that is not on
- * the disk where git gives no answer. One exception: a git that gives no
- * answer while the files are on the disk refuses nothing. Both stores: the
- * flag may be in either list.
+ * twice, a list or a map that the disk does not have, one git tracks only
+ * under a path that is not its own, a file git tracks and ignores (F159),
+ * and a list that is not on the disk where git gives no answer. One
+ * exception: a git that gives no answer while the files are on the disk
+ * refuses nothing. Both stores: the flag may be in either list.
  *
  * `doing`: `rename 'a'`. `because`: why it needs the files, a clause.
  */
@@ -590,7 +800,7 @@ export function assertStoresAsGitHasThem(doing: string, because: string): void {
     const found = trackedFindings(dir);
     if (found.length === 0) continue;
     const absent = SIDECARS.filter(file => !onDisk(path.join(dir, file)));
-    const gone = absentFiles(found, found.some(f => f.kind === 'unanswered') ? absent.filter(file => file === CONFIRM_FILE) : absent);
+    const gone = absentFiles(found, found.every(f => f.kind === 'unanswered') ? absent.filter(file => file === CONFIRM_FILE) : absent);
     if (gone.length > 0) {
       const what = gone.length > 1 ? 'confirmation list and alias map are' : gone[0].kind === 'aliases' ? 'alias map is' : 'confirmation list is';
       throw new StoreUnreadableError(gone, 'write', `Refusing to ${doing} while the ${id} store's ${what} missing (${because})`);
@@ -599,6 +809,7 @@ export function assertStoresAsGitHasThem(doing: string, because: string): void {
     // go stale with the next kind: a copy made where git tracks the list
     // only under another path carried no flag (review of #351).
     const files: UnreadableFile[] = [];
+    const ignored: Ignored[] = [];
     let twice = false;
     for (const f of found) {
       switch (f.kind) {
@@ -609,15 +820,23 @@ export function assertStoresAsGitHasThem(doing: string, because: string): void {
         case 'foreign':
           files.push(foreignFile(f));
           break;
+        case 'ignored':
+          ignored.push(f);
+          break;
         case 'missing': // refused above: the file is not on the disk
+        case 'absent': // refused above, too
         case 'unanswered': // the exception: the files are on the disk, and git has shown nothing wrong with them
           break;
         default:
           f satisfies never;
       }
     }
+    const foreign = files.length > 0;
+    files.push(...ignoredFiles(ignored));
     if (files.length > 0) {
-      const how = twice ? `git tracks more than one path for a file of the ${id} store` : `git tracks a file of the ${id} store only under a path that is not its own`;
+      const how = twice ? `git tracks more than one path for a file of the ${id} store`
+        : foreign ? `git tracks a file of the ${id} store only under a path that is not its own`
+          : `git tracks a file of the ${id} store that its own rules ignore`;
       throw new StoreUnreadableError(files, 'write', `Refusing to ${doing} while ${how} (${because})`);
     }
   }
@@ -637,7 +856,15 @@ export function confirmListInGitReasons(): string[] {
     const dir = storeDirOf(id);
     if (dir === undefined || seen.has(dir)) continue;
     seen.add(dir);
-    for (const finding of trackedFindings(dir)) reasons.push(trackedListReason(finding));
+    const found = trackedFindings(dir);
+    const absent = found.filter((f): f is Absent => f.kind === 'absent');
+    const ignored = found.filter((f): f is Ignored => f.kind === 'ignored');
+    for (const finding of found) {
+      if (finding.kind !== 'absent' && finding.kind !== 'ignored') reasons.push(trackedListReason(finding));
+      // In the order found: each kind's clause where its first one is.
+      else if (finding === absent[0]) reasons.push(absentReason(absent));
+      else if (finding === ignored[0]) reasons.push(ignoredReason(ignored));
+    }
   }
   return reasons;
 }

@@ -852,11 +852,35 @@ interface CommitProgress {
  * @param getDirPath  Function returning the absolute path to the store directory.
  * @param ensureDir   Function that ensures the store directory exists on disk
  *                    (called before any write). Mirrors createScopedStore's contract.
+ *                    Returns true when this call made the directory.
  */
 export function createDirectoryStore(
   getDirPath: () => string,
-  ensureDir: () => void
+  ensureDir: () => boolean | void
 ): ScopedStore {
+  /**
+   * ensureDir, and what a store's first write makes with its directory:
+   * an empty confirmation list and an empty alias map (#305 F159). A store
+   * in a git work tree that lacks one makes every run ask, since a checkout
+   * takes away a file git ignores and nothing then says there was one; so a
+   * store is made with both, as `init` and a migration make theirs. Only
+   * by the call that made the directory: one that is there without them is
+   * left so, or the next write would hide what a checkout took. And not
+   * where git tracks one or gives no answer (sidecarRefusal): the write
+   * goes on without, as it did.
+   */
+  function ensureStoreDir(dir: string): void {
+    if (ensureDir() !== true) return;
+    if (sidecarRefusal(dir, [CONFIRM_FILE, ALIASES_FILE], [], true) !== undefined) return;
+    for (const file of [ALIASES_FILE, CONFIRM_FILE]) {
+      try {
+        fs.writeFileSync(path.join(dir, file), serializeSidecar({}), { flag: 'wx', mode: 0o600 });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') debug(`Failed to write ${file} in ${dir}: ${String(err)}`);
+      }
+    }
+  }
+
   // Per-entry cache, keyed by dotted key. Each entry records its file mtime
   // so we can detect external writes between load() calls.
   const entryCache = new Map<string, CachedEntry>();
@@ -1298,7 +1322,7 @@ export function createDirectoryStore(
   function commitUpdate(fn: (current: UnifiedData) => UnifiedData | null, progress: CommitProgress): void {
     const dir = getDirPath();
     assertNotTestCheckout(dir);
-    ensureDir();
+    ensureStoreDir(dir);
     // #305 L25: the store's README and .gitignore are seeded once the
     // commit is past every refusal (step 4), and a refused commit takes
     // back an `_epoch.json` it created: a refused command left all three
@@ -1895,7 +1919,7 @@ export function createDirectoryStore(
     if (tooLong) throw tooLong;
     const dir = getDirPath();
     assertNotTestCheckout(dir);
-    ensureDir();
+    ensureStoreDir(dir);
 
     return withStoreLock(dir, () => {
       // Whether the dir-mtime fast-skip token is current right now. Unlike

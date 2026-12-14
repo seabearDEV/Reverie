@@ -79,6 +79,10 @@ describe('#279: an alias over a flagged name does not skip the confirmation gate
     outside = path.join(root, 'outside');
     for (const d of [dataDir, path.join(clone, '.reverie'), outside]) fs.mkdirSync(d, { recursive: true });
     spawnSync('git', ['init', '-q', clone]);
+    // A store as `init` makes it: with its list and its map (#305 F159: in
+    // a work tree, a store without them makes every run ask, and no write
+    // makes one).
+    for (const file of ['_confirm.json', '_aliases.json']) fs.writeFileSync(path.join(clone, '.reverie', file), '{}');
     // The user's own global store: a flagged command.
     expect(rvrIn(outside, 'set', '-G', 'cmd.danger', touch('danger'), '--confirm').status).toBe(0);
   });

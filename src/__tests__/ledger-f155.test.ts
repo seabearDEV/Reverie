@@ -70,6 +70,8 @@ function opensAs(a: string, b: string): boolean {
 const PLAIN_ASK = 'Entry requires confirmation. Re-run with --yes to execute.';
 const SECOND = /git tracks 2 paths that are one file on this disk/;
 const MISSING = /git tracks the confirmation list .* and this disk has none/;
+/** #305 F159: why a run asks where the list is not on the disk and git tracks none. */
+const ABSENT = /^Entry requires confirmation: the confirmation list \S+ is not on this disk, and the store is in a git work tree, where a checkout takes away a file git ignores and leaves no trace/;
 const FOREIGN = /git tracks \S+, which is the confirmation list \S+ on this disk, and does not track the list under its own name/;
 /** A write refused for a list that is gone: the store's own refusal, or a rename's or a copy's, which look before it. */
 const LIST_GONE = /Refusing to write to a store whose confirmation list is missing|Refusing to (rename|copy) 'cmd\.(test|deploy)' while the project store's confirmation list is missing/;
@@ -198,6 +200,11 @@ function printed(message: string | undefined): string[] {
   return [...(message ?? '').matchAll(/`(git [^`]+)`/g)].map(m => m[1]);
 }
 
+/** Each `printf …` a refusal prints, in order: the empty list or alias map to make by hand. */
+function byHand(message: string | undefined): string[] {
+  return [...(message ?? '').matchAll(/`(printf [^`]+)`/g)].map(m => m[1]);
+}
+
 /** Paste a printed command into bash (a spelling printed as $'…' is bash's and zsh's form), from `cwd`. */
 function paste(cmd: string, cwd = proj): void {
   const r = spawnSync('bash', ['-c', cmd], { cwd, env: env() });
@@ -311,22 +318,34 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     expect(ran('deployed')).toBe(false);
   }, SLOW_TEST_MS);
 
-  it('the rm --cached the refusal prints, pasted, takes the list out of git: no list is tracked or kept, and the entry runs', () => {
+  it('the rm --cached the refusal prints, pasted, takes the list out of git: no list is tracked or kept, the run still asks, for a list that is not there (F159), and the empty one it prints, made by hand, ends that', () => {
     fs.rmSync(listPath());
-    const [, rmCached] = printed(json(['run', 'cmd.deploy']).error?.message);
+    const first = json(['run', 'cmd.deploy']).error?.message;
+    const [, rmCached] = printed(first);
+    const [empty] = byHand(first);
     paste(rmCached);
     expect(git(['ls-files', '--', '.reverie/_confirm.json'])).toBe('');
+    const run = json(['run', 'cmd.deploy']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toMatch(ABSENT);
+    expect(ran('deployed')).toBe(false);
+    // The same command, from either message.
+    expect(byHand(run.error?.message)).toEqual([empty]);
+    paste(empty);
+    expect(listText()).toBe('{}\n');
     ok(['run', 'cmd.deploy']);
     expect(ran('deployed')).toBe(true);
   }, SLOW_TEST_MS);
 
-  it('git add -A with the list gone stages its removal, as the printed rm --cached does: git tracks no list from then on, and the entry runs (the index is what is read)', () => {
+  it('git add -A with the list gone stages its removal: git tracks no list from then on, and the run still asks, for a list that is not there (F159; the index is what is read)', () => {
     fs.rmSync(listPath());
     expect(json(['run', 'cmd.deploy']).error?.message).toMatch(MISSING);
     git(['add', '-A']);
     expect(git(['ls-files', '--', '.reverie/_confirm.json'])).toBe('');
-    ok(['run', 'cmd.deploy']);
-    expect(ran('deployed')).toBe(true);
+    const run = json(['run', 'cmd.deploy']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toMatch(ABSENT);
+    expect(ran('deployed')).toBe(false);
   }, SLOW_TEST_MS);
 
   it('from another working directory (RVR_PROJECT): the printed checkout, pasted there, writes the list back', () => {
@@ -413,15 +432,21 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     expect(ran('deployed')).toBe(false);
   }, SLOW_TEST_MS);
 
-  it('a list git does not track, gone from the disk: nothing is flagged, as it was', () => {
+  it('a list git does not track, gone from the disk: the run asks, for a list that is not there (F159: 1.3.0 and main ran it), and a flag is refused, not made into a new list', () => {
     git(['rm', '-q', '--cached', '.reverie/_confirm.json']);
     git(['commit', '-qm', 'the list untracked']);
     fs.rmSync(listPath());
-    ok(['run', 'cmd.deploy']);
-    expect(ran('deployed')).toBe(true);
+    const run = json(['run', 'cmd.deploy']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toMatch(ABSENT);
+    expect(ran('deployed')).toBe(false);
+    const flag = json(['confirm', 'set', 'cmd.test']);
+    expect(flag.error?.code).toBe('STORE_UNREADABLE');
+    expect(flag.error?.message).toContain('Refusing to write to a store whose confirmation list is missing');
+    expect(fs.existsSync(listPath())).toBe(false);
   }, SLOW_TEST_MS);
 
-  it('git is started once for the one store that is in a work tree, for a run that would otherwise go unasked, and not for --dry, --yes or a run a flag already asks for (a stand-in git on PATH that records each start)', () => {
+  it('git is started twice for the one store that is in a work tree and that git tracks a file of (what it tracks, then which of those its rules ignore), for a run that would otherwise go unasked, and not for --dry, --yes or a run a flag already asks for (a stand-in git on PATH that records each start)', () => {
     const starts = recordingGit();
     expect(json(['run', 'cmd.deploy'], { env: standIn() }).error?.message).toBe(PLAIN_ASK);
     ok(['run', 'cmd.test', '--dry'], { env: standIn() });
@@ -430,7 +455,7 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     expect(starts()).toBe(0);
     ok(['run', 'cmd.test'], { env: standIn() });
     expect(ran('tested')).toBe(true);
-    expect(starts()).toBe(1);
+    expect(starts()).toBe(2);
   }, SLOW_TEST_MS);
 });
 
@@ -492,7 +517,8 @@ describe.skipIf(!haveGit)('F155, F156: where git is not asked, and where it does
     fs.renameSync(path.join(storeDir(), 'HEAD'), path.join(proj, 'HEAD'));
     ok(['run', 'cmd.test'], { env: standIn() });
     expect(ran('tested')).toBe(true);
-    expect(starts()).toBe(1);
+    // What git tracks, then which of those its rules ignore.
+    expect(starts()).toBe(2);
   }, SLOW_TEST_MS);
 
   it('a store with no list and no alias map yet, in a work tree whose git gives no answer: a plain set goes on, the first flag and an alias are refused and make neither file, and the two by-hand files the refusal prints let them through (PATH names an empty directory)', () => {
@@ -508,13 +534,13 @@ describe.skipIf(!haveGit)('F155, F156: where git is not asked, and where it does
     expect(refused.error?.message).toContain('git gave no answer on whether it tracks one (git was not found)');
     expect(fs.existsSync(listPath())).toBe(false);
     expect(fs.existsSync(mapPath())).toBe(false);
-    const byHand = [...(refused.error?.message ?? '').matchAll(/`(printf [^`]+)`/g)].map(m => m[1]);
-    expect(byHand.length, refused.error?.message).toBe(2);
+    const made = byHand(refused.error?.message);
+    expect(made.length, refused.error?.message).toBe(2);
     // One of the two alone is not enough: the other is still missing.
-    paste(byHand[0]);
+    paste(made[0]);
     const half = json(['alias', 'set', 't', 'cmd.test'], noGit);
     expect(half.error?.message).toContain('Refusing to write to a store whose alias map is missing');
-    paste(byHand[1]);
+    paste(made[1]);
     ok(['alias', 'set', 't', 'cmd.test'], noGit);
     expect(json(['confirm', 'set', 'cmd.test'], noGit).ok).toBe(true);
     // With both files there, a git that gives no answer refuses no write: not the look before a write of two parts either.
@@ -524,18 +550,45 @@ describe.skipIf(!haveGit)('F155, F156: where git is not asked, and where it does
     expect(JSON.parse(listText())).toEqual({ 'cmd.test': true });
   }, SLOW_TEST_MS);
 
-  it('a store with no list yet, where git answers and tracks none, and one outside a work tree: the first flag makes the list (a stand-in git on PATH that records each start)', () => {
+  it('a store with no list yet, outside a work tree: the first flag makes the list, and git is not started (a stand-in git on PATH that records each start)', () => {
     const starts = recordingGit();
-    for (const [where, inWorkTree] of [['tracked-none', true], ['plain', false]] as const) {
-      proj = path.join(root, where);
-      fs.mkdirSync(storeDir(), { recursive: true });
-      if (inWorkTree) git(['init', '-q', '-b', 'main']);
-      const before = starts();
-      ok(['set', 'cmd.test', 'true'], { env: standIn() });
-      expect(json(['confirm', 'set', 'cmd.test'], { env: standIn() }).ok, where).toBe(true);
-      expect(JSON.parse(listText()), where).toEqual({ 'cmd.test': true });
-      expect(starts() - before, where).toBe(inWorkTree ? 1 : 0);
-    }
+    proj = path.join(root, 'plain');
+    fs.mkdirSync(storeDir(), { recursive: true });
+    ok(['set', 'cmd.test', 'true'], { env: standIn() });
+    expect(json(['confirm', 'set', 'cmd.test'], { env: standIn() }).ok).toBe(true);
+    expect(JSON.parse(listText())).toEqual({ 'cmd.test': true });
+    expect(starts()).toBe(0);
+  }, SLOW_TEST_MS);
+
+  it('a store with no list and no alias map, in a work tree where git answers and tracks none (F159: a directory made by hand; 1.3.0 and main made the list at the first flag): a plain set goes on, a run asks, the first flag and an alias are refused and make neither file, and the two by-hand files the refusal prints let them through', () => {
+    proj = path.join(root, 'tracked-none');
+    fs.mkdirSync(storeDir(), { recursive: true });
+    git(['init', '-q', '-b', 'main']);
+    ok(['set', 'cmd.test', 'touch tested.mark']);
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('are not on this disk, and the store is in a git work tree');
+    expect(ran('tested')).toBe(false);
+    expect(json(['alias', 'set', 't', 'cmd.test']).error?.code).toBe('STORE_UNREADABLE');
+    const refused = json(['confirm', 'set', 'cmd.test']);
+    expect(refused.error?.code).toBe('STORE_UNREADABLE');
+    expect(refused.error?.message).toContain('Refusing to write to a store whose confirmation list and alias map are missing');
+    expect(fs.existsSync(listPath())).toBe(false);
+    expect(fs.existsSync(mapPath())).toBe(false);
+    const made = byHand(refused.error?.message);
+    expect(made.length, refused.error?.message).toBe(2);
+    // The run prints the same two.
+    expect(byHand(run.error?.message)).toEqual(made);
+    // One of the two alone is not enough: the other is still missing.
+    paste(made[0]);
+    expect(json(['run', 'cmd.test']).error?.message).toMatch(/^Entry requires confirmation: the alias map \S+ is not on this disk/);
+    expect(json(['alias', 'set', 't', 'cmd.test']).error?.message).toContain('Refusing to write to a store whose alias map is missing');
+    paste(made[1]);
+    ok(['run', 'cmd.test']);
+    expect(ran('tested')).toBe(true);
+    ok(['alias', 'set', 't', 'cmd.test']);
+    expect(json(['confirm', 'set', 'cmd.test']).ok).toBe(true);
+    expect(JSON.parse(listText())).toEqual({ 'cmd.test': true });
   }, SLOW_TEST_MS);
 
   it('the global store in a work tree of its own: its tracked list gone from the disk makes a run ask', () => {
@@ -756,6 +809,7 @@ describe.skipIf(!haveGit)('F155: git tracks two paths that are the list\'s one f
     git(['init', '-q', '-b', 'main']);
     // Committed under both spellings of the directory, one file each: the list under the store's, an entry under the other.
     git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '.reverie/_confirm.json'])},.reverie/_confirm.json`]);
+    git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '.reverie/_aliases.json'])},.reverie/_aliases.json`]);
     git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '.reverie/cmd.deploy.json'])},.reverie/cmd.deploy.json`]);
     git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '.reverie/cmd.test.json'])},.Reverie/cmd.test.json`]);
     git(['commit', '-qm', 'two spellings of the directory']);

@@ -175,12 +175,17 @@ let migrationDone = false;
 let globalMigrationRefusal: LegacyMigrationRefusal | null = null;
 
 /** Ensure the v1.10.0 global store directory exists. */
-function ensureGlobalStoreDirExists(): void {
+/**
+ * Whether this call made the directory: the store's first write, which
+ * makes its confirmation list and its alias map with it (#305 F159). Said
+ * by `mkdirSync` itself, which names what it made: a directory that was
+ * there, with neither file, is not taken for a new one.
+ */
+function ensureGlobalStoreDirExists(): boolean {
   ensureDataDirectoryExists();  // parent (~/.reverie/) must exist first
   const storeDir = getGlobalStoreDirPath();
-  if (!fs.existsSync(storeDir)) {
-    fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-  }
+  if (fs.existsSync(storeDir)) return false;
+  return fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 }) !== undefined;
 }
 
 function getGlobalStore(): ScopedStore {
