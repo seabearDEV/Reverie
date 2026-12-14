@@ -532,6 +532,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
         ...(f.key !== undefined && { key: f.key }),
         file: displayPath(f.path),
         reason: f.reason,
+        ...(f.listedAs !== undefined && { listedAs: f.listedAs }),
         fix: resolutionHint(f),
       }));
     }

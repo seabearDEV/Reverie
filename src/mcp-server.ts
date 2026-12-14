@@ -178,7 +178,7 @@ function storeUnreadableErrorResponse(err: StoreUnreadableError) {
   const structured = JSON.stringify({
     code: err.code,
     attempted: err.attempted,
-    files: err.files.map(f => ({ kind: f.kind, ...(f.key !== undefined && { key: f.key }), file: f.path, reason: f.reason })),
+    files: err.files.map(f => ({ kind: f.kind, ...(f.key !== undefined && { key: f.key }), file: f.path, reason: f.reason, ...(f.listedAs !== undefined && { listedAs: f.listedAs }) })),
   }, null, 2);
   const response = {
     content: [

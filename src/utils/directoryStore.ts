@@ -30,7 +30,7 @@ function withStoreLock<T>(dir: string, fn: () => T): T {
 }
 import { flattenObject, expandFlatKeys } from './objectPath';
 import { debug } from './debug';
-import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, nameCollisionError } from './unreadable';
+import { StoreFileChangedError, StoreUnreadableError, UnreadableFile, classifyUnparseable, displayPath, keysCollide, listedUnderAnotherName, nameCollisionError } from './unreadable';
 import { KeyCollisionError, collidesWithAny, entriesUnderEntries, foldForDisk, hasControlCharacter, jsonName, keyTooLong, spelledName } from './keyCollision';
 import { toStoreWriteError } from './storeWriteError';
 
@@ -432,6 +432,11 @@ function readStoreFile(filePath: string): string {
  * warning. Unreadable, it makes every run ask until it is repaired. This
  * replaces #241's reading of such a value as "no flag" for the whole file:
  * a `false` written by hand to switch a flag off is refused as well.
+ * Nor is a file the directory lists under another name (#305 F152): on a
+ * disk that folds names the fixed path opens `_Confirm.json` too, a file
+ * a merged branch can bring, and its empty list read as the store's own,
+ * so every flagged entry ran unasked. Asked of the directory's listing
+ * before anything in the file counts, an empty file included.
  */
 function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: T; unreadable?: UnreadableFile } {
   let raw: string;
@@ -441,6 +446,11 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
     if (isENOENT(err)) return { data: {} as T };
     debug(`Failed to read sidecar ${filePath}: ${String(err)}`);
     return { data: {} as T, unreadable: { kind, path: filePath, reason: 'read' } };
+  }
+  const misnamed = listedUnderAnotherName(filePath, kind);
+  if (misnamed) {
+    debug(`Sidecar ${filePath} is listed as ${String(misnamed.listedAs)}`);
+    return { data: {} as T, unreadable: misnamed };
   }
   if (!raw.trim()) return { data: {} as T };
   try {
@@ -886,7 +896,8 @@ export function createDirectoryStore(
   function refreshSidecar<T extends Record<string, unknown>>(
     filePath: string,
     kind: 'aliases' | 'confirm',
-    cached: CachedSidecar<T> | null
+    cached: CachedSidecar<T> | null,
+    listed: boolean
   ): CachedSidecar<T> {
     let stat: fs.Stats;
     try {
@@ -902,7 +913,9 @@ export function createDirectoryStore(
     }
     // #305 F86: one recorded as a file the store cannot read is read again:
     // `chmod` repairs it without moving its mtime.
-    if (cached?.mtimeMs === stat.mtimeMs && cached.unreadable?.reason !== 'read') {
+    // #305 F152: so is one the directory lists, or listed, under another
+    // name: a rename moves no mtime of the file either.
+    if (cached?.mtimeMs === stat.mtimeMs && cached.unreadable?.reason !== 'read' && cached.unreadable?.reason !== 'name' && listed) {
       return cached;
     }
     const { data, unreadable } = readSidecar<T>(filePath, kind);
@@ -951,8 +964,8 @@ export function createDirectoryStore(
     }
     for (const cache of [aliasesCache, confirmCache]) {
       if (!cache?.unreadable) continue;
-      // #305 F86: so does a sidecar's.
-      if (cache.unreadable.reason === 'read') return true;
+      // #305 F86: so does a sidecar's. F152: and a rename moves none.
+      if (cache.unreadable.reason === 'read' || cache.unreadable.reason === 'name') return true;
       recorded.push([cache.unreadable.path, cache.mtimeMs]);
     }
     for (const [filePath, mtimeMs] of recorded) {
@@ -1102,12 +1115,14 @@ export function createDirectoryStore(
     aliasesCache = refreshSidecar<Record<string, string>>(
       path.join(dir, ALIASES_FILE),
       'aliases',
-      aliasesCache
+      aliasesCache,
+      files.includes(ALIASES_FILE)
     );
     confirmCache = refreshSidecar<Record<string, true>>(
       path.join(dir, CONFIRM_FILE),
       'confirm',
-      confirmCache
+      confirmCache,
+      files.includes(CONFIRM_FILE)
     );
     dirMtimeMs = scannedMtimeMs;
   }
@@ -1405,10 +1420,14 @@ export function createDirectoryStore(
           throw new StoreFileChangedError(resolveChangedMessage(p));
         }
       }
-      const replaceAliases = !!aliasesCache?.unreadable
-        && ((data.replaceUnreadable ?? []).includes('aliases') || resolvingSidecar?.kind === 'aliases');
-      const replaceConfirm = !!confirmCache?.unreadable
-        && ((data.replaceUnreadable ?? []).includes('confirm') || resolvingSidecar?.kind === 'confirm');
+      // #305 F152: but not one its directory lists under another name. The
+      // write goes through that name and leaves it (run on APFS), so the
+      // reset said the list was empty and the file stayed as unreadable as
+      // it was: refused below, with the rename that is its way out.
+      const asksAliases = (data.replaceUnreadable ?? []).includes('aliases') || resolvingSidecar?.kind === 'aliases';
+      const asksConfirm = (data.replaceUnreadable ?? []).includes('confirm') || resolvingSidecar?.kind === 'confirm';
+      const replaceAliases = !!aliasesCache?.unreadable && aliasesCache.unreadable.reason !== 'name' && asksAliases;
+      const replaceConfirm = !!confirmCache?.unreadable && confirmCache.unreadable.reason !== 'name' && asksConfirm;
       const rewriteAliases = replaceAliases || !aliasesCache || aliasesCache.mtimeMs === -1 || !shallowEquals(aliasesCache.data, data.aliases);
       const rewriteConfirm = replaceConfirm || !confirmCache || confirmCache.mtimeMs === -1 || !shallowEquals(confirmCache.data, data.confirm);
 
@@ -1425,11 +1444,11 @@ export function createDirectoryStore(
         const broken = probeEntryFile(entryFilePath(dir, key), key);
         if (broken) refused.push(broken);
       }
-      if (rewriteAliases && !replaceAliases) {
+      if ((rewriteAliases || asksAliases) && !replaceAliases) {
         const broken = readSidecar(aliasPath, 'aliases').unreadable;
         if (broken) refused.push(broken);
       }
-      if (rewriteConfirm && !replaceConfirm) {
+      if ((rewriteConfirm || asksConfirm) && !replaceConfirm) {
         const broken = readSidecar(confirmPath, 'confirm').unreadable;
         if (broken) refused.push(broken);
       }

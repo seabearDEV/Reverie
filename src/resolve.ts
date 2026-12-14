@@ -34,7 +34,8 @@ import { setNestedValue } from './utils/objectPath';
 import { splitConflict } from './utils/conflictSides';
 import { gitBlob, gitUnmergedFiles, hasCommit, inProgressHead, inWorkTree, unmergedNamed, type UnmergedStages } from './utils/gitIndex';
 import {
-  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, gitPath, listUnreadableFiles, registerRebuildRefusal,
+  StoreFileChangedError, byHandWayOut, classifyUnparseable, describeUnreadable, displayPath as displayRel, gitCommand, gitPath, listUnreadableFiles, listedUnderAnotherName,
+  registerRebuildRefusal,
   resolutionHint, shellWord, type UnreadableFile,
 } from './utils/unreadable';
 import { cascadeNotRun, keyTakesReplies, REPLY_KEY_MAX_BYTES, removeReplyFiles, writeReply, type CascadeOutcome } from './utils/replies';
@@ -390,6 +391,9 @@ function sidecarProblem(filePath: string, kind: 'aliases' | 'confirm'): Unreadab
   }
   const raw = st.isFile() ? readRaw(filePath) : undefined;
   if (raw === undefined) return { kind, path: filePath, reason: 'read' };
+  // #305 F152: one its directory lists under another name is not the store's, markers in it or not.
+  const misnamed = listedUnderAnotherName(filePath, kind);
+  if (misnamed) return misnamed;
   if (asSidecarSide(raw, kind) !== undefined) return undefined;
   return { kind, path: filePath, reason: classifyUnparseable(raw) };
 }
