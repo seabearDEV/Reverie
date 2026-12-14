@@ -56,6 +56,17 @@ const FOLDS = ((): boolean => {
   }
 })();
 
+/** Whether that disk opens a file named `a` under the name `b`. */
+function opensAs(a: string, b: string): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-folds-'));
+  try {
+    fs.writeFileSync(path.join(dir, a), '');
+    return fs.existsSync(path.join(dir, b));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const PLAIN_ASK = 'Entry requires confirmation. Re-run with --yes to execute.';
 const SECOND = /git tracks 2 paths that are one file on this disk/;
 const MISSING = /git tracks the confirmation list .* and this disk has none/;
@@ -191,6 +202,36 @@ function printed(message: string | undefined): string[] {
 function paste(cmd: string, cwd = proj): void {
   const r = spawnSync('bash', ['-c', cmd], { cwd, env: env() });
   expect(r.status, `${cmd}: ${r.stderr.toString()}`).toBe(0);
+}
+
+/** Paste a printed command, and what it printed. */
+function pasted(cmd: string, cwd = proj): string {
+  const r = spawnSync('bash', ['-c', cmd], { cwd, env: env() });
+  expect(r.status, `${cmd}: ${r.stderr.toString()}`).toBe(0);
+  return r.stdout.toString();
+}
+
+/**
+ * Follow a refusal that prints both ways out, as it says to: read each of
+ * the two tracked paths as git has it, with the two `git show` it prints,
+ * and paste the pair that keeps the one holding `text`.
+ */
+function keepTheOneHolding(text: string, message: string | undefined, cwd = proj): void {
+  expect(message).toContain('which of them is the store\'s own cannot be told from here');
+  const cmds = printed(message);
+  expect(cmds.length, message).toBe(6);
+  const shows = cmds.slice(0, 2);
+  for (const show of shows) expect(show).toMatch(/ show :\.{1,2}\//);
+  const held = shows.map(show => pasted(show, cwd));
+  expect(held.filter(h => h === text).length, held.join(' | ')).toBe(1);
+  // `show :./x` and `show :../y/x` name what the pairs name as `x` and `../y/x`.
+  const kept = shows[held.indexOf(text)].replace(/^.* show :(\.\/)?/, '');
+  const checkout = cmds.slice(2).find(c => c.endsWith(` checkout -- ${kept}`));
+  expect(checkout, message).toBeDefined();
+  const rmCached = cmds[cmds.indexOf(checkout!) - 1];
+  expect(rmCached).toContain(' rm --cached -- ');
+  paste(rmCached, cwd);
+  paste(checkout!, cwd);
 }
 
 async function mcpRun(key: string, more: Record<string, unknown> = {}): Promise<string> {
@@ -380,7 +421,7 @@ describe.skipIf(!haveGit)('F156 on any disk: git tracks the confirmation list an
     expect(ran('deployed')).toBe(true);
   }, SLOW_TEST_MS);
 
-  it('git is started once, for a run that would otherwise go unasked, and not for --dry, --yes or a run a flag already asks for (a stand-in git on PATH that records each start)', () => {
+  it('git is started once for the one store that is in a work tree, for a run that would otherwise go unasked, and not for --dry, --yes or a run a flag already asks for (a stand-in git on PATH that records each start)', () => {
     const starts = recordingGit();
     expect(json(['run', 'cmd.deploy'], { env: standIn() }).error?.message).toBe(PLAIN_ASK);
     ok(['run', 'cmd.test', '--dry'], { env: standIn() });
@@ -556,7 +597,7 @@ describe.skipIf(!haveGit)('F155: git tracks two paths that are the list\'s one f
     ['packages/App/.Reverie/_confirm.json', 'packages/app'],
   ];
 
-  it.each(MERGED)('a branch that adds %s, merged into a project at %s: no conflict, and the flagged entry does not run unasked; where the disk folds the two, the printed commands bring the list back', async (added, where) => {
+  it.each(MERGED)('a branch that adds %s, merged into a project at %s: no conflict, and the flagged entry does not run unasked; where the disk folds the two, the printed commands bring the list back (where the two differ above the store, the pair that keeps the path whose printed `git show` is the list)', async (added, where) => {
     const top = path.join(root, 'proj');
     seedProject(path.join(top, where));
     commitAll(top);
@@ -593,18 +634,16 @@ describe.skipIf(!haveGit)('F155: git tracks two paths that are the list\'s one f
     expect(ran('tested')).toBe(false);
 
     // Where the two paths differ above the store's own directory, Reverie
-    // has no name of its own to tell them by, and prints both ways out:
-    // the reader takes out the path that does not belong.
-    const cmds = printed(run.error?.message);
-    const bothWays = path.basename(path.dirname(added)) === '.reverie';
-    expect(cmds.length, run.error?.message).toBe(bothWays ? 4 : 2);
-    // The store's own path prints bare from the store; the branch's has a directory part.
-    const rmCached = cmds.find(c => c.includes('rm --cached -- ../'));
-    const checkout = cmds[cmds.indexOf(rmCached!) + 1];
-    expect(rmCached, run.error?.message).toBeDefined();
-    expect(checkout).toContain('checkout --');
-    paste(rmCached!);
-    paste(checkout);
+    // has no name of its own to tell them by. It says so and prints both
+    // ways out, with a `git show` of each path: the reader keeps the one
+    // that holds the list.
+    if (path.basename(path.dirname(added)) === '.reverie') {
+      keepTheOneHolding(before, run.error?.message);
+    } else {
+      const cmds = printed(run.error?.message);
+      expect(cmds.length, run.error?.message).toBe(2);
+      for (const cmd of cmds) paste(cmd);
+    }
     expect(listText()).toBe(before);
     expect(git(['ls-files'], { cwd: top }).split('\n').filter(f => /_confirm\.json$/i.test(f))).toEqual([path.posix.join(where === '.' ? '' : where, '.reverie/_confirm.json')]);
     expect(json(['run', 'cmd.deploy']).error?.message).toBe(PLAIN_ASK);
@@ -633,15 +672,15 @@ describe.skipIf(!haveGit)('F155: git tracks two paths that are the list\'s one f
     expect(json(['run', 'cmd.deploy']).error?.message).toBe(PLAIN_ASK);
   }, SLOW_TEST_MS);
 
-  it.each([
-    ['the list\'s name with a ligature', `.reverie/_con${FI}rm.json`, '.'],
-    ['a directory above the store with a long s', `package${LONG_S}/app/.reverie/_confirm.json`, 'packages/app'],
-  ])('a spelling git does not fold itself (%s), written by a forced checkout: the flagged entry does not run unasked on that branch, nor back on main', (_what, added, where) => {
+  for (const [what, added, where, folded] of [
+    ['the list\'s name with a ligature', `.reverie/_con${FI}rm.json`, '.', opensAs('fi', FI)],
+    ['a directory above the store with a long s', `package${LONG_S}/app/.reverie/_confirm.json`, 'packages/app', opensAs('s', LONG_S)],
+  ] as const) it.skipIf(!folded)(`a spelling git does not fold itself (${what}), written by a forced checkout: the flagged entry does not run unasked on that branch, nor back on main`, () => {
     const top = path.join(root, 'proj');
     seedProject(path.join(top, where));
     commitAll(top);
     const before = listText();
-    if (!fs.existsSync(path.join(top, added))) return; // this disk keeps the two apart: the checkout writes a second file
+    expect(fs.existsSync(path.join(top, added))).toBe(true);
     branchAdding(added, '{}\n', top);
     git(['checkout', '-q', '-f', 'other'], { cwd: top });
     // A variant of the list's own name is F152's to refuse; renamed by hand, as its message says, the list reads again.
@@ -694,7 +733,7 @@ describe.skipIf(!haveGit)('F155: git tracks two paths that are the list\'s one f
   }, SLOW_TEST_MS);
 
   // On a disk that keeps the two apart that path is no file of the store.
-  it.skipIf(!FOLDS)('git tracks the list under another spelling only (.Reverie/_confirm.json), and the disk lists .reverie: one path, which is not the list\'s own, and git writes the list through it, so the run asks; the printed command takes it out of git and leaves the file', () => {
+  it.skipIf(!FOLDS)('git tracks the list under another spelling only (.Reverie/_confirm.json), and the disk lists .reverie: one path, which is not the list\'s own, so the run asks; the printed command takes it out of git and leaves the file', () => {
     seedProject();
     git(['init', '-q', '-b', 'main']);
     git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '.reverie/_confirm.json'])},.Reverie/_confirm.json`]);
@@ -867,7 +906,7 @@ describe.skipIf(!haveGit)('F157: the alias map and the entry files, by the same 
     expect(ran('deployed')).toBe(false);
   }, SLOW_TEST_MS);
 
-  it.skipIf(!FOLDS)('a branch that adds .reverie/Cmd.test.json, a second key that is the same file here: every run asks, both ways out are printed, and the one that keeps cmd.test, pasted, brings its command back', () => {
+  it.skipIf(!FOLDS)('a branch that adds .reverie/Cmd.test.json, a second key that is the same file here: a run of another entry asks, Reverie says it cannot tell which key is the store\'s, and the pair that keeps the path whose printed `git show` is cmd.test\'s text brings its command back', () => {
     seedProject();
     commitAll();
     const entry = path.join(storeDir(), 'cmd.test.json');
@@ -879,12 +918,8 @@ describe.skipIf(!haveGit)('F157: the alias map and the entry files, by the same 
     expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
     expect(run.error?.message).toMatch(SECOND);
     expect(run.error?.message).toContain('take the one that does not belong out of git');
-    const cmds = printed(run.error?.message);
-    expect(cmds.length).toBe(4);
-    const rmCached = cmds.find(c => c.includes('rm --cached -- Cmd.test.json'));
-    expect(rmCached, run.error?.message).toBeDefined();
-    paste(rmCached!);
-    paste(cmds[cmds.indexOf(rmCached!) + 1]);
+    keepTheOneHolding(before, run.error?.message);
+    expect(git(['ls-files']).split('\n').filter(f => /cmd\.test\.json$/i.test(f))).toEqual(['.reverie/cmd.test.json']);
     expect(fs.readFileSync(entry, 'utf8')).toBe(before);
     ok(['run', 'cmd.test']);
     expect(ran('tested')).toBe(true);
@@ -1071,7 +1106,7 @@ describe.skipIf(!haveGit)('review of #351: the store\'s own path, and writes mad
     }
   }, SLOW_TEST_MS);
 
-  it('a store git ignores, and a tracked path of another spelling that opens its list (a link stands in for the folding disk): the run asks, says the list as it was is not in git, and the printed command takes the path out of git and leaves the file', () => {
+  it('a store git ignores, and a tracked path of another spelling that opens its list (a link stands in for the folding disk): the run asks, says git tracks no path of the store\'s own to write the list back from, and the printed command takes the path out of git and leaves the file', () => {
     seedProject();
     fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
     commitAll();
@@ -1084,7 +1119,7 @@ describe.skipIf(!haveGit)('review of #351: the store\'s own path, and writes mad
     const run = json(['run', 'cmd.test']);
     expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
     expect(run.error?.message).toMatch(FOREIGN);
-    expect(run.error?.message).toContain('the list as it was is not in git, so look it over');
+    expect(run.error?.message).toContain('git tracks no path of the store\'s own to write the list back from, so look over what it holds');
     expect(ran('tested')).toBe(false);
     const cmds = printed(run.error?.message);
     expect(cmds.length).toBe(1);
@@ -1092,6 +1127,87 @@ describe.skipIf(!haveGit)('review of #351: the store\'s own path, and writes mad
     expect(fs.existsSync(listPath())).toBe(true);
     ok(['run', 'cmd.test']);
     expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it.each([
+    ['the list', '_confirm.json', '{}\n'],
+    ['the alias map', '_aliases.json', '{"dep":"cmd.test"}\n'],
+  ])('a store git ignores, with %s tracked only under a path that is not its own (a link stands in for the folding disk): a rename and a copy are refused, on the CLI and over MCP, and nothing of them lands; after the printed command they go, and the copy of the flagged entry is flagged', async (_what, file, text) => {
+    seedProject();
+    ok(['alias', 'set', 'dep', 'cmd.deploy']);
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    commitAll();
+    trackAlso(`alt/${file}`, file, text);
+    fs.symlinkSync('.reverie', path.join(proj, 'alt'));
+    const [list, map, entries] = [listText(), mapText(), entryFiles()];
+
+    let refusal: string | undefined;
+    for (const write of [['rename', 'cmd.deploy', 'cmd.ship'], ['copy', 'cmd.deploy', 'cmd.again'], ['copy', 'cmd', 'cmd2'], ['copy', 'cmd.test', 'cmd.other']]) {
+      const r = json(write);
+      expect(r.error?.code, `${write.join(' ')}: ${JSON.stringify(r)}`).toBe('STORE_UNREADABLE');
+      expect(r.error?.message, write.join(' ')).toMatch(/Refusing to (rename|copy) '\S+' while git tracks a file of the project store only under a path that is not its own/);
+      expect(r.error?.message, write.join(' ')).toContain('Nothing was written.');
+      expect([listText(), mapText(), entryFiles()], write.join(' ')).toEqual([list, map, entries]);
+      refusal = r.error?.message;
+    }
+    session = await openMcpSession({ cwd: proj, env: env() });
+    for (const [tool, args] of [
+      ['reverie_rename', { oldKey: 'cmd.deploy', newKey: 'cmd.ship' }], ['reverie_copy', { source: 'cmd.deploy', dest: 'cmd.again' }],
+    ] as const) {
+      const overMcp = await session.call(tool, args);
+      expect(overMcp.isError, tool).toBe(true);
+      expect(overMcp.content.map(c => c.text).join('\n'), tool).toContain('only under a path that is not its own');
+      expect([listText(), mapText(), entryFiles()], tool).toEqual([list, map, entries]);
+    }
+
+    // The way out a refusal prints is the run's: one command, and the file stays.
+    const cmds = printed(refusal);
+    expect(cmds.length, refusal).toBe(1);
+    paste(cmds[0]);
+    expect([listText(), mapText()]).toEqual([list, map]);
+    const copied = json(['copy', 'cmd.deploy', 'cmd.again']);
+    expect(copied.result?.flagged).toEqual(['cmd.again']);
+    expect(json(['run', 'cmd.again']).error?.message).toBe(PLAIN_ASK);
+    expect(ran('deployed')).toBe(false);
+    ok(['rename', 'cmd.deploy', 'cmd.ship']);
+    expect(json(['run', 'cmd.ship']).error?.message).toBe(PLAIN_ASK);
+    expect(ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('a store two levels down that git tracks under two spellings of a directory above it (Pkg/.reverie/_confirm.json merged beside pkg/.reverie): Reverie says it cannot tell which is the store\'s, in the checkout and in a fresh clone, where the disk lists the other; in each, the pair that keeps the path whose printed `git show` is the list brings it back', () => {
+    const top = path.join(root, 'proj');
+    seedProject(path.join(top, 'pkg'));
+    commitAll(top);
+    const before = listText();
+    branchAdding('Pkg/.reverie/_confirm.json', '{}\n', top);
+    ok(['set', 'cmd.more', 'true']);
+    git(['add', '-A'], { cwd: top });
+    git(['commit', '-qm', 'main moves on'], { cwd: top });
+    git(['merge', '-q', '--no-edit', 'other'], { cwd: top });
+    const clone = path.join(root, 'clone');
+    git(['clone', '-q', top, clone], { cwd: root });
+    // The checkout lists `pkg` and holds the branch's text; the clone lists `Pkg` and holds the list.
+    expect(fs.readdirSync(top)).toContain('pkg');
+    expect(fs.readdirSync(clone)).toContain('Pkg');
+    expect(listText()).toBe('{}\n');
+    expect(fs.readFileSync(path.join(clone, 'pkg', '.reverie', '_confirm.json'), 'utf8')).toBe(before);
+
+    for (const [at, bareInGit] of [[top, before], [clone, '{}\n']] as const) {
+      proj = path.join(at, 'pkg');
+      const run = json(['run', 'cmd.test']);
+      expect(run.error?.code, at).toBe('REQUIRES_CONFIRMATION');
+      expect(run.error?.message, at).toMatch(SECOND);
+      expect(ran('tested')).toBe(false);
+      // No order to go by: the path git prints bare from the store, which the pair printed first keeps, is the list in the checkout and the branch's file in the clone.
+      expect(pasted(printed(run.error?.message)[0]), at).toBe(bareInGit);
+      keepTheOneHolding(before, run.error?.message);
+      expect(listText(), at).toBe(before);
+      expect(git(['ls-files'], { cwd: at }).split('\n').filter(f => /_confirm\.json$/i.test(f)), at).toEqual(['pkg/.reverie/_confirm.json']);
+      expect(json(['run', 'cmd.deploy']).error?.message, at).toBe(PLAIN_ASK);
+      expect(ran('deployed')).toBe(false);
+      ok(['run', 'cmd.test']);
+      expect(ran('tested')).toBe(true);
+    }
   }, SLOW_TEST_MS);
 
   it.skipIf(!FOLDS)('a store git ignores, and a merged branch that adds .Reverie/_confirm.json: git writes its text over the list, which no path of the store\'s own is tracked to tell, and the flagged entry does not run unasked', async () => {

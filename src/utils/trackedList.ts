@@ -306,6 +306,7 @@ export function trackedListFinding(storeDir: string): TrackedListFinding | undef
 
 type Second = TrackedListFinding & { kind: 'second' };
 type Missing = TrackedListFinding & { kind: 'missing' };
+type Foreign = TrackedListFinding & { kind: 'foreign' };
 
 /** A path git printed, as a word to paste: a spelling that prints like another (a ligature for two letters) is written out, when no quoting stands in the way. */
 function gitWord(rel: string): string {
@@ -321,6 +322,15 @@ function gitWord(rel: string): string {
  */
 function gitFromStore(f: Where, verb: string, rel: string): string {
   return `git -C ${spelledWord(displayPath(f.named))} ${verb} -- ${gitWord(rel)}`;
+}
+
+/**
+ * `git -C <store> show :<path>` to paste: the text git's index has for
+ * `rel`. `:` with `./` or `../` reads the path from the store, as the
+ * other printed commands do; it names an object, and is no pathspec.
+ */
+function gitShowFromStore(f: Where, rel: string): string {
+  return `git -C ${spelledWord(displayPath(f.named))} show ${spelledWord(`:${rel.startsWith('../') ? rel : `./${rel}`}`)}`;
 }
 
 /** The tracked path as the reader would name it. */
@@ -359,8 +369,7 @@ export function trackedListReason(f: TrackedListFinding): string {
   }
   if (f.kind === 'foreign') {
     const { what, short, lost } = fileWords(f.file);
-    return `git tracks ${shown(f, f.tracked)}, which is ${what} ${here(f, f.file)} on this disk, and does not track ${short} under its own name, so ${short} may hold that path's text, and ${lost} was not relied on `
-      + `(\`${gitFromStore(f, 'rm --cached', f.tracked)}\` takes the path out of git, which leaves the file; ${short} as it was is not in git, so look it over: \`${getBinaryName()} ${f.file === CONFIRM_FILE ? 'confirm' : 'alias'} list\`)`;
+    return `git tracks ${shown(f, f.tracked)}, which is ${what} ${here(f, f.file)} on this disk, and does not track ${short} under its own name, so ${short} may hold that path's text, and ${lost} was not relied on (${foreignWayOut(f)})`;
   }
   const list = here(f, CONFIRM_FILE);
   const unseen = 'so a list that a merge or a checkout replaced or removed would go unseen';
@@ -382,12 +391,17 @@ export function trackedListReason(f: TrackedListFinding): string {
 function secondWayOut(f: Second): string {
   const { short } = fileWords(f.file);
   if (f.keep === undefined) {
+    // Neither is put first as the likely one: which of them this disk
+    // lists is the order git wrote them in a checkout, and a fresh clone
+    // has the other (review of #351).
+    const untold = `which of them is the store's own cannot be told from here, and the one that stays is what ${short} will hold`;
     if (f.tracked.length === 2) {
       const pair = (out: string, kept: string): string => `\`${gitFromStore(f, 'rm --cached', out)}\` then \`${gitFromStore(f, 'checkout', kept)}\``;
-      return `take the one that does not belong out of git, which leaves the file, and write the other back as git has it: ${pair(f.tracked[1], f.tracked[0])}, or ${pair(f.tracked[0], f.tracked[1])}`;
+      return `${untold}: read each as git has it (${f.tracked.map(t => `\`${gitShowFromStore(f, t)}\``).join(', ')}), then take the one that does not belong out of git, which leaves the file, and write the other back as git has it: `
+        + `${pair(f.tracked[1], f.tracked[0])}, or ${pair(f.tracked[0], f.tracked[1])}`;
     }
     const from = `git -C ${spelledWord(displayPath(f.named))}`;
-    return `take all but one out of git, which leaves the file: \`${from} rm --cached -- <path>\`; then \`${from} checkout -- <the path kept>\` writes ${short} as git has it`;
+    return `${untold}: take all but one out of git, which leaves the file: \`${from} rm --cached -- <path>\`; then \`${from} checkout -- <the path kept>\` writes ${short} as git has it`;
   }
   const others = f.tracked.filter(t => t !== f.keep);
   return `take the other out of git, which leaves the file: ${others.map(t => `\`${gitFromStore(f, 'rm --cached', t)}\``).join(', ')}; `
@@ -404,6 +418,31 @@ function secondFile(f: Second): UnreadableFile {
     git: {
       why: `is one file on this disk under ${f.tracked.length} paths that git tracks (${f.tracked.map(t => shown(f, t)).join(' and ')}), and may hold the text of another`,
       fix: `${way.charAt(0).toUpperCase()}${way.slice(1)}.`,
+    },
+  };
+}
+
+/**
+ * The way out of a `foreign` finding, as a clause. Git has no path of the
+ * store's own to write the file back from, so there is one command, and
+ * what the file holds is the reader's to look over.
+ */
+function foreignWayOut(f: Foreign): string {
+  const { short } = fileWords(f.file);
+  return `\`${gitFromStore(f, 'rm --cached', f.tracked)}\` takes the path out of git, which leaves the file; git tracks no path of the store's own to write ${short} back from, so look over what it holds: `
+    + `\`${getBinaryName()} ${f.file === CONFIRM_FILE ? 'confirm' : 'alias'} list\``;
+}
+
+/** A `foreign` finding as a file a write is refused with. */
+function foreignFile(f: Foreign): UnreadableFile {
+  const way = foreignWayOut(f);
+  return {
+    kind: f.file === CONFIRM_FILE ? 'confirm' : 'aliases',
+    path: path.join(f.named, f.file),
+    reason: 'git',
+    git: {
+      why: `is one file on this disk with ${shown(f, f.tracked)}, which git tracks, while git does not track it under its own name, and may hold that path's text`,
+      fix: `${way}.`,
     },
   };
 }
@@ -533,9 +572,12 @@ registerSidecarProbe((sourceId, kinds) => {
  * back the command ran unasked under its new name; made out of an entry
  * file that may hold another branch's text, it took that text to a key
  * git says nothing about. Refused where the run gate would not rely on
- * those files: any path tracked twice, a list or a map git tracks that the
- * disk does not have, and a list that is not on the disk where git gives
- * no answer. Both stores: the flag may be in either list.
+ * those files, for everything the gate asks git about: any path tracked
+ * twice, a list or a map git tracks that the disk does not have, one git
+ * tracks only under a path that is not its own, and a list that is not on
+ * the disk where git gives no answer. One exception: a git that gives no
+ * answer while the files are on the disk refuses nothing. Both stores: the
+ * flag may be in either list.
  *
  * `doing`: `rename 'a'`. `because`: why it needs the files, a clause.
  */
@@ -553,9 +595,30 @@ export function assertStoresAsGitHasThem(doing: string, because: string): void {
       const what = gone.length > 1 ? 'confirmation list and alias map are' : gone[0].kind === 'aliases' ? 'alias map is' : 'confirmation list is';
       throw new StoreUnreadableError(gone, 'write', `Refusing to ${doing} while the ${id} store's ${what} missing (${because})`);
     }
-    const twice = found.filter((f): f is Second => f.kind === 'second');
-    if (twice.length > 0) {
-      throw new StoreUnreadableError(twice.map(secondFile), 'write', `Refusing to ${doing} while git tracks more than one path for a file of the ${id} store (${because})`);
+    // Every other thing the run gate asks for. A list by name here would
+    // go stale with the next kind: a copy made where git tracks the list
+    // only under another path carried no flag (review of #351).
+    const files: UnreadableFile[] = [];
+    let twice = false;
+    for (const f of found) {
+      switch (f.kind) {
+        case 'second':
+          files.push(secondFile(f));
+          twice = true;
+          break;
+        case 'foreign':
+          files.push(foreignFile(f));
+          break;
+        case 'missing': // refused above: the file is not on the disk
+        case 'unanswered': // the exception: the files are on the disk, and git has shown nothing wrong with them
+          break;
+        default:
+          f satisfies never;
+      }
+    }
+    if (files.length > 0) {
+      const how = twice ? `git tracks more than one path for a file of the ${id} store` : `git tracks a file of the ${id} store only under a path that is not its own`;
+      throw new StoreUnreadableError(files, 'write', `Refusing to ${doing} while ${how} (${because})`);
     }
   }
 }
