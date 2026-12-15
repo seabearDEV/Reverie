@@ -3555,7 +3555,7 @@ await check('Known issues: while the global store is refused, reverie_context wi
   }
 });
 
-await check('Runs (#305 F163): a _confirm.json or an _aliases.json that is an empty file (no bytes, or white space only) is refused: every run asks while the list is one, a run that reads the alias map asks while the map is one, a write that would replace the file is refused, and lint fails; the message prints the way out, and pasted it ends the asking; a placeholder of {} is a list that flags nothing; 1.3.0 ran the flagged entry unasked, with no warning', async () => {
+await check('Runs (#305 F163): a _confirm.json or an _aliases.json that is an empty file (no bytes, or white space only) is refused: every run asks while the list is one, a run that reads the alias map asks while the map is one, a write that would replace the file is refused, lint fails, and resolve does not merge a conflict one side of which is one; the message prints the way out, and pasted it ends the asking; a placeholder of {} is a list that flags nothing; 1.3.0 ran the flagged entry unasked, with no warning', async () => {
   for (const [what, text] of [['no bytes', ''], ['white space only', ' \n\t\n']]) {
     const b = box('empty-list');
     const p = b.proj();
@@ -3585,6 +3585,18 @@ await check('Runs (#305 F163): a _confirm.json or an _aliases.json that is an em
     expect(write.ecode === 'STORE_UNREADABLE' && read(list) === text, `${what}, the list, confirm set: ${show(write)}`);
     const lint = b.r(['lint'], { cwd: p });
     expect(lint.code === 1 && /_confirm\.json is an empty file/.test(lint.out + lint.err), `${what}, the list, lint: ${show(lint)}`);
+    // A conflict whose one side is that file: outside a git work tree the markers give the sides.
+    {
+      const c = box('empty-side');
+      const q = path.join(c.dir, 'plain');
+      fs.mkdirSync(path.join(q, '.reverie'), { recursive: true });
+      c.r(['set', 'nf.deploy', `touch ${mark('deploy')}`, '--confirm'], { cwd: q });
+      const sides = `<<<<<<< ours\n${text}=======\n{"nf.test": true}\n>>>>>>> theirs\n`;
+      fs.writeFileSync(store(q, '_confirm.json'), sides);
+      const resolved = c.r(['--json', 'resolve', '_confirm'], { cwd: q });
+      const still = c.r(['--json', 'run', 'nf.deploy'], { cwd: q });
+      expect(resolved.ecode === 'STORE_UNREADABLE' && read(store(q, '_confirm.json')) === sides && still.ecode === 'REQUIRES_CONFIRMATION' && !ran('deploy'), `${what}, a side of a conflict: ${show(resolved)} ${show(still)}`);
+    }
     const said = b.r(['run', 'nf.deploy'], { cwd: p });
     const text1 = said.out + said.err;
     const ways = printedByHand(text1);
@@ -3615,6 +3627,71 @@ await check('Runs (#305 F163): a _confirm.json or an _aliases.json that is an em
     expect(done.code === 0 && read(map).trim() === '{}' && runs.code === 0 && ran('test') && b.r(['lint'], { cwd: p }).code === 0, `${what}, the map reset: ${show(done)} ${show(runs)}`);
     expect(goodMap.includes('dep'), 'the map held the alias');
   }
+});
+
+await check('Runs (#305): while the global alias map cannot be read, a run that reads it alone asks too (with -G in a project, and outside one): where the global store holds an alias and an entry of one name, as 1.3.0 could leave it, the name does not run the entry unasked; --yes runs, and a copy with -G is refused; 1.3.0 ran the entry and said nothing', () => {
+  for (const [what, text] of [['text that is not JSON', '{'], ['no bytes', '']]) {
+    const b = box('global-map-alone');
+    const p = b.proj();
+    const mark = (n) => path.join(b.dir, `${n}.mark`);
+    const ran = (n) => { const there = fs.existsSync(mark(n)); fs.rmSync(mark(n), { force: true }); return there; };
+    const WHY = 'the global alias map cannot be read, so the gate cannot see whether a name is an alias there of an entry that requires confirmation';
+    b.r(['set', '-G', 'ga.dep', `touch ${mark('dep')}`, '--confirm']);
+    b.r(['set', '-G', 'ga.plain', `touch ${mark('plain')}`]);
+    b.r(['set', '-G', 'gy', `touch ${mark('entry')}`]);
+    const map = path.join(b.data, 'store', '_aliases.json');
+    // An alias and an entry of one name in one store: 1.4.0 refuses to make it, so it is written as 1.3.0 left it.
+    fs.writeFileSync(map, '{"gy": "ga.dep"}\n');
+    const healthy = b.r(['--json', 'run', 'gy']);
+    expect(healthy.ecode === 'REQUIRES_CONFIRMATION' && !ran('entry') && !ran('dep'), `${what}, the map healthy: ${show(healthy)}`);
+
+    fs.writeFileSync(map, text);
+    if (OLD) {
+      const old = b.o(['run', 'gy']);
+      expect(old.code === 0 && ran('entry') && !/warning|_aliases\.json/.test(old.out + old.err), `${what}, 1.3.0: ${show(old)}`);
+    }
+    for (const [where, args, cwd] of [['outside a project', ['run', 'gy'], b.dir], ['with -G in a project', ['run', '-G', 'gy'], p], ['another name, outside', ['run', 'ga.plain'], b.dir]]) {
+      const run = b.r(['--json', ...args], { cwd });
+      expect(run.ecode === 'REQUIRES_CONFIRMATION' && run.json.error.message.includes(WHY) && !ran('entry') && !ran('dep') && !ran('plain'), `${what}, ${where}: ${show(run)}`);
+    }
+    const copy = b.r(['--json', 'copy', '-G', 'ga.plain', 'ga.copy']);
+    expect(copy.ecode === 'STORE_UNREADABLE' && !fs.existsSync(path.join(b.data, 'store', 'ga.copy.json')), `${what}, the copy: ${show(copy)}`);
+    const yes = b.r(['run', 'ga.plain', '--yes']);
+    expect(yes.code === 0 && ran('plain'), `${what}, --yes: ${show(yes)}`);
+    // The way out the message prints, typed where there is no terminal.
+    const said = b.r(['run', 'ga.plain']);
+    const reset = /`\S+ (data reset aliases -G)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)/.exec(said.out + said.err);
+    expect(reset, `${what}, its message: ${show(said)}`);
+    const done = b.r([...reset[1].split(' '), reset[2]]);
+    const runs = b.r(['run', 'ga.plain']);
+    expect(done.code === 0 && read(map).trim() === '{}' && runs.code === 0 && ran('plain'), `${what}, the map reset: ${show(done)} ${show(runs)}`);
+  }
+});
+
+await check('Known issues: a legacy data directory whose confirm.json or aliases.json is an empty file is migrated as holding no flag or no alias, as 1.3.0 read it; the store it becomes gets {}', () => {
+  const b = box('known-legacy-empty');
+  const mark = path.join(b.dir, 'ran-known-legacy-empty');
+  /** A data directory from before the store directory, its list and its alias file cut to no bytes. */
+  const legacy = (name) => {
+    const d = path.join(b.dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'entries.json'), JSON.stringify({ lg: { cmd: `touch ${mark}` } }));
+    fs.writeFileSync(path.join(d, 'aliases.json'), '');
+    fs.writeFileSync(path.join(d, 'confirm.json'), '');
+    return d;
+  };
+  if (OLD) {
+    const old = b.o(['run', '-G', 'lg.cmd'], { env: { RVR_DATA_DIR: legacy('old-data') } });
+    expect(old.code === 0 && fs.existsSync(mark), `1.3.0 did not run the entry of a legacy store with an empty list: ${show(old)}`);
+    fs.rmSync(mark);
+  }
+  const d = legacy('new-data');
+  const r = b.r(['run', '-G', 'lg.cmd'], { env: { RVR_DATA_DIR: d } });
+  expect(r.code === 0 && fs.existsSync(mark) && !/warning/.test(r.out + r.err), `the migrated entry: ${show(r)}`);
+  for (const f of ['_confirm.json', '_aliases.json']) {
+    expect(read(path.join(d, 'store', f)).trim() === '{}', `the migrated ${f}: ${JSON.stringify(read(path.join(d, 'store', f)))}`);
+  }
+  expect(b.r(['lint', '-G'], { env: { RVR_DATA_DIR: d } }).code === 0, 'lint of the migrated store fails');
 });
 
 await check('Known issues: where there is no terminal, data reset and data import without --force print what they would do, do nothing and exit 0 (--json: ok true), as in 1.3.0; the message for an alias map that is not valid names data reset aliases and says to add --force, and typed so it ends the asking', () => {
