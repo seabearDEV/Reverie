@@ -496,12 +496,27 @@ function inGlobalStore(f: UnreadableFile): boolean {
   }
 }
 
-/** The command that removes the invalid file `f` through the store. */
+/**
+ * The command that removes the invalid file `f` through the store.
+ * `data reset` asks before it resets, and where there is no terminal to
+ * answer at it resets nothing and exits 0: the hint says what to add there
+ * (the review of #353, owner decision 2026-12-14), since for a copy refused
+ * for an alias map this is the one way out the refusal prints. sharedHints
+ * says the same of it: that function states the fix once for several files,
+ * and is printed on the front page and, in text, as the last line of the
+ * warning for two or more files. The first fix round left it out (found by
+ * the author and by the round's confirmation pass). There the reset stands
+ * beside `rm --exact`, which needs nothing added where there is no terminal
+ * (it removes the file at once there; at a terminal it asks), so the
+ * sentence names the reset.
+ */
+const NO_TERMINAL = 'where there is no terminal to answer at, add `--force`';
+
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
   if (f.kind === 'entry') return `\`${rmCommand(g, f.key ?? path.basename(f.path, '.json'))}\``;
-  return `\`${bin} data reset aliases${g}\`, which empties it`;
+  return `\`${bin} data reset aliases${g}\`, which empties it (it asks first; ${NO_TERMINAL})`;
 }
 
 /**
@@ -531,7 +546,7 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
     ['parse', 'Not a valid store file', withConfirmList('parse',
-      restoreHint(`Restore ${each('parse')}`, `\`${rmAnyCommand('')}\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store)`))],
+      restoreHint(`Restore ${each('parse')}`, `\`${rmAnyCommand('')}\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store; the reset asks first: ${NO_TERMINAL})`))],
     ['read', 'Not a regular file', withConfirmList('read', readHint(`Replace ${each('read')}`, 'it'))],
     // #305 F152: each such file has its own listed name to rename from.
     ['name', 'Listed under another name', files.filter(f => f.reason === 'name').map(f => nameHint(f, true)).join(' ')],
@@ -1048,6 +1063,30 @@ export function unreadableAliasMap(sourceId: string): UnreadableFile | undefined
   if (!source) return undefined;
   source.refresh?.();
   return source.list().find(f => f.kind === 'aliases');
+}
+
+/**
+ * #305 F160, the third fix round of #353 (owner decision 2026-12-14): is `f`
+ * the project's own alias map, not read for what the file is or holds? That
+ * is the one reason a run asks for an alias map that no run asked for before
+ * F160. A run gate that would ask for it alone still asks git about the
+ * stores first, as it did before F160 (confirmListInGitReasons), and names
+ * what git shows before the map, at a terminal as well as where there is
+ * none: a second tracked spelling of the map, or a list git tracks that the
+ * disk has not, has its own way out, and the reset the map's hint names is
+ * refused while git shows the first. A map listed under another name (F152)
+ * and the global map (#303) made a run ask before F160, and a run that asks
+ * for one of them is not asked of git, as before.
+ *
+ * One state is not as before (the confirmation pass on the third round,
+ * 2.2): with the global map unreadable as well as the project's. The reason
+ * a gate carries is that of the first map the lookup meets, the project's,
+ * so that run is asked of git too. Before F160 it asked for the global map,
+ * and git was not asked. What git shows there is true and its way out
+ * works, so it is named.
+ */
+export function ownAliasMapUnread(f: UnreadableFile | undefined): boolean {
+  return f !== undefined && f.reason !== 'name' && unreadableAliasMap('project')?.path === f.path;
 }
 
 /**

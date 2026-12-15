@@ -2355,6 +2355,60 @@ await check('Runs (#305): a store git ignores, the limits: a merged branch that 
   }
 });
 
+await check('Runs (#305): while a project\'s alias map cannot be read (a merge conflict in it, or text that is not JSON), a run by a name it held asks and runs neither the flagged entry nor the global entry of that name, and so does a run of another name; --yes runs, run -G goes on, and a copy by the name is refused; over MCP the same; the map restored, nothing asks that did not before; 1.3.0 ran the global entry and said nothing; a map of no bytes is not this: it is read as an empty map and the run by the name runs the global entry unasked, as in 1.3.0 (F163)', async () => {
+  const b = box('project-alias-map-unreadable');
+  const p = b.proj();
+  const mark = (n) => path.join(b.dir, `${n}.mark`);
+  const ran = (n) => { const there = fs.existsSync(mark(n)); fs.rmSync(mark(n), { force: true }); return there; };
+  b.r(['set', 'nf.deploy', `touch ${mark('deploy')}`, '--confirm'], { cwd: p });
+  b.r(['set', 'nf.test', `touch ${mark('test')}`], { cwd: p });
+  b.r(['alias', 'set', 'dep', 'nf.deploy'], { cwd: p });
+  b.r(['set', '-G', 'dep', `touch ${mark('global')}`]);
+  const map = store(p, '_aliases.json');
+  const good = read(map);
+  const asAlias = b.r(['--json', 'run', 'dep'], { cwd: p });
+  expect(asAlias.ecode === 'REQUIRES_CONFIRMATION' && !asAlias.json.error.message.includes('alias map') && !ran('deploy') && !ran('global'), `the alias, its map read: ${show(asAlias)}`);
+
+  for (const [what, text] of [['a merge conflict', `<<<<<<< ours\n${good}=======\n{}\n>>>>>>> theirs\n`], ['text that is not JSON', 'not json\n']]) {
+    fs.writeFileSync(map, text);
+    const run = b.r(['--json', 'run', 'dep'], { cwd: p });
+    expect(run.ecode === 'REQUIRES_CONFIRMATION' && run.json.error.message.includes('the project\'s alias map cannot be read') && !ran('deploy') && !ran('global'), `${what}, run by the name: ${show(run)}`);
+    const other = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+    expect(other.ecode === 'REQUIRES_CONFIRMATION' && !ran('test'), `${what}, run of another name: ${show(other)}`);
+    const yes = b.r(['--json', 'run', 'nf.test', '--yes'], { cwd: p });
+    expect(yes.code === 0 && ran('test'), `${what}, --yes: ${show(yes)}`);
+    const global = b.r(['--json', 'run', '-G', 'dep'], { cwd: p });
+    expect(global.code === 0 && ran('global'), `${what}, run -G: ${show(global)}`);
+    const copy = b.r(['--json', 'copy', 'dep', 'nf.copy'], { cwd: p });
+    expect(copy.ecode === 'STORE_UNREADABLE' && !fs.existsSync(store(p, 'nf.copy.json')), `${what}, copy by the name: ${show(copy)}`);
+    const s = mcp(p, b.env);
+    try {
+      const over = await s.call('reverie_run', { key: 'dep' });
+      expect(over.text.includes('confirm_token') && /the project's alias map cannot be read/i.test(over.text) && !ran('deploy') && !ran('global'), `${what}, reverie_run: ${over.text.slice(0, 300)}`);
+    } finally { s.close(); }
+    if (OLD) {
+      const old = b.o(['run', 'dep'], { cwd: p });
+      expect(old.code === 0 && ran('global') && !/_aliases\.json|aliases are being read/.test(old.out + old.err), `${what}, 1.3.0: ${show(old)}`);
+    }
+  }
+
+  // F163: a file of no bytes, or of white space only, is taken for an empty map.
+  for (const [what, text] of [['no bytes', ''], ['one newline', '\n']]) {
+    fs.writeFileSync(map, text);
+    const blank = b.r(['--json', 'run', 'dep'], { cwd: p });
+    expect(blank.code === 0 && ran('global') && !ran('deploy') && (blank.json?.warnings ?? []).length === 0, `a map of ${what}: ${show(blank)}`);
+    if (OLD) {
+      const old = b.o(['run', 'dep'], { cwd: p });
+      expect(old.code === 0 && ran('global') && !ran('deploy'), `a map of ${what}, 1.3.0: ${show(old)}`);
+    }
+  }
+
+  fs.writeFileSync(map, good);
+  const again = b.r(['--json', 'run', 'dep'], { cwd: p });
+  const plain = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+  expect(again.ecode === 'REQUIRES_CONFIRMATION' && !again.json.error.message.includes('alias map') && plain.code === 0 && ran('test') && !ran('global'), `the map restored: ${show(again)} ${show(plain)}`);
+});
+
 /** A branch `other` of the repository at `top`, made in git alone: HEAD's tree with `files` (path from the top: text) and `links` (path: target) added. */
 function branchOf(top, files, links = {}) {
   const env = { ...process.env, GIT_INDEX_FILE: path.join(top, '.git', 'other-index') };
@@ -3498,6 +3552,131 @@ await check('Known issues: while the global store is refused, reverie_context wi
     expect(!project.isError && !/The global store is not available/.test(project.text) && project.text.includes('pg.k'), `scope project: ${project.text.slice(0, 300)}`);
   } finally {
     s.close();
+  }
+});
+
+await check('Known issues: where there is no terminal, data reset and data import without --force print what they would do, do nothing and exit 0 (--json: ok true), as in 1.3.0; the message for an alias map that is not valid names data reset aliases and says to add --force, and typed so it ends the asking', () => {
+  const FORCE = '`, which empties it (it asks first; where there is no terminal to answer at, add `--force`)';
+  for (const by of OLD ? ['r', 'o'] : ['r']) {
+    const b = box(`no-terminal-${by}`);
+    const p = b.proj('p', by);
+    const run = (args) => b[by](args, { cwd: p });
+    const mark = path.join(b.dir, 'ran.mark');
+    run(['set', 'kn.a', 'one']);
+    run(['set', 'kn.run', `touch ${mark}`]);
+    run(['alias', 'set', 'ka', 'kn.a']);
+    const map = store(p, '_aliases.json');
+    const good = read(map);
+    expect(Object.keys(JSON.parse(good)).includes('ka'), `${by}: the alias was not set: ${good}`);
+    // The reset.
+    const plain = run(['data', 'reset', 'aliases']);
+    expect(plain.code === 0 && /This will reset your aliases to an empty state/.test(plain.out + plain.err) && read(map) === good, `${by}, data reset aliases: ${show(plain)}`);
+    const js = run(['--json', 'data', 'reset', 'aliases']);
+    expect(js.code === 0 && js.json?.ok === true && read(map) === good, `${by}, --json data reset aliases: ${show(js)}`);
+    // The import.
+    const file = path.join(b.dir, 'exported.json');
+    const out = run(['data', 'export', 'entries', '-o', file]);
+    expect(out.code === 0 && fs.existsSync(file), `${by}, export: ${show(out)}`);
+    run(['set', 'kn.a', 'two', '-f']);
+    const imp = run(['data', 'import', 'entries', file]);
+    expect(imp.code === 0 && /This will replace your entries file/.test(imp.out + imp.err) && run(['get', 'kn.a', '-p']).out.trim() === 'two', `${by}, data import: ${show(imp)}`);
+    const impJs = run(['--json', 'data', 'import', 'entries', file]);
+    expect(impJs.code === 0 && impJs.json?.ok === true && run(['get', 'kn.a', '-p']).out.trim() === 'two', `${by}, --json data import: ${show(impJs)}`);
+    // With --force each does it.
+    const forced = run(['data', 'import', 'entries', file, '--force']);
+    expect(forced.code === 0 && run(['get', 'kn.a', '-p']).out.trim() === 'one', `${by}, data import --force: ${show(forced)}`);
+    if (by === 'o') continue;
+    // The message that names the reset as its way out.
+    fs.writeFileSync(map, 'not json\n');
+    const asked = b.r(['run', 'kn.run'], { cwd: p });
+    expect(asked.code === 1 && !fs.existsSync(mark) && (asked.out + asked.err).includes(`data reset aliases${FORCE}`), `the warning beside the run's question: ${show(asked)}`);
+    const page = b.r(['context', '-p'], { cwd: p });
+    expect(page.code === 0 && page.out.includes('data reset aliases` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add `--force`)'), `the front page: ${show(page)}`);
+    const copy = b.r(['--json', 'copy', 'kn.a', 'kn.b'], { cwd: p });
+    const printed = /or remove it: `\S+ (data reset aliases)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)\. Then retry\.$/.exec(copy.json?.error?.message ?? '');
+    expect(copy.ecode === 'STORE_UNREADABLE' && printed, `the copy's refusal: ${show(copy)}`);
+    const unforced = b.r(printed[1].split(' '), { cwd: p });
+    expect(unforced.code === 0 && read(map) === 'not json\n' && b.r(['--json', 'copy', 'kn.a', 'kn.b'], { cwd: p }).ecode === 'STORE_UNREADABLE', `the printed command without the flag: ${show(unforced)}`);
+    const reset = b.r([...printed[1].split(' '), printed[2]], { cwd: p });
+    const after = b.r(['--json', 'copy', 'kn.a', 'kn.b'], { cwd: p });
+    const runs = b.r(['--json', 'run', 'kn.run'], { cwd: p });
+    expect(reset.code === 0 && read(map).trim() === '{}' && after.code === 0 && runs.code === 0 && fs.existsSync(mark), `with the flag: ${show(reset)} ${show(after)} ${show(runs)}`);
+  }
+});
+
+await check('Known issues: for an alias map that is a directory, a symbolic link or a file without read permission, in a git work tree: deleted by hand as the message offers, the map is not on the disk and the next run asks for that; that message\'s own way out ends it (git checkout where git tracks the map, an empty map where git ignores the store); where git itself tracks a symbolic link there, the checkout writes the link back and the message\'s second way ends it', () => {
+  const root = process.getuid?.() === 0;
+  const states = [
+    ['a directory', (map) => { fs.rmSync(map); fs.mkdirSync(map); }, (map) => fs.rmdirSync(map)],
+    ['a symbolic link', (map) => { fs.rmSync(map); fs.symlinkSync('nowhere.json', map); }, (map) => fs.rmSync(map)],
+    ...(root ? [] : [['a file without read permission', (map) => fs.chmodSync(map, 0o000), (map) => fs.rmSync(map)]]),
+  ];
+  for (const tracked of [true, false]) {
+    for (const [what, make, deleteByHand] of states) {
+      const b = box(`map-deleted-by-hand-${tracked ? 'tracked' : 'ignored'}`);
+      const p = b.proj();
+      const mark = path.join(b.dir, 'ran.mark');
+      const ran = () => { const there = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return there; };
+      b.r(['set', 'kn.t', `touch ${mark}`], { cwd: p });
+      b.r(['alias', 'set', 'kt', 'kn.t'], { cwd: p });
+      if (tracked) git(p, 'add', '-f', '.reverie');
+      else { fs.writeFileSync(path.join(p, '.gitignore'), '.reverie/\n.reverie.backups/\n'); git(p, 'add', '.gitignore'); }
+      git(p, 'commit', '-qm', 'base');
+      expect(git(p, 'ls-files').includes('.reverie/_aliases.json') === tracked, `${what}: the store is ${tracked ? 'not ' : ''}tracked: ${git(p, 'ls-files')}`);
+      const map = store(p, '_aliases.json');
+      const where = `${what}, the store ${tracked ? 'tracked' : 'ignored'}`;
+      const healthy = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+      expect(healthy.code === 0 && ran(), `${where}, before: ${show(healthy)}`);
+
+      make(map);
+      const first = b.r(['run', 'kn.t'], { cwd: p });
+      expect(first.code === 1 && !ran() && /the project's alias map cannot be read/.test(first.out + first.err) && /with a regular file, or delete it by hand/.test(first.out + first.err), `${where}: ${show(first)}`);
+      deleteByHand(map);
+      const second = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+      const message = second.json?.error?.message ?? '';
+      expect(second.ecode === 'REQUIRES_CONFIRMATION' && !ran() && (tracked ? /git tracks the alias map/.test(message) : /is not on this disk/.test(message)), `${where}, deleted by hand: ${show(second)}`);
+      const copy = b.r(['--json', 'copy', 'kn.t', 'kn.u'], { cwd: p });
+      expect(copy.ecode === 'STORE_UNREADABLE' && !fs.existsSync(store(p, 'kn.u.json')), `${where}, deleted by hand, the copy: ${show(copy)}`);
+      // Where git tracks the map the message prints the checkout first, and a second way for a map meant to be gone.
+      const way = tracked ? printedGit(message).find((c) => / checkout -- /.test(c)) : printedByHand(message)[0];
+      expect(way && (tracked || printedByHand(message).length === 1), `${where}: no way out in the second message: ${message}`);
+      paste(way, p);
+      const third = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+      expect(third.code === 0 && ran(), `${where}, after \`${way}\`: ${show(third)}`);
+    }
+  }
+
+  // The confirmation pass on #353, 1.2: git itself tracks a link at the map's path, as a clone can ship one.
+  {
+    const b = box('map-deleted-by-hand-tracked-link');
+    const p = b.proj();
+    const mark = path.join(b.dir, 'ran.mark');
+    const ran = () => { const there = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return there; };
+    b.r(['set', 'kn.t', `touch ${mark}`], { cwd: p });
+    b.r(['alias', 'set', 'kt', 'kn.t'], { cwd: p });
+    const map = store(p, '_aliases.json');
+    const link = () => fs.lstatSync(map, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+    fs.rmSync(map); fs.symlinkSync('nowhere.json', map);
+    git(p, 'add', '-f', '.reverie');
+    git(p, 'commit', '-qm', 'base');
+    expect(/^120000 /.test(git(p, 'ls-files', '-s', '--', '.reverie/_aliases.json')), `git does not track a link: ${git(p, 'ls-files', '-s')}`);
+    const first = b.r(['run', 'kn.t'], { cwd: p });
+    expect(first.code === 1 && !ran() && /with a regular file, or delete it by hand/.test(first.out + first.err), `a tracked link: ${show(first)}`);
+    fs.rmSync(map);
+    const second = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+    const message = second.json?.error?.message ?? '';
+    expect(second.ecode === 'REQUIRES_CONFIRMATION' && !ran() && /git tracks the alias map/.test(message), `a tracked link, deleted by hand: ${show(second)}`);
+    const [checkout, outOfGit] = printedGit(message);
+    const [empty] = printedByHand(message);
+    expect(/ checkout -- /.test(checkout ?? '') && / rm --cached -- /.test(outOfGit ?? '') && empty, `a tracked link: the two ways: ${message}`);
+    paste(checkout, p);
+    const again = b.r(['run', 'kn.t'], { cwd: p });
+    expect(link() && again.code === 1 && !ran() && /with a regular file, or delete it by hand/.test(again.out + again.err), `a tracked link, after \`${checkout}\`: ${show(again)}`);
+    fs.rmSync(map);
+    paste(outOfGit, p);
+    paste(empty, p);
+    const last = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+    expect(!link() && last.code === 0 && ran(), `a tracked link, after the second way: ${show(last)}`);
   }
 });
 

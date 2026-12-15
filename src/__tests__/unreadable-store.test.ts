@@ -537,7 +537,7 @@ describe('messages', () => {
   it('the fix for an invalid file names the command that removes it: rm for an entry, data reset for the alias map', () => {
     const bin = getBinaryName();
     expect(resolutionHint({ ...aliases, reason: 'parse' })).toBe(
-      `Restore ${aliases.path} from version control or a backup, or remove it: \`${bin} data reset aliases\`, which empties it.`,
+      `Restore ${aliases.path} from version control or a backup, or remove it: \`${bin} data reset aliases\`, which empties it (it asks first; where there is no terminal to answer at, add \`--force\`).`,
     );
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     expect(resolutionHint(truncated)).toBe(
@@ -569,7 +569,7 @@ describe('messages', () => {
 
   it('a mixed set gets both fixes, each labelled', () => {
     const bin = getBinaryName();
-    const removeEach = `\`${bin} rm --exact <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store)`;
+    const removeEach = `\`${bin} rm --exact <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add \`--force\`)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
     fs.mkdirSync(path.join(dir, '.git'));

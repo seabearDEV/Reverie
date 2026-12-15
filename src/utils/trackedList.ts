@@ -854,7 +854,8 @@ export function assertStoresAsGitHasThem(doing: string, because: string): void {
  * of a store that the store does not read; none when git shows nothing,
  * when no store is in a work tree, and when no store is registered (a
  * suite that mocks the store). Starts git: called only for a run that
- * would otherwise go unasked.
+ * would otherwise go unasked, or that asks for the project's own alias map
+ * alone (#305 F160: unreadable.ts, ownAliasMapUnread).
  */
 export function confirmListInGitReasons(): string[] {
   const reasons: string[] = [];

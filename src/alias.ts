@@ -49,13 +49,19 @@ export function nameView(): NameView {
  * was read, so a name it holds for a flagged entry asked; not read, the
  * name is looked up as an entry, and one of that name in the other store
  * ran unasked. No name typed can be told from an alias there, so every run
- * that reads the map asks. A map that does not parse under its own name
- * makes a run ask only by the rule above: no version read one.
+ * that reads the map asks.
+ *
+ * #305 F160 (owner decision, 2026-12-14): and the project's alias map,
+ * whatever keeps it from being read. A map that does not parse (a merge
+ * conflict in it) holds names no lookup sees, and one of them that is an
+ * entry in the global store ran unasked, where the day before it was an
+ * alias of a flagged entry. So every run that reads the project's map asks
+ * until it can be read, as the rule for the global map has it.
  */
 export function unreadableGlobalAliasesFor(ctx: NameContext): UnreadableFile | undefined {
   for (const store of aliasStoresSeen(nameView(), ctx)) {
     const map = unreadableAliasMap(store);
-    if (map?.reason === 'name') return map;
+    if (map !== undefined && (store === 'project' || map.reason === 'name')) return map;
   }
   if (!readsProjectAliases(ctx) || !hasProjectStore()) return undefined;
   return unreadableAliasMap('global');
@@ -65,6 +71,9 @@ export function unreadableGlobalAliasesFor(ctx: NameContext): UnreadableFile | u
 export function unreadableGlobalAliasesReason(f: UnreadableFile): string {
   if (f.reason === 'name') {
     return `an alias map is not read while its directory lists it under another name, so the gate cannot see whether a name is an alias there of an entry that requires confirmation (${describeUnreadable(f)})`;
+  }
+  if (unreadableAliasMap('project')?.path === f.path) {
+    return `the project's alias map cannot be read, so the gate cannot see whether a name is an alias there of an entry that requires confirmation (${describeUnreadable(f)})`;
   }
   return `the global alias map cannot be read, so the gate cannot see whether a project alias stands in front of a global alias to an entry that requires confirmation (${describeUnreadable(f)})`;
 }
