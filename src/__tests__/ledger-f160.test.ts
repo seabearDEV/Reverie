@@ -180,9 +180,9 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
 
   // The review of #353 (1): the one way out the refusal prints, `data reset
   // aliases`, asks before it resets, and where there is no terminal to answer
-  // at it resets nothing and exits 0: the retried copy was refused again, and
-  // nothing printed named `--force`. The message now does (owner decision
-  // 2026-12-14); the reset itself is as it was (a Known issue of 1.4.0).
+  // at it resets nothing: the retried copy was refused again, and nothing
+  // printed named `--force`. The message now does (owner decision 2026-12-14),
+  // and so does the reset itself, which refuses there (known-issues.test.ts).
   it('the way out the refusal and the warning print, typed as printed where there is no terminal, ends it', () => {
     fs.writeFileSync(aliasMap(), NOT_JSON);
     const copy = json(['copy', 'cmd.test', 'c.x']);
