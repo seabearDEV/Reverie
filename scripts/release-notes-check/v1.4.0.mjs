@@ -2355,7 +2355,7 @@ await check('Runs (#305): a store git ignores, the limits: a merged branch that 
   }
 });
 
-await check('Runs (#305): while a project\'s alias map cannot be read (a merge conflict in it, or text that is not JSON), a run by a name it held asks and runs neither the flagged entry nor the global entry of that name, and so does a run of another name; --yes runs, run -G goes on, and a copy by the name is refused; over MCP the same; the map restored, nothing asks that did not before; 1.3.0 ran the global entry and said nothing; a map of no bytes is not this: it is read as an empty map and the run by the name runs the global entry unasked, as in 1.3.0 (F163)', async () => {
+await check('Runs (#305): while a project\'s alias map cannot be read (a merge conflict in it, or text that is not JSON), a run by a name it held asks and runs neither the flagged entry nor the global entry of that name, and so does a run of another name; --yes runs, run -G goes on, and a copy by the name is refused; over MCP the same; the map restored, nothing asks that did not before; 1.3.0 ran the global entry and said nothing; a map that is an empty file (no bytes, or one newline) is such a map too, where 1.3.0 ran the global entry (F163)', async () => {
   const b = box('project-alias-map-unreadable');
   const p = b.proj();
   const mark = (n) => path.join(b.dir, `${n}.mark`);
@@ -2392,11 +2392,11 @@ await check('Runs (#305): while a project\'s alias map cannot be read (a merge c
     }
   }
 
-  // F163: a file of no bytes, or of white space only, is taken for an empty map.
+  // F163: a file of no bytes, or of white space only, was taken for an empty map.
   for (const [what, text] of [['no bytes', ''], ['one newline', '\n']]) {
     fs.writeFileSync(map, text);
     const blank = b.r(['--json', 'run', 'dep'], { cwd: p });
-    expect(blank.code === 0 && ran('global') && !ran('deploy') && (blank.json?.warnings ?? []).length === 0, `a map of ${what}: ${show(blank)}`);
+    expect(blank.ecode === 'REQUIRES_CONFIRMATION' && blank.json.error.message.includes('the project\'s alias map cannot be read') && blank.json.error.message.includes('is an empty file') && !ran('global') && !ran('deploy'), `a map of ${what}: ${show(blank)}`);
     if (OLD) {
       const old = b.o(['run', 'dep'], { cwd: p });
       expect(old.code === 0 && ran('global') && !ran('deploy'), `a map of ${what}, 1.3.0: ${show(old)}`);
@@ -3552,6 +3552,68 @@ await check('Known issues: while the global store is refused, reverie_context wi
     expect(!project.isError && !/The global store is not available/.test(project.text) && project.text.includes('pg.k'), `scope project: ${project.text.slice(0, 300)}`);
   } finally {
     s.close();
+  }
+});
+
+await check('Runs (#305 F163): a _confirm.json or an _aliases.json that is an empty file (no bytes, or white space only) is refused: every run asks while the list is one, a run that reads the alias map asks while the map is one, a write that would replace the file is refused, and lint fails; the message prints the way out, and pasted it ends the asking; a placeholder of {} is a list that flags nothing; 1.3.0 ran the flagged entry unasked, with no warning', async () => {
+  for (const [what, text] of [['no bytes', ''], ['white space only', ' \n\t\n']]) {
+    const b = box('empty-list');
+    const p = b.proj();
+    const mark = (n) => path.join(b.dir, `${n}.mark`);
+    const ran = (n) => { const there = fs.existsSync(mark(n)); fs.rmSync(mark(n), { force: true }); return there; };
+    b.r(['set', 'nf.deploy', `touch ${mark('deploy')}`, '--confirm'], { cwd: p });
+    b.r(['set', 'nf.test', `touch ${mark('test')}`], { cwd: p });
+    b.r(['alias', 'set', 'dep', 'nf.deploy'], { cwd: p });
+    const list = store(p, '_confirm.json');
+    const map = store(p, '_aliases.json');
+    const goodMap = read(map);
+    expect(b.r(['lint'], { cwd: p }).code === 0, `${what}: lint fails before anything is cut`);
+    const before = b.r(['--json', 'run', 'nf.deploy'], { cwd: p });
+    expect(before.ecode === 'REQUIRES_CONFIRMATION' && !ran('deploy'), `${what}, the day before: ${show(before)}`);
+
+    // The list.
+    fs.writeFileSync(list, text);
+    if (OLD) {
+      const old = b.o(['run', 'nf.deploy'], { cwd: p });
+      expect(old.code === 0 && ran('deploy') && !/warning|_confirm\.json/.test(old.out + old.err), `${what}, the list, 1.3.0: ${show(old)}`);
+    }
+    const flagged = b.r(['--json', 'run', 'nf.deploy'], { cwd: p });
+    expect(flagged.ecode === 'REQUIRES_CONFIRMATION' && !ran('deploy'), `${what}, the list, the entry it flagged: ${show(flagged)}`);
+    const other = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+    expect(other.ecode === 'REQUIRES_CONFIRMATION' && !ran('test'), `${what}, the list, another entry: ${show(other)}`);
+    const write = b.r(['--json', 'confirm', 'set', 'nf.test'], { cwd: p });
+    expect(write.ecode === 'STORE_UNREADABLE' && read(list) === text, `${what}, the list, confirm set: ${show(write)}`);
+    const lint = b.r(['lint'], { cwd: p });
+    expect(lint.code === 1 && /_confirm\.json is an empty file/.test(lint.out + lint.err), `${what}, the list, lint: ${show(lint)}`);
+    const said = b.r(['run', 'nf.deploy'], { cwd: p });
+    const text1 = said.out + said.err;
+    const ways = printedByHand(text1);
+    expect(/Restore \S*_confirm\.json from version control or a backup copy of it/.test(text1) && ways.length === 1 && ways[0] === "printf '{}\\n' > .reverie/_confirm.json", `${what}, the list, its message: ${text1.slice(0, 900)}`);
+    paste(ways[0], p);
+    // {}: a list that flags nothing. Nothing asks, nothing warns, lint passes.
+    const after = b.r(['run', 'nf.deploy'], { cwd: p });
+    const plain = b.r(['run', 'nf.test'], { cwd: p });
+    expect(after.code === 0 && ran('deploy') && plain.code === 0 && ran('test') && !/warning/.test(after.out + after.err + plain.out + plain.err) && b.r(['lint'], { cwd: p }).code === 0, `${what}, the list made {}: ${show(after)} ${show(plain)}`);
+
+    // The alias map: a name it held is an entry's name in the global store.
+    b.r(['set', '-G', 'dep', `touch ${mark('global')}`]);
+    fs.writeFileSync(map, text);
+    if (OLD) {
+      const old = b.o(['run', 'dep'], { cwd: p });
+      expect(old.code === 0 && ran('global') && !ran('deploy'), `${what}, the map, 1.3.0: ${show(old)}`);
+    }
+    const byName = b.r(['--json', 'run', 'dep'], { cwd: p });
+    expect(byName.ecode === 'REQUIRES_CONFIRMATION' && byName.json.error.message.includes('the project\'s alias map cannot be read') && !ran('global') && !ran('deploy'), `${what}, the map, run by the name: ${show(byName)}`);
+    const set = b.r(['--json', 'alias', 'set', 'other', 'nf.test'], { cwd: p });
+    expect(set.ecode === 'STORE_UNREADABLE' && read(map) === text, `${what}, the map, alias set: ${show(set)}`);
+    const mapLint = b.r(['lint'], { cwd: p });
+    expect(mapLint.code === 1 && /_aliases\.json is an empty file/.test(mapLint.out + mapLint.err), `${what}, the map, lint: ${show(mapLint)}`);
+    const reset = /`\S+ (data reset aliases)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)/.exec(set.json.error.message);
+    expect(reset, `${what}, the map, its message: ${set.json.error.message}`);
+    const done = b.r([...reset[1].split(' '), reset[2]], { cwd: p });
+    const runs = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+    expect(done.code === 0 && read(map).trim() === '{}' && runs.code === 0 && ran('test') && b.r(['lint'], { cwd: p }).code === 0, `${what}, the map reset: ${show(done)} ${show(runs)}`);
+    expect(goodMap.includes('dep'), 'the map held the alias');
   }
 });
 
