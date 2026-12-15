@@ -195,6 +195,8 @@ describe('L10 (#303 item 3): a running MCP server sees _aliases.json rewritten i
   }, SLOW_TEST_MS);
 });
 
+const ALONE = 'the global alias map cannot be read, so the gate cannot see whether a name is an alias there of an entry that requires confirmation';
+
 describe('L8 (#303 item 1): while the global alias map cannot be read, a run that reads project aliases asks', () => {
   beforeEach(() => {
     ok(['set', 'p.only', logs('P-ONLY')]);
@@ -237,20 +239,29 @@ describe('L8 (#303 item 1): while the global alias map cannot be read, a run tha
     expect(ran()).toEqual(['P-ONLY']);
   });
 
-  it.each(breakers)('%s: a -G run reads no project alias, and does not ask', (_label, breakIt) => {
+  // The review of #354, 1.2 (owner decision 2026-12-14): a run that reads
+  // only the global map asks too, for its own reason. Until then these two
+  // rows said it did not ask.
+  it.each(breakers)('%s: a -G run reads no project alias, and asks for the global map itself', (_label, breakIt) => {
     breakIt();
-    expect(json(['run', '-G', 'g.plain']).ok).toBe(true);
-    expect(json(['run', '-G', '--chain', 'gch']).ok).toBe(true);
-    expect(ran()).toEqual(['G-PLAIN', 'G-PLAIN']);
+    const plain = json(['run', '-G', 'g.plain']);
+    expect(plain.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(plain.error?.message).toContain(ALONE);
+    expect(json(['run', '-G', '--chain', 'gch']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran()).toEqual([]);
+    expect(json(['run', '-G', 'g.plain', '--yes']).ok).toBe(true);
+    expect(ran()).toEqual(['G-PLAIN']);
   });
 
-  it('outside a project there are no project aliases: no ask', () => {
+  it('outside a project there are no project aliases: the run asks for the global map itself', () => {
     fs.writeFileSync(globalFile('_aliases.json'), CONFLICT);
     const outside = path.join(root, 'outside');
     fs.mkdirSync(outside);
     const r = spawnSync('bun', [CLI, 'run', 'g.plain', '--json'], { cwd: outside, env: env(), input: '' });
-    expect((JSON.parse(r.stdout.toString()) as Envelope).ok).toBe(true);
-    expect(ran()).toEqual(['G-PLAIN']);
+    const answer = JSON.parse(r.stdout.toString()) as Envelope;
+    expect(answer.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(answer.error?.message).toContain(ALONE);
+    expect(ran()).toEqual([]);
   });
 
   it('MCP: broken before the server starts, and broken in place while it runs', async () => {
@@ -266,8 +277,11 @@ describe('L8 (#303 item 1): while the global alias map cannot be read, a run tha
     expect(asked).toContain('global alias map');
     expect(text(await s.call('reverie_run', { key: 'p.only', scope: 'project' }))).toContain(ASKS);
     expect(text(await s.call('reverie_run', { key: 'gch', chain: true }))).toContain(ASKS);
-    expect(text(await s.call('reverie_run', { key: 'g.plain', scope: 'global' }))).toContain('$ echo G-PLAIN');
-    expect(ran()).toEqual(['P-ONLY', 'G-PLAIN']);
+    // The review of #354, 1.2: scope "global" asks too, for the global map itself.
+    const alone = text(await s.call('reverie_run', { key: 'g.plain', scope: 'global' }));
+    expect(alone).toContain(ASKS);
+    expect(alone).toContain(`${ALONE.charAt(0).toUpperCase()}${ALONE.slice(1)}`);
+    expect(ran()).toEqual(['P-ONLY']);
   }, SLOW_TEST_MS);
 
   // Review of this PR: the per-call rescan cleared the caches, the listing

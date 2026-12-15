@@ -64,12 +64,24 @@ function json(args: string[], cwd?: string): Envelope {
   return JSON.parse(rvr(['--json', ...args], cwd).stdout) as Envelope;
 }
 
+const haveGit = Bun.which('git') !== null;
+const GIT_WHO = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+/** git in the project; `mayFail` for a merge that is meant to conflict. */
+function git(args: string[], mayFail = false): string {
+  const r = spawnSync('git', args, { cwd: proj, env: { ...env(), ...GIT_WHO } });
+  if (!mayFail) expect(r.status, `git ${args.join(' ')}: ${r.stderr.toString()}`).toBe(0);
+  return r.stdout.toString() + r.stderr.toString();
+}
+/** The global alias map's reason for a run that reads no other map (the review of #354, 1.2). */
+const ALONE = 'the global alias map cannot be read, so the gate cannot see whether a name is an alias there of an entry that requires confirmation';
+const sentence = (reason: string): string => `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
+
 const list = () => path.join(proj, '.reverie', '_confirm.json');
 const aliasMap = () => path.join(proj, '.reverie', '_aliases.json');
 const globalFile = (name: string) => path.join(root, 'data', 'store', name);
 const mark = (which: string) => path.join(root, `${which}.mark`);
 /** Did the command of that entry run? Each leaves a file, which this takes away. */
-function ran(which: 'deployed' | 'tested' | 'global' | 'gdep'): boolean {
+function ran(which: 'deployed' | 'tested' | 'global' | 'gdep' | 'y' | 'mine' | 'o'): boolean {
   const there = fs.existsSync(mark(which));
   fs.rmSync(mark(which), { force: true });
   return there;
@@ -257,15 +269,20 @@ describe('F163: an alias map that is an empty file', () => {
     expect(ran('tested')).toBe(true);
   }, SLOW_TEST_MS);
 
-  it('the global store\'s map of no bytes: a run in a project asks, as for a global map that does not parse; -G and a run outside the project go on', () => {
+  it('the global store\'s map of no bytes: a run in a project asks, as for a global map that does not parse; so do -G and a run outside the project, for the map itself (the review of #354, 1.2); --yes runs', () => {
     fs.writeFileSync(globalFile('_aliases.json'), '');
     const run = json(['run', 'cmd.test']);
     expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
-    expect(run.error?.message).toContain('the global alias map cannot be read');
+    expect(run.error?.message).toContain('the global alias map cannot be read, so the gate cannot see whether a project alias stands in front of a global alias');
     expect(ran('tested')).toBe(false);
-    ok(['run', '-G', 'd']);
-    expect(ran('global')).toBe(true);
-    ok(['run', 'd'], root);
+    for (const [args, cwd] of [[['run', '-G', 'd'], proj], [['run', 'd'], root]] as const) {
+      const alone = json([...args], cwd);
+      expect(alone.error?.code).toBe('REQUIRES_CONFIRMATION');
+      expect(alone.error?.message).toContain(ALONE);
+      expect(alone.error?.message).toContain('is an empty file, which is not a valid store file');
+      expect(ran('global')).toBe(false);
+    }
+    ok(['run', '-G', 'd', '--yes']);
     expect(ran('global')).toBe(true);
   }, SLOW_TEST_MS);
 
@@ -301,5 +318,95 @@ describe('F163: what is still a list or a map that holds nothing', () => {
     const r = rvr(['run', 'cmd.test']);
     expect(r.status, r.all).toBe(0);
     expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+});
+
+/**
+ * The review of #354, 1.2 (owner decision 2026-12-14: "Fix in #354"). A run
+ * that reads only the global alias map (-G, MCP scope "global", a run outside
+ * a project) went on, with a warning, while that map could not be read. The
+ * global store of a user of 1.3.0 can hold an alias and an entry of one name;
+ * with the map not read the name was the entry, and it ran unasked where the
+ * alias led to a flagged entry. Every run asks now while an alias map it
+ * reads cannot be read.
+ */
+describe('F163, the review 1.2: the global alias map cannot be read and the run reads no other', () => {
+  const CONFLICT = '<<<<<<< ours\n{"y":"g.dep"}\n=======\n{}\n>>>>>>> theirs\n';
+  /** The global store holds the entry `y` and, as 1.3.0 could leave it, an alias `y` of the flagged `g.dep`. */
+  beforeEach(() => {
+    ok(['set', '-G', 'y', `touch ${mark('y')}`], root);
+    fs.writeFileSync(globalFile('_aliases.json'), '{"y": "g.dep"}\n');
+    const healthy = json(['run', 'y'], root);
+    expect(healthy.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(healthy.error?.message).not.toContain('alias map');
+    expect(ran('y') || ran('gdep')).toBe(false);
+  });
+
+  it.each([['no bytes', ''], ['text that is not JSON', '{'], ['the markers of a merge conflict', CONFLICT]])('holding %s: a run by the name asks and runs neither entry, outside a project and with -G in one; so does a run of another name; a copy with -G is refused; --yes runs', (_what, text) => {
+    fs.writeFileSync(globalFile('_aliases.json'), text);
+    for (const [args, cwd] of [[['run', 'y'], root], [['run', '-G', 'y'], proj], [['run', '-G', 'd'], proj], [['run', 'd'], root]] as const) {
+      const run = json([...args], cwd);
+      expect(run.error?.code, args.join(' ')).toBe('REQUIRES_CONFIRMATION');
+      expect(run.error?.message).toContain(ALONE);
+      expect(ran('y') || ran('gdep') || ran('global')).toBe(false);
+    }
+    // In a project without -G the reason is #303's, as before.
+    const inProject = json(['run', 'cmd.test']);
+    expect(inProject.error?.message).toContain('whether a project alias stands in front of a global alias');
+    expect(ran('tested')).toBe(false);
+
+    const copy = json(['copy', '-G', 'd', 'd.copy']);
+    expect(copy.error?.code).toBe('STORE_UNREADABLE');
+    expect(fs.existsSync(globalFile('d.copy.json'))).toBe(false);
+
+    ok(['run', 'd', '--yes'], root);
+    expect(ran('global')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('the way out its message prints, typed as printed where there is no terminal, ends it', () => {
+    fs.writeFileSync(globalFile('_aliases.json'), '{');
+    const asked = rvr(['run', 'd'], root);
+    expect(asked.status).toBe(1);
+    expect(asked.all).toContain(ALONE);
+    const printed = /or remove it: `\S+ (data reset aliases -G)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)/.exec(asked.all);
+    expect(printed, asked.all).not.toBeNull();
+    ok([...printed![1].split(' '), printed![2]], root);
+    expect(fs.readFileSync(globalFile('_aliases.json'), 'utf8').trim()).toBe('{}');
+    ok(['run', 'd'], root);
+    expect(ran('global')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('over MCP: reverie_run with scope "global" asks and runs neither entry, on a server that had read the map and on a new one', async () => {
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (): Promise<string> => (await session!.call('reverie_run', { key: 'y', scope: 'global' })).content.map(c => c.text).join('\n');
+    expect(await text()).toContain('confirm_token');
+    expect(await text()).not.toContain('alias map');
+    fs.writeFileSync(globalFile('_aliases.json'), '');
+    for (const fresh of [false, true]) {
+      if (fresh) {
+        session.close();
+        session = await openMcpSession({ cwd: proj, env: env() });
+      }
+      const asked = await text();
+      expect(asked).toContain('confirm_token');
+      expect(asked).toContain(sentence(ALONE));
+      expect(ran('y') || ran('gdep')).toBe(false);
+    }
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!haveGit)('git is still asked, as before this rule, and what it shows is named first: a project store git tracks that its rules ignore', () => {
+    git(['init', '-q']);
+    git(['add', '-f', '.reverie']);
+    git(['commit', '-qm', 'base']);
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    fs.writeFileSync(globalFile('_aliases.json'), '{');
+    const IGNORED = 'git tracks 4 files of the store .reverie that its own rules ignore';
+    const run = json(['run', '-G', 'd']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    const message = run.error?.message ?? '';
+    expect(message).toContain(`Entry requires confirmation: ${IGNORED}`);
+    expect(message).toContain(ALONE);
+    expect(message.indexOf(IGNORED)).toBeLessThan(message.indexOf(ALONE));
+    expect(ran('global')).toBe(false);
   }, SLOW_TEST_MS);
 });

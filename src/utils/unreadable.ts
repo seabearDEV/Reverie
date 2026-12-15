@@ -52,6 +52,11 @@ export interface UnreadableFile {
   git?: { why: string; fix: string };
   /** For reason 'parse', a list or an alias map: the file holds no bytes, or white space only (#305 F163). */
   empty?: true;
+  /**
+   * Set by the run gates' lookup alone (alias.ts, unreadableGlobalAliasesFor):
+   * the global alias map, for a run that reads no other map.
+   */
+  alone?: true;
 }
 
 /**
@@ -1096,9 +1101,13 @@ export function unreadableAliasMap(sourceId: string): UnreadableFile | undefined
  * the map's hint names is refused while git shows the first. A map listed
  * under another name (F152) and the global map (#303) made a run ask before
  * F160, and a run that asks for one of them is not asked of git, as before.
+ *
+ * The review of #354, 1.2: the same holds of the global map for a run that
+ * reads no other (`alone`). No run asked for it before, so such a run is
+ * still asked of git.
  */
 export function ownAliasMapUnread(f: UnreadableFile | undefined): boolean {
-  return f !== undefined && f.reason !== 'name' && unreadableAliasMap('project')?.path === f.path;
+  return f !== undefined && f.reason !== 'name' && (f.alone === true || unreadableAliasMap('project')?.path === f.path);
 }
 
 /**
