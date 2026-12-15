@@ -298,14 +298,16 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // it does the scan the second check reads.
     const asksForMore = [...confirmKeys].some(k => hasConfirm(k)) || unchecked !== undefined || confirmListUnreadable() || unusedProject !== undefined;
     // The third fix round of #353: a run that asks for the project's own
-    // alias map alone (F160) is asked of git as it was before F160.
+    // alias map alone (F160) is asked of git as it was before F160. So is
+    // one that asks for the global map alone, having read no other (the
+    // review of #354): ownAliasMapUnread says which.
     const ownMapOnly = !asksForMore && ownAliasMapUnread(globalAliasesUnread);
     const asksAlready = asksForMore || globalAliasesUnread !== undefined;
     // #305 F155, F156: and when git tracks more of a store's confirmation
     // list than the store reads: a second path this disk opens the list's
     // file for, or the list while the disk has none. Asked of git last, and
-    // only for a run that would otherwise go unasked, or asks for F160's
-    // reason alone: one git command.
+    // only for a run that would otherwise go unasked, or asks for one of
+    // those two alias maps alone: one git command.
     const listInGit = (asksAlready && !ownMapOnly) || options.yes || options.dry ? [] : confirmListInGitReasons();
     const refusalWith = (why: string | undefined): string => {
       const reasons = [

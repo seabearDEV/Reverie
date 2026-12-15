@@ -1471,12 +1471,15 @@ function runGated(
   // #303 item 1: so is a run that read project aliases while the global
   // alias map cannot be read. The caller decides it (unreadableGlobalAliasesFor).
   // The third fix round of #353: a run that asks for the project's own alias
-  // map alone (F160) is asked of git as it was before F160.
+  // map alone (F160) is asked of git as it was before F160. So is one that
+  // asks for the global map alone, having read no other (the review of
+  // #354): ownAliasMapUnread says which.
   const ownMapOnly = !needsConfirm && ownAliasMapUnread(opts.aliasesUnread);
   if (opts.aliasesUnread !== undefined && !ownMapOnly) needsConfirm = true;
   // #305 F155, F156: and when git tracks more of a store's confirmation list
   // than the store reads (trackedList.ts). Asked of git last, and only for a
-  // run that would otherwise go unasked, or asks for F160's reason alone.
+  // run that would otherwise go unasked, or asks for one of those two alias
+  // maps alone.
   const listInGit = needsConfirm || opts.force || opts.dry ? [] : confirmListInGitReasons();
   if (listInGit.length > 0 || ownMapOnly) needsConfirm = true;
 
