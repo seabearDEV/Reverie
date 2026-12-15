@@ -569,7 +569,7 @@ describe('messages', () => {
 
   it('a mixed set gets both fixes, each labelled', () => {
     const bin = getBinaryName();
-    const removeEach = `\`${bin} rm --exact <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store)`;
+    const removeEach = `\`${bin} rm --exact <key>\` for an entry, \`${bin} data reset aliases\` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add \`--force\`)`;
     const truncated: UnreadableFile = { ...entry, key: 'a.cut', path: '/repo/.reverie/a.cut.json', reason: 'parse' };
     // The conflict in a git work tree (a `.git` above it), the cwd in it; the invalid file, in none, does not change its fix.
     fs.mkdirSync(path.join(dir, '.git'));

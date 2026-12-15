@@ -176,6 +176,36 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
     expect(ran('tested')).toBe(true);
   }, SLOW_TEST_MS);
 
+  // The second fix round of #353 (owner's yes, 2026-12-14). One sentence
+  // states the fix once for several files: on the front page, and as the last
+  // line of a text warning for two or more files. The first round left the
+  // reset named there without the words (the round's confirmation pass, 1.1).
+  // `rm --exact`, named beside it, asks nothing: the sentence says "the reset".
+  it('where the fix is stated once for several files, on the front page and under a warning for two, the reset is named with the same words', async () => {
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const words = 'data reset aliases` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add `--force`)';
+    const page = rvr(['context', '-p']);
+    expect(page.status).toBe(0);
+    expect(page.all).toContain(words);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const r = await session.call('reverie_context', {});
+    expect(r.content.map(c => c.text).join('\n')).toContain(words);
+
+    // A second file that is not valid: the run's warning lists both, then the sentence.
+    fs.writeFileSync(path.join(proj, '.reverie', 'junk.x.json'), '{"value": "cut');
+    const asked = rvr(['run', 'cmd.test']);
+    expect(asked.status).toBe(1);
+    expect(ran('tested')).toBe(false);
+    expect(asked.all).toContain('2 store files cannot be read');
+    expect(asked.all).toContain(words);
+    // What that sentence says of `rm --exact`, with no terminal: it removes the entry file at once.
+    const out = rvr(['--json', 'data', 'reset', 'aliases', '--force']);
+    expect(out.status).toBe(0);
+    const removed = rvr(['rm', '--exact', 'junk.x']);
+    expect(removed.status).toBe(0);
+    expect(fs.existsSync(path.join(proj, '.reverie', 'junk.x.json'))).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('over MCP: reverie_run by the name asks and runs neither entry, with scope "global" it goes on, and reverie_copy by the name is refused', async () => {
     fs.writeFileSync(aliasMap(), CONFLICT);
     session = await openMcpSession({ cwd: proj, env: env() });
