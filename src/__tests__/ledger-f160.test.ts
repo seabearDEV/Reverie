@@ -150,6 +150,32 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
     expect(fs.existsSync(path.join(root, 'data', 'store', 'c.x.json'))).toBe(false);
   }, SLOW_TEST_MS);
 
+  // The review of #353 (1): the one way out the refusal prints, `data reset
+  // aliases`, asks before it resets, and where there is no terminal to answer
+  // at it resets nothing and exits 0: the retried copy was refused again, and
+  // nothing printed named `--force`. The message now does (owner decision
+  // 2026-12-14); the reset itself is as it was (a Known issue of 1.4.0).
+  it('the way out the refusal and the warning print, typed as printed where there is no terminal, ends it', () => {
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const copy = json(['copy', 'cmd.test', 'c.x']);
+    expect(copy.error?.code).toBe('STORE_UNREADABLE');
+    const printed = /or remove it: `\S+ (data reset aliases)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)\. Then retry\.$/.exec(copy.error?.message ?? '');
+    expect(printed, copy.error?.message).not.toBeNull();
+    const [, command, flag] = printed!;
+    // The warning beside a run's question names the same.
+    expect(rvr(['run', 'cmd.test']).all).toContain(`${command}\`, which empties it (it asks first; where there is no terminal to answer at, add \`${flag}\`)`);
+    expect(ran('tested')).toBe(false);
+    // Without the flag, and with no terminal, nothing is reset.
+    rvr(command.split(' '));
+    expect(fs.readFileSync(aliasMap(), 'utf8')).toBe(NOT_JSON);
+    expect(json(['copy', 'cmd.test', 'c.x']).error?.code).toBe('STORE_UNREADABLE');
+    // As printed for that caller.
+    ok([...command.split(' '), flag]);
+    expect(json(['copy', 'cmd.test', 'c.x']).ok).toBe(true);
+    ok(['run', 'cmd.test']);
+    expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
   it('over MCP: reverie_run by the name asks and runs neither entry, with scope "global" it goes on, and reverie_copy by the name is refused', async () => {
     fs.writeFileSync(aliasMap(), CONFLICT);
     session = await openMcpSession({ cwd: proj, env: env() });

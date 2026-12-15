@@ -496,12 +496,18 @@ function inGlobalStore(f: UnreadableFile): boolean {
   }
 }
 
-/** The command that removes the invalid file `f` through the store. */
+/**
+ * The command that removes the invalid file `f` through the store.
+ * `data reset` asks before it resets, and where there is no terminal to
+ * answer at it resets nothing and exits 0: the hint says what to add there
+ * (the review of #353, owner decision 2026-12-14), since for a copy refused
+ * for an alias map this is the one way out the refusal prints.
+ */
 function removalCommand(f: UnreadableFile): string {
   const bin = getBinaryName();
   const g = inGlobalStore(f) ? ' -G' : '';
   if (f.kind === 'entry') return `\`${rmCommand(g, f.key ?? path.basename(f.path, '.json'))}\``;
-  return `\`${bin} data reset aliases${g}\`, which empties it`;
+  return `\`${bin} data reset aliases${g}\`, which empties it (it asks first; where there is no terminal to answer at, add \`--force\`)`;
 }
 
 /**

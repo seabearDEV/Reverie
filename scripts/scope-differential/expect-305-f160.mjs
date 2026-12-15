@@ -9,7 +9,7 @@
 // would ask because of an alias map, and that now includes the project's
 // own map.
 //
-// One rule, then. It holds a difference only when the base's record shows
+// One rule for that. It holds a difference only when the base's record shows
 // that state: the project's `_aliases.json` does not parse, the copy was
 // made from `proj` and not with a global scope, and the base made it. The
 // reply must be the refusal word for word, and nothing may have been
@@ -17,6 +17,17 @@
 // in the project store and the build under test did not. Where the base's
 // copy was of a flagged entry it also wrote the flag (F158), so there the
 // project's list differs too, by exactly the flags the base said it set.
+//
+// The review of #353 added a second difference, in words alone. That
+// refusal's one printed way out for a map that is not valid is `data reset
+// aliases`, which asks before it resets and does nothing where there is no
+// terminal to answer at. The hint that names it now says so (owner decision
+// 2026-12-14), wherever it is printed: beside a warning, in a refusal, in a
+// row's error. The second rule holds a difference only when taking those
+// words out of the build under test's record leaves the base's record: the
+// same reply, files, lists and maps, and the same rows but for a response
+// that is no smaller. Every place the build under test names the reset must
+// carry the words, and the first rule reads its record with them taken out.
 //
 // Nothing else may differ: no other output, store file, alias, flag, audit
 // or telemetry row.
@@ -30,6 +41,38 @@ function flaggedLine(source, dest, flagged) {
   if (flagged.length === 1 && flagged[0] === dest) return `'${dest}' requires confirmation to run, as '${source}' does.`;
   const named = flagged.slice(0, 3).map(k => `'${k}'`).join(', ') + (flagged.length > 3 ? `, and ${flagged.length - 3} more` : '');
   return `${flagged.length === 1 ? 'One copied entry requires' : `${flagged.length} copied entries require`} confirmation to run, as ${flagged.length === 1 ? 'its source does' : 'their sources do'}: ${named}.`;
+}
+
+/** The hint for an alias map that is not valid, as the base prints its end, and what the review of #353 put after it. */
+const RESET = '`, which empties it';
+const FORCE = ' (it asks first; where there is no terminal to answer at, add `--force`)';
+const count = (text, part) => text.split(part).length - 1;
+/** The record with those words taken out; undefined where a hint in it does not carry them, or none is there. */
+function withoutForce(a) {
+  const text = JSON.stringify(a);
+  const hints = count(text, RESET);
+  if (hints === 0 || hints !== count(text, RESET + FORCE)) return undefined;
+  return JSON.parse(text.split(RESET + FORCE).join(RESET));
+}
+
+/** The rows of both builds, one for one, the same but for a response that is no smaller in the build under test. */
+function rowsButSize(rowsA, rowsB) {
+  if (rowsA.length !== rowsB.length) return false;
+  return rowsA.every((row, i) => {
+    const ja = parse(row);
+    const jb = parse(rowsB[i]);
+    if (!ja || !jb) return row === rowsB[i];
+    if (typeof ja.responseSize !== typeof jb.responseSize || ja.responseSize < jb.responseSize) return false;
+    return same({ ...ja, responseSize: 0 }, { ...jb, responseSize: 0 });
+  });
+}
+
+/** The second rule: the build under test's record, the words taken out, is the base's. */
+function hintOnly(a, b) {
+  if (!same(a.result, b.result) || !same(a.sidecars, b.sidecars)) return null;
+  for (const f of new Set([...Object.keys(a.files), ...Object.keys(b.files)])) if (a.files[f] !== b.files[f]) return null;
+  if (!rowsButSize(a.audit, b.audit) || !rowsButSize(a.telemetry, b.telemetry)) return null;
+  return 'F160, its review: the hint that names `data reset aliases` says to add --force where there is no terminal';
 }
 
 /** A warning for a map that does not parse, taken apart: the file, and the fix it names. */
@@ -53,7 +96,15 @@ function rowRefused(rowsA, rowsB, error) {
   return same(strip(ja), strip(jb));
 }
 
-export default function expect305f160(inv, a, b) {
+export default function expect305f160(inv, under, b) {
+  // Nothing differs here but where the build under test names the reset.
+  const a = withoutForce(under);
+  if (!a) return null;
+  return copyRefused(inv, a, b) ?? hintOnly(a, b);
+}
+
+/** The first rule, read from the build under test's record with the review's words taken out. */
+function copyRefused(inv, a, b) {
   const cli = inv.surface === 'cli' && (inv.argv[0] === 'copy' || inv.argv[0] === 'cp');
   const mcp = inv.surface === 'mcp' && inv.tool === 'reverie_copy';
   if (!cli && !mcp) return null;
