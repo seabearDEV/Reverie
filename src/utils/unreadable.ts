@@ -50,6 +50,8 @@ export interface UnreadableFile {
   listedAs?: string;
   /** For reason 'git': what is the matter (a clause after the path), and the way out (sentences). */
   git?: { why: string; fix: string };
+  /** For reason 'parse', a list or an alias map: the file holds no bytes, or white space only (#305 F163). */
+  empty?: true;
 }
 
 /**
@@ -281,6 +283,7 @@ export function describeUnreadable(f: UnreadableFile): string {
     : f.reason === 'read' ? 'is not a regular file the store can read (a symbolic link, a directory, or a file without read permission)'
     : f.reason === 'name' ? listedUnder(f)
     : f.reason === 'git' ? f.git?.why ?? 'is not on this disk, and git may track it'
+    : f.empty ? 'is an empty file, which is not a valid store file'
     : 'is not a valid store file';
   return `${displayPath(f.path)} ${why}`;
 }
@@ -342,7 +345,7 @@ export function resolutionHint(f: UnreadableFile): string {
   if (f.reason === 'name') return nameHint(f);
   // #305 F156: trackedList.ts ran the commands it gives.
   if (f.reason === 'git') return f.git?.fix ?? '';
-  if (f.kind === 'confirm') return confirmListHint(f.reason, displayPath(f.path));
+  if (f.kind === 'confirm') return f.empty ? emptyListHint([f], displayPath(f.path)) : confirmListHint(f.reason, displayPath(f.path));
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
@@ -359,6 +362,22 @@ function confirmListHint(reason: 'parse' | 'read', it: string): string {
       + '(the store does not follow a symbolic link, read a directory, or read a file without permission). Never delete it: every entry it flags would then run unasked.'
     : `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: that is no list, and the store refuses it too), or ${byHandWayOut('confirm', undefined, false)}.`
     + ' A list holds `"<key>": true` lines and nothing else: a line with any other value makes the file invalid.';
+}
+
+/**
+ * #305 F163: the way out of a list that is an empty file. There is no line
+ * in it to keep, so F122's "edit the file by hand, keeping every line" says
+ * nothing, and its reason for naming no command that empties a list (every
+ * entry it flags would then run unasked) does not hold for a file that
+ * flags nothing as it is. Whether the flags it held are to be had back is
+ * the user's to say: restore it, or state that there are none to keep by
+ * making the list the store writes for none, as the message for a list that
+ * is not on the disk prints (trackedList.ts).
+ */
+function emptyListHint(lists: UnreadableFile[], it: string): string {
+  const make = lists.map(f => `\`printf '{}\\n' > ${spelledWord(displayPath(f.path))}\``).join(' and ');
+  return `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: that is no list, and the store refuses it too). `
+    + `If this store has no flag to keep, a list that holds none ends this: ${make}.`;
 }
 
 /**
@@ -530,9 +549,12 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
   // #305 F122: a confirmation list among them gets its own way out, alone or after the others'.
   const withConfirmList = (reason: 'parse' | 'read', hint: string): string => {
     const broken = files.filter(f => f.reason === reason);
-    if (!broken.some(f => f.kind === 'confirm')) return hint;
-    if (broken.every(f => f.kind === 'confirm')) return confirmListHint(reason, each(reason));
-    return `${hint} Not the confirmation list: ${confirmListHint(reason, 'it').replace(/^./, c => c.toLowerCase())}`;
+    const lists = broken.filter(f => f.kind === 'confirm');
+    if (lists.length === 0) return hint;
+    // #305 F163: lists that are empty files have a way out of their own.
+    const listHint = (it: string): string => (lists.every(f => f.empty) ? emptyListHint(lists, it) : confirmListHint(reason, it));
+    if (lists.length === broken.length) return listHint(each(reason));
+    return `${hint} Not the confirmation list: ${listHint('it').replace(/^./, c => c.toLowerCase())}`;
   };
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
@@ -582,8 +604,8 @@ function buildMessage(files: UnreadableFile[], attempted: 'read' | 'write', lead
   if (attempted === 'read') {
     return `Cannot read ${subject(f)}: ${describeUnreadable(f)}${more}. It exists; this is not "not found". ${resolutionHint(f)}`;
   }
-  // A path that is not a regular file holds nothing of the store's to lose.
-  if (f.reason === 'read') {
+  // A path that is not a regular file holds nothing of the store's to lose, and nor does an empty file (#305 F163).
+  if (f.reason === 'read' || f.empty) {
     return `Refusing to write ${subject(f)}: ${describeUnreadable(f)}${more}. Nothing was written. ${resolutionHint(f)} Then retry.`;
   }
   // "Both sides" is true of a conflict only; a truncated file has no sides.

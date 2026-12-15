@@ -415,7 +415,7 @@ function readStoreFile(filePath: string): string {
 }
 
 /**
- * Reads a sidecar file. A missing or empty file is an empty map. A file that
+ * Reads a sidecar file. A missing file is an empty map. A file that
  * does not parse to an object is ALSO returned as an empty map, but flagged
  * `unreadable` (#215): callers must not mistake it for "no aliases" / "no
  * confirmation flags", and save() must not rewrite it. So is a path that
@@ -438,6 +438,14 @@ function readStoreFile(filePath: string): string {
  * a merged branch can bring, and its empty list read as the store's own,
  * so every flagged entry ran unasked. Asked of the directory's listing
  * before anything in the file counts, an empty file included.
+ * Nor is a file of no bytes, or of white space only (#305 F163, owner
+ * decision 2026-12-14). It was read as a map that holds nothing: a list cut
+ * to no bytes (a write by another program cut short, a full disk) let every
+ * entry it had flagged run unasked, and an alias map cut so let a name it
+ * held run the other store's entry (F160). The store writes no such file:
+ * a map with nothing in it is `{}`, written by a rename over the old one.
+ * So this is not one of its files either, and it cannot tell "none" from
+ * "lost". `empty` tells the messages there is nothing in it to keep.
  */
 function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: T; unreadable?: UnreadableFile } {
   let raw: string;
@@ -453,7 +461,7 @@ function readSidecar<T>(filePath: string, kind: 'aliases' | 'confirm'): { data: 
     debug(`Sidecar ${filePath} is listed as ${String(misnamed.listedAs)}`);
     return { data: {} as T, unreadable: misnamed };
   }
-  if (!raw.trim()) return { data: {} as T };
+  if (!raw.trim()) return { data: {} as T, unreadable: { kind, path: filePath, reason: 'parse', empty: true } };
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
