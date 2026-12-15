@@ -208,7 +208,8 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
   // states the fix once for several files: on the front page, and as the last
   // line of a text warning for two or more files. The first round left the
   // reset named there without the words (the round's confirmation pass, 1.1).
-  // `rm --exact`, named beside it, asks nothing: the sentence says "the reset".
+  // `rm --exact`, named beside it, needs nothing added where there is no
+  // terminal (at one it asks): the sentence says "the reset".
   it('where the fix is stated once for several files, on the front page and under a warning for two, the reset is named with the same words', async () => {
     fs.writeFileSync(aliasMap(), NOT_JSON);
     const words = 'data reset aliases` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add `--force`)';
@@ -411,6 +412,66 @@ describe.skipIf(!haveGit)('F160: the map cannot be read and git shows something 
   }, SLOW_TEST_MS);
 
   // The two alias-map reasons that made a run ask before F160: a run that asks for one is not asked of git, as before.
+  // The fourth fix round of #353 (owner's yes, 2026-12-14): the confirmation
+  // pass on the third, 2.1. At a terminal the two reasons are warnings above
+  // the question, and that branch still printed the map's first.
+  it.skipIf(process.platform === 'win32')('at a terminal: the warnings above the question name what git shows first, then the map; answered n, nothing runs', async () => {
+    fs.rmSync(path.join(proj, '.reverie', '_confirm.json'));
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+
+    let shown = '';
+    const decoder = new TextDecoder();
+    const child = Bun.spawn(['bun', CLI, 'run', 'cmd.test'], {
+      cwd: proj,
+      env: { ...env(), TERM: 'dumb' },
+      terminal: { cols: 2000, rows: 50, data: (_terminal, data) => { shown += decoder.decode(data, { stream: true }); } },
+    });
+    const QUESTION = 'Run this? [y/N]';
+    try {
+      for (let waited = 0; waited < 20_000 && !shown.includes(QUESTION); waited += 50) await Bun.sleep(50);
+      expect(shown).toContain(QUESTION);
+      const above = shown.slice(0, shown.indexOf(QUESTION));
+      expect(above).toContain(`warning: ${GONE}`);
+      expect(above).toContain(`warning: ${WHY}`);
+      expect(above.indexOf(`warning: ${GONE}`)).toBeLessThan(above.indexOf(`warning: ${WHY}`));
+      child.terminal?.write('n\n');
+      await child.exited;
+    } finally {
+      child.kill();
+      child.terminal?.close();
+    }
+    expect(shown).toContain('Aborted.');
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  // The same pass, 2.2: a state no row made. Before F160 this run asked for
+  // the global map and was not asked of git; the reason carried is now the
+  // project's, which the lookup meets first.
+  it('both alias maps unreadable: the question is the one for the project\'s map alone, what git shows first; the global map is the next question once the project\'s reads', () => {
+    fs.rmSync(path.join(proj, '.reverie', '_confirm.json'));
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const globalMap = path.join(root, 'data', 'store', '_aliases.json');
+    fs.writeFileSync(globalMap, NOT_JSON);
+
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    const message = run.error?.message ?? '';
+    expect(message).toContain(GONE);
+    expect(message).toContain(WHY);
+    expect(message.indexOf(GONE)).toBeLessThan(message.indexOf(WHY));
+    expect(message).not.toContain('the global alias map cannot be read');
+    expect(ran('tested')).toBe(false);
+
+    const [checkout] = printed(message, 'git');
+    paste(checkout);
+    ok(['data', 'reset', 'aliases', '--force']);
+    const next = json(['run', 'cmd.test']);
+    expect(next.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(next.error?.message).toContain('Entry requires confirmation: the global alias map cannot be read');
+    expect(next.error?.message).not.toContain('git tracks');
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('the global alias map unreadable instead (#303), with the same thing for git to show: the question is the global map\'s and names nothing of git', () => {
     fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
     fs.writeFileSync(path.join(root, 'data', 'store', '_aliases.json'), NOT_JSON);
