@@ -18,37 +18,46 @@
  */
 import { gatedAmong } from './confirm';
 import { assertStoresAsGitHasThem } from './utils/trackedList';
-import { StoreUnreadableError, listUnreadableFiles } from './utils/unreadable';
+import { StoreUnreadableError, listUnreadableFiles, type UnreadableFile } from './utils/unreadable';
 
 const WHY = 'a copy flags the new key of every gated entry it copies, and the flag may be in that list';
 
 /**
  * Those of `sources` (entry keys, as stored) that a run would ask for.
- * `typed`: the name the copy was asked by, where it is another name for
- * `source` (an alias). A run by that name asks for a flag under it too
- * (the gates' gateNames), so a copy of the one entry made by it is
- * flagged: the list can hold such a name by an import or by hand.
+ * `asked`: the gate's names for the name the copy was asked by (the
+ * resolver's gateNames: the name with a trailing colon dropped, the key,
+ * and the global map's answer for the name where project aliases were
+ * read). A run by that name asks for a flag under any of them, so a copy of
+ * the one entry made by it is flagged: the list can hold an alias's own
+ * name by an import or by hand, and a project alias can stand in front of
+ * a global alias to a flagged entry (#279). Taken from the lookup that gave
+ * the key, never rebuilt here: built from the typed string, `tt:` was no
+ * name the list held and the global map's answer was not among them.
  *
- * Refuses where the run gate itself would not rely on a list, since the
- * copy would then be made with no flag and run unasked once the list is
+ * Refuses where the run gate itself would not rely on what it reads, since
+ * the copy would then be made with no flag and run unasked once that is
  * back: a list that does not parse (#215: it loads as empty; a rename
- * refuses the same, #245), and what git shows of either store
- * (assertStoresAsGitHasThem). Both stores' lists, as the gate reads them.
+ * refuses the same, #245), what git shows of either store
+ * (assertStoresAsGitHasThem), and an alias map that makes a run by that
+ * name ask (`aliasesUnread`: alias.ts's unreadableGlobalAliasesFor, for the
+ * lookup that gave the key). Both stores' lists, as the gate reads them.
  */
-export function gatedCopySources(source: string, sources: readonly string[], typed: string = source): { gated: Set<string>; by: string } {
+export function gatedCopySources(source: string, sources: readonly string[], asked: readonly string[] = [source], aliasesUnread?: UnreadableFile): { gated: Set<string>; by: string } {
   assertStoresAsGitHasThem(`copy '${source}'`, 'a copy takes the entry and its flag from those files');
   // The gate's own read of both lists; what it could not read is listed by it.
-  const byName = typed !== source && sources.length === 1 && sources[0] === source;
-  const gated = gatedAmong(byName ? [source, typed] : sources);
-  const byTyped = byName && gated.delete(typed);
+  const one = sources.length === 1 && sources[0] === source;
+  const found = gatedAmong(one ? [...new Set([source, ...asked])] : sources);
   // The name the reply gives the flag: the one it is under.
-  const by = byTyped && !gated.has(source) ? typed : source;
-  if (byTyped) gated.add(source);
+  const by = one && !found.has(source) ? asked.find(name => found.has(name)) ?? source : source;
+  const gated = one ? new Set(found.size > 0 ? [source] : []) : found;
   for (const store of ['project', 'global'] as const) {
     const broken = listUnreadableFiles(store).filter(f => f.kind === 'confirm');
     if (broken.length > 0) {
       throw new StoreUnreadableError(broken, 'write', `Refusing to copy '${source}' while the ${store} store's confirmation list cannot be read (${WHY})`);
     }
+  }
+  if (aliasesUnread !== undefined) {
+    throw new StoreUnreadableError([aliasesUnread], 'write', `Refusing to copy '${source}' while an alias map its name is looked up in cannot be read (a run by that name asks, and the copy would be made with no flag)`);
   }
   return { gated, by };
 }

@@ -1659,7 +1659,8 @@ function hiddenUnder(scope: Scope | undefined, key: string): string[] {
   return hiddenKeysUnder(id, storedSpellingOf(id, key) ?? key);
 }
 
-export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean, typedSource: string = sourceKey): Promise<{ source: string; dest: string; flagged?: string[] } | undefined> {
+/** `asked`: the gate's names for the name the source was typed as (the resolver's gateNames), for the copy's flag (#305 F158). */
+export async function copyEntry(sourceKey: string, destKey: string, force = false, global?: boolean, asked: readonly string[] = [sourceKey]): Promise<{ source: string; dest: string; flagged?: string[] } | undefined> {
   debug('copyEntry called', { sourceKey, destKey, force, global });
   const scope = toScope(global);
   // #305 F68's class: a destination no key may have is refused as the input
@@ -1694,7 +1695,7 @@ export async function copyEntry(sourceKey: string, destKey: string, force = fals
 
     // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
     const sources = typeof value === 'string' ? [sourceKey] : Object.keys(flattenObject({ [sourceKey]: value }));
-    const { gated, by: flaggedBy } = gatedCopySources(sourceKey, sources, typedSource);
+    const { gated, by: flaggedBy } = gatedCopySources(sourceKey, sources, asked, unreadableGlobalAliasesFor(typedContext(scope)));
     let flagged: string[] = [];
     if (typeof value === 'string') {
       if (gated.has(sourceKey)) {

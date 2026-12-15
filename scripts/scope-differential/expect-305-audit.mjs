@@ -14,6 +14,23 @@
 // The rule holds a difference only when every key it names is the copy of a
 // key that one of the two lists flags, as the base's record shows them.
 //
+// A second rule, from the confirmation pass on #351: a copy is refused
+// (STORE_UNREADABLE) where a run by its name asks because of an alias map.
+// Here that is one state, #303.1's: from the project, with the global
+// `_aliases.json` unparseable, a run cannot see whether a project alias
+// stands in front of a global alias to a flagged entry, so it asks, and a
+// copy made there could not tell whether to flag. The rule holds a
+// difference only when the base's record shows that state (its global map
+// does not parse, the copy was made from `proj` and not with a global
+// scope, and the base made the copy), the reply is the refusal word for
+// word, and nothing was written: every file that differs is one the base's
+// copy made in the project store and the build under test did not.
+//
+// The pass's other two changes to a copy (a name typed with a trailing
+// colon, and a project alias in front of a global alias to a flagged entry)
+// make no difference in these worlds: every alias here that reaches a flag
+// does so by its target's own key, which the first rule already holds.
+//
 // The rest of the PR makes no difference here. No world is in a git work
 // tree, holds a sidecar under another spelling, or exports through a link
 // (F151 to F157): their own tests and the release-notes check hold those.
@@ -50,6 +67,66 @@ function resized(rows, delta) {
   });
 }
 
+const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+
+/** A warning for a map that does not parse, taken apart: the file, and the fix it names. */
+const unparsedMap = warning => /^(.+) is not a valid store file \u2014 no aliases are being read\. (Restore .+)$/s.exec(warning ?? '');
+
+/**
+ * One row each; the build under test's refused (STORE_UNREADABLE), with
+ * `error` (undefined: none); the base's a success; otherwise the same row,
+ * but for the response's size. The size is not predicted: the refusal names
+ * the map's file, a row counts the bytes of this machine's path to it, and
+ * the record holds `<ROOT>` in that path's place.
+ */
+function rowRefused(rowsA, rowsB, error) {
+  if (rowsA.length !== 1 || rowsB.length !== 1) return false;
+  const ja = parse(rowsA[0]);
+  const jb = parse(rowsB[0]);
+  if (!ja || !jb || jb.success !== true || jb.errorCode !== undefined) return false;
+  if (ja.success !== false || ja.errorCode !== 'STORE_UNREADABLE' || ja.refusedReason !== 'store_unreadable' || ja.error !== error) return false;
+  if (typeof ja.responseSize !== 'number' || ja.responseSize <= jb.responseSize) return false;
+  const strip = (r) => { const c = { ...r }; for (const k of ['success', 'errorCode', 'responseSize', 'error', 'refusedReason', 'after']) delete c[k]; return c; };
+  return same(strip(ja), strip(jb));
+}
+
+/** The second rule: the copy the base made from the project, refused while the global alias map does not parse. */
+function refusedForTheGlobalMap(inv, a, b, cli, source, dest, global) {
+  if (global || inv.cwd !== 'proj') return null;
+  const map = b.sidecars?.['global/_aliases.json'];
+  if (typeof map !== 'string' || parse(map) !== undefined) return null;
+  // The base warned of that map, once, and of nothing else.
+  const warnings = cli
+    ? (b.result.stdout.warnings ?? []).map(w => (w.code === 'STORE_UNREADABLE' ? w.message : undefined))
+    : b.result.text.split('\n').slice(1).map(line => (line.startsWith('warning: ') ? line.slice('warning: '.length) : undefined));
+  const said = warnings.length === 1 ? unparsedMap(warnings[0]) : null;
+  if (!said) return null;
+  const [, file, fix] = said;
+  const message = `Refusing to copy '${source}' while an alias map its name is looked up in cannot be read (a run by that name asks, and the copy would be made with no flag): ${file} is not a valid store file. Nothing was written. ${fix} Then retry.`;
+
+  if (cli) {
+    const expected = { reverie: '1', ok: false, command: 'copy', warnings: b.result.stdout.warnings, error: { code: 'STORE_UNREADABLE', message } };
+    if (a.result.exit !== 1 || a.result.signal !== null || a.result.stderr !== '' || !same(a.result.stdout, expected)) return null;
+  } else {
+    const block = JSON.stringify({ code: 'STORE_UNREADABLE', attempted: 'write', files: [{ kind: 'aliases', file, reason: 'parse' }] }, null, 2);
+    const text = `${message}\n\`\`\`json\n${block}\n\`\`\``;
+    if (!same(a.result, { text, isError: true })) return null;
+  }
+  if (!rowRefused(a.audit, b.audit, cli ? undefined : `StoreUnreadableError: ${message}`)) return null;
+  if (!rowRefused(a.telemetry, b.telemetry, undefined)) return null;
+
+  // Nothing was written: no list or map changed, and each file that differs
+  // is one the base's copy made in the project store (the copied entries, and
+  // what a store's first write lays down) that the build under test did not.
+  if (!same(a.sidecars, b.sidecars)) return null;
+  const made = name => name === `${dest}.json` || name.startsWith(`${dest}.`) || ['.gitignore', '_README.md', '_epoch.json'].includes(name);
+  for (const f of new Set([...Object.keys(a.files), ...Object.keys(b.files)])) {
+    if (a.files[f] === b.files[f]) continue;
+    if (a.files[f] !== undefined || !f.startsWith('proj/.reverie/') || !made(f.slice('proj/.reverie/'.length))) return null;
+  }
+  return 'F158: a copy is refused while the global alias map cannot be read, where a run by its name asks';
+}
+
 export default function expect305audit(inv, a, b) {
   const cli = inv.surface === 'cli' && (inv.argv[0] === 'copy' || inv.argv[0] === 'cp');
   const mcp = inv.surface === 'mcp' && inv.tool === 'reverie_copy';
@@ -69,6 +146,8 @@ export default function expect305audit(inv, a, b) {
     [, source, dest] = said;
   }
   const global = cli ? inv.argv.includes('-G') || inv.argv.includes('--global') : inv.args?.scope === 'global';
+  const refused = cli ? a.result?.stdout?.ok === false : a.result?.isError === true;
+  if (refused) return refusedForTheGlobalMap(inv, a, b, cli, source, dest, global);
   const written = global ? 'global' : 'project';
   const sidecar = `${written}/_confirm.json`;
 

@@ -1128,7 +1128,9 @@ server.tool(
       }
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
-      const resolvedSource = resolveTypedName(source, scope).key;
+      // The lookup's gate names go with its key: what a run by that name asks for (#305 F158).
+      const asked = resolveTypedName(source, scope);
+      const resolvedSource = asked.key;
       const value = getValue(resolvedSource, scope);
 
       if (value === undefined) {
@@ -1145,7 +1147,7 @@ server.tool(
 
       // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
       const sources = typeof value === "string" ? [resolvedSource] : Object.keys(flattenObject({ [resolvedSource]: value }));
-      const { gated, by: flaggedBy } = gatedCopySources(resolvedSource, sources, source);
+      const { gated, by: flaggedBy } = gatedCopySources(resolvedSource, sources, asked.gateNames, unreadableGlobalAliasesFor(typedContext(scope)));
       let flagged: string[] = [];
       if (typeof value === "string") {
         if (gated.has(resolvedSource)) {

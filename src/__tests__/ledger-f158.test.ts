@@ -192,6 +192,80 @@ describe('F158: a copy carries the flag of what it copies', () => {
     expect(ran('tested')).toBe(true);
   }, SLOW_TEST_MS);
 
+  // The confirmation pass on #351: the copy's names were rebuilt from the typed string, and `tt:` was none the list held.
+  it('that name with a trailing colon, which a run reads as the name: a copy made by it is flagged as well (CLI and reverie_copy)', async () => {
+    ok(['alias', 'set', 'tt', 'cmd.test']);
+    fs.writeFileSync(path.join(storeDir(), '_confirm.json'), `${JSON.stringify({ tt: true })}\n`);
+    expect(json(['run', 'tt:']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('tested')).toBe(false);
+
+    expect(json(['copy', 'tt:', 'c.colon']).result).toEqual({ source: 'cmd.test', dest: 'c.colon', flagged: ['c.colon'] });
+    const overMcp = await mcp('reverie_copy', { source: 'tt:', dest: 'c.mcp' });
+    expect(overMcp.text).toContain("'c.mcp' requires confirmation to run, as 'tt' does.");
+    for (const key of ['c.colon', 'c.mcp']) {
+      expect(json(['run', key]).error?.message, key).toBe(PLAIN_ASK);
+      expect(ran('tested'), key).toBe(false);
+    }
+  }, SLOW_TEST_MS);
+
+  // The same pass: the gate adds the global map's answer for a name a project alias holds (#279), and the copy did not.
+  it('a project alias in front of a global alias of its name to a flagged entry, which a run by the name asks for: a copy made by the name is flagged and names that entry; one made by the key the project alias gives, which runs unasked, is not (CLI and reverie_copy)', async () => {
+    ok(['set', '-G', 'g.flagged', 'touch deployed.mark', '--confirm']);
+    ok(['alias', 'set', '-G', 'tt', 'g.flagged']);
+    ok(['alias', 'set', 'tt', 'cmd.test']);
+    expect(json(['run', 'tt']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('tested')).toBe(false);
+    ok(['run', 'cmd.test']);
+    expect(ran('tested')).toBe(true);
+
+    expect(json(['copy', 'tt', 'c.shadow']).result).toEqual({ source: 'cmd.test', dest: 'c.shadow', flagged: ['c.shadow'] });
+    expect(ok(['copy', 'tt', 'c.said']).stdout).toContain("'c.said' requires confirmation to run, as 'g.flagged' does.");
+    const overMcp = await mcp('reverie_copy', { source: 'tt', dest: 'c.mcp' });
+    expect(overMcp.text).toContain("'c.mcp' requires confirmation to run, as 'g.flagged' does.");
+    for (const key of ['c.shadow', 'c.said', 'c.mcp']) {
+      expect(json(['run', key]).error?.message, key).toBe(PLAIN_ASK);
+      expect(ran('tested'), key).toBe(false);
+    }
+
+    expect(json(['copy', 'cmd.test', 'c.key']).result).toEqual({ source: 'cmd.test', dest: 'c.key' });
+    expect((await mcp('reverie_copy', { source: 'cmd.test', dest: 'c.key2' })).text).toBe('Copied: cmd.test -> c.key2');
+    expect(Object.keys(listOf(storeDir())).sort()).toEqual(['c.mcp', 'c.said', 'c.shadow', 'cmd.deploy']);
+    ok(['run', 'c.key']);
+    expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  // Found beside it: with the global map unreadable the gate cannot see that answer, the run asks (#303), and the copy went through with no flag.
+  it('the global alias map cannot be read, so a run in the project asks: a copy there is refused and nothing of it is written; with the map back, the copy by the name is flagged (CLI and reverie_copy)', async () => {
+    ok(['set', '-G', 'g.flagged', 'touch deployed.mark', '--confirm']);
+    ok(['alias', 'set', '-G', 'tt', 'g.flagged']);
+    ok(['alias', 'set', 'tt', 'cmd.test']);
+    const map = path.join(globalStore(), '_aliases.json');
+    const text = fs.readFileSync(map, 'utf8');
+    fs.writeFileSync(map, '{ not json\n');
+    const run = json(['run', 'tt']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('the global alias map cannot be read');
+    expect(ran('tested')).toBe(false);
+
+    const before = entryFiles();
+    for (const source of ['tt', 'cmd.test']) {
+      const refused = json(['copy', source, 'c.x']);
+      expect(refused.error?.code, source).toBe('STORE_UNREADABLE');
+      expect(refused.error?.message, source).toContain("Refusing to copy 'cmd.test' while an alias map its name is looked up in cannot be read");
+      expect(entryFiles(), source).toEqual(before);
+    }
+    const overMcp = await mcp('reverie_copy', { source: 'tt', dest: 'c.x' });
+    expect(overMcp.isError).toBe(true);
+    expect(overMcp.text).toContain("Refusing to copy 'cmd.test' while an alias map its name is looked up in cannot be read");
+    expect(entryFiles()).toEqual(before);
+    expect(fs.readFileSync(map, 'utf8')).toBe('{ not json\n');
+
+    fs.writeFileSync(map, text);
+    expect(json(['copy', 'tt', 'c.x']).result).toEqual({ source: 'cmd.test', dest: 'c.x', flagged: ['c.x'] });
+    expect(json(['run', 'c.x']).error?.message).toBe(PLAIN_ASK);
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('a flag already on the destination stays when an entry with no flag is copied over it', () => {
     ok(['set', 'cmd.kept', 'touch deployed.mark', '--confirm']);
     expect(json(['copy', 'cmd.test', 'cmd.kept', '-f']).result).toEqual({ source: 'cmd.test', dest: 'cmd.kept' });
