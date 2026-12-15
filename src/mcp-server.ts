@@ -49,7 +49,8 @@ import {
   projectStoreInUse,
 } from "./utils/paths";
 import { fileURLToPath } from "url";
-import { hasProjectStore, updateEntries, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
+import { hasProjectStore, updateStore, updateAll, loadMeta, loadMetaMerged, getStalenessTag, getEffectiveScope, assertProjectScope, rescanStores, storeDirOf } from "./store";
+import { copyFlaggedLine, gatedCopySources } from "./copy";
 import { resetSections } from "./utils/resetSections";
 import { repliesPhrase, replyLeftNote, REPLY_TYPES, type CascadeOutcome, type ReplyFile } from "./utils/replies";
 import {
@@ -84,9 +85,10 @@ import { logAudit, queryAuditLog, sanitizeParams, getAuditPath } from "./utils/a
 import { formatStatsReport } from "./commands/statsReport";
 import type { ErrorCode } from "./utils/output";
 import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, autoWriteRefused } from "./projectResolution";
+import { confirmListInGitReasons } from "./utils/trackedList";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsAsGitHasThem, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -178,7 +180,7 @@ function storeUnreadableErrorResponse(err: StoreUnreadableError) {
   const structured = JSON.stringify({
     code: err.code,
     attempted: err.attempted,
-    files: err.files.map(f => ({ kind: f.kind, ...(f.key !== undefined && { key: f.key }), file: f.path, reason: f.reason })),
+    files: err.files.map(f => ({ kind: f.kind, ...(f.key !== undefined && { key: f.key }), file: f.path, reason: f.reason, ...(f.listedAs !== undefined && { listedAs: f.listedAs }) })),
   }, null, 2);
   const response = {
     content: [
@@ -1126,7 +1128,9 @@ server.tool(
       }
       const scope = toScope(scopeParam);
       ensureDataDirectoryExists();
-      const resolvedSource = resolveTypedName(source, scope).key;
+      // The lookup's gate names go with its key: what a run by that name asks for (#305 F158).
+      const asked = resolveTypedName(source, scope);
+      const resolvedSource = asked.key;
       const value = getValue(resolvedSource, scope);
 
       if (value === undefined) {
@@ -1141,8 +1145,18 @@ server.tool(
         return errorResponse(`Key '${dest}' already exists. Pass force: true to overwrite.`, 'INVALID_INPUT');
       }
 
+      // #305 F158: the copy of a gated entry is gated. Asked before anything is written.
+      const sources = typeof value === "string" ? [resolvedSource] : Object.keys(flattenObject({ [resolvedSource]: value }));
+      const { gated, by: flaggedBy } = gatedCopySources(resolvedSource, sources, asked.gateNames, unreadableGlobalAliasesFor(typedContext(scope)));
+      let flagged: string[] = [];
       if (typeof value === "string") {
-        setValue(dest, value, scope);
+        if (gated.has(resolvedSource)) {
+          // The value and its flag in one store write (#268).
+          setValueWithMeta(dest, value, scope, { confirm: true });
+          flagged = [dest];
+        } else {
+          setValue(dest, value, scope);
+        }
       } else {
         // Batch: load once, set all leaves, save once.
         // Apply the project-resolution guard before the bulk write — this
@@ -1155,23 +1169,29 @@ server.tool(
         if (!isValidEntryKey(dest)) return errorResponse(`Invalid key: ${jsonName(dest)}`);
         const leaves = Object.entries(flattenObject({ [resolvedSource]: value }))
           .map(([flatKey, flatVal]): [string, string] => [dest + flatKey.slice(resolvedSource.length), String(flatVal)]);
+        flagged = [...gated].map(from => dest + from.slice(resolvedSource.length)).sort();
         // #305 F37: a source holding a pair would make a new one: refused, as import is.
         const pairs = pairsProblem(leaves.map(([leafKey]) => leafKey), `Cannot copy '${resolvedSource}' to '${dest}': the copy contains`);
         if (pairs !== undefined) return errorResponse(pairs, 'INVALID_INPUT');
         // #305 L43: no leaf lands under an alias's name, in either store.
         assertNoAliasHidesNow(leaves.map(([leafKey]) => leafKey), writeScope);
         // #254: under the store lock, against the store as it stands there.
-        updateEntries((entries, meta) => {
+        // #305 F158: with the flags of the gated leaves, in the same write.
+        updateStore((current) => {
           // #216 / #224: every destination leaf is checked against the
           // store as it stands, before the first is set. A refusal saves
           // nothing.
-          assertKeysWritable(entries, leaves.map(([leafKey]) => leafKey));
-          for (const [leafKey, leafValue] of leaves) setNestedValue(entries, leafKey, leafValue);
-          meta[dest] = Date.now();
+          assertKeysWritable(current.entries, leaves.map(([leafKey]) => leafKey));
+          for (const [leafKey, leafValue] of leaves) setNestedValue(current.entries, leafKey, leafValue);
+          const confirm = { ...current.confirm };
+          for (const key of flagged) confirm[key] = true;
+          return { ...current, _meta: { ...(current._meta ?? {}), [dest]: Date.now() }, confirm };
         }, writeScope);
       }
 
-      return textResponse(`Copied: ${resolvedSource} -> ${dest}`);
+      return textResponse(flagged.length > 0
+        ? `Copied: ${resolvedSource} -> ${dest}\n${copyFlaggedLine(flaggedBy, dest, flagged)}`
+        : `Copied: ${resolvedSource} -> ${dest}`);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       // #216 / #224: the refusal is complete on its own.
@@ -1451,6 +1471,11 @@ function runGated(
   // #303 item 1: so is a run that read project aliases while the global
   // alias map cannot be read. The caller decides it (unreadableGlobalAliasesFor).
   if (opts.aliasesUnread !== undefined) needsConfirm = true;
+  // #305 F155, F156: and when git tracks more of a store's confirmation list
+  // than the store reads (trackedList.ts). Asked of git last, and only for a
+  // run that would otherwise go unasked.
+  const listInGit = needsConfirm || opts.force || opts.dry ? [] : confirmListInGitReasons();
+  if (listInGit.length > 0) needsConfirm = true;
 
   // #305 F54: what the text shows. `command` itself is what the token
   // approves and stays as stored. #305 F103: a line holding a control
@@ -1465,7 +1490,8 @@ function runGated(
     // #305 F103: why the walk stopped can quote a stored value: spelled as the command is.
     const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${indentValue(shownCommand(unchecked))}).\n`)
       + (unusedWhy === '' ? '' : `${unusedWhy.charAt(0).toUpperCase()}${unusedWhy.slice(1)}.\n`)
-      + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`);
+      + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`)
+      + listInGit.map(w => `${w.charAt(0).toUpperCase()}${w.slice(1)}.\n`).join('');
     const prompt = () =>
       `⚠ This command requires confirmation before execution:\n$ ${shown}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
     if (opts.confirm_token) {
@@ -2014,6 +2040,8 @@ server.tool(
           otherEntryKeys: () => otherStoreEntryKeys(target),
           unreadable: (keys, sidecars) => unreadableWriteTargets(storeDirOf(target), keys, sidecars),
         });
+        // #305 F156 (review of #351): and what git shows of the sidecars, as the CLI asks.
+        assertSidecarsAsGitHasThem(target, [...(aliasesSection ? ['aliases'] as const : []), ...(confirmSection ? ['confirm'] as const : [])]);
         try {
           createAutoBackup('pre-import', target);
         } catch (err) {
@@ -2125,6 +2153,8 @@ server.tool(
       // Resolved first: a reset that is refused (no project for an
       // unscoped write) writes no backup either.
       const target = resolveScopeForWrite(scope);
+      // #305 F152, F156 (review of #351): what the store would refuse, before the backup, as the CLI asks.
+      assertSidecarsWritable(() => target, type === 'all' ? ['aliases', 'confirm'] : type === 'aliases' || type === 'confirm' ? [type] : [], true);
       try {
         createAutoBackup('pre-reset', target);
       } catch (err) {

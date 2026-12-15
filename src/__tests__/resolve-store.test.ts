@@ -81,6 +81,9 @@ function gitConflict(key: string, ours: string, theirs: string): void {
   };
   const put = (value: string, updated: number) => fs.writeFileSync(file(`${key}.json`), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
   git('init', '-q', '-b', 'main');
+  // A store as its first write makes it: with its list and its map (#305
+  // F159: in a work tree, no write makes one for a store that lacks it).
+  for (const name of ['_confirm.json', '_aliases.json']) if (!fs.existsSync(file(name))) fs.writeFileSync(file(name), '{}');
   put('base side', T0);
   git('add', '-A');
   git('commit', '-qm', 'base');

@@ -67,6 +67,10 @@ describe('#280: a reference resolves in the store of the entry that holds it', (
     outside = path.join(root, 'outside');
     for (const d of [dataDir, path.join(clone, '.reverie'), outside]) fs.mkdirSync(d, { recursive: true });
     spawnSync('git', ['init', '-q', clone]);
+    // A store as `init` makes it: with its list and its map (#305 F159: in
+    // a work tree, a store without them makes every run ask).
+    ship('_confirm.json', {});
+    ship('_aliases.json', {});
     // The audit's global store: the user's own commands and settings.
     setGlobal('cfg.ver', 'echo 1.0');
     setGlobal('cfg.host', 'prod.example');

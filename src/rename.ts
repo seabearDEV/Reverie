@@ -30,6 +30,7 @@ import { gatedByFlags } from './confirm';
 import { KeyCollisionError, assertKeysWritable, jsonName, printableName, quotedName, renameDestinationProblem } from './utils/keyCollision';
 import { flattenObject, getNestedValue, removeNestedValue, removeFlatKeysUnder, setNestedValue, storedKindAt } from './utils/objectPath';
 import { StoreUnreadableError, rmCommand } from './utils/unreadable';
+import { assertStoresAsGitHasThem } from './utils/trackedList';
 import { getBinaryName } from './utils/binaryName';
 import { storedSpellingOf } from './utils/entryIdentity';
 import { isValidEntryKey } from './utils/directoryStore';
@@ -113,6 +114,10 @@ export function renameKey(oldKey: string, newKey: string, scope: Scope | undefin
   let replyMoves: { dir: string; moves: ReplyMove[] } | undefined;
 
   try {
+    // #305 F155, F157 (review of #351): not from files git shows may hold
+    // another branch's text, or that the disk has lost. Asked of git before
+    // the locks are taken: it is another process, and may take its time.
+    assertStoresAsGitHasThem(`rename '${oldKey}'`, 'a rename takes the entry, its alias and its flag from those files');
     updateUnderBothLocks(writeScope, (target, other) => {
       assertListsReadable(oldKey, target, other);
       assertNothingUnreadableUnder(oldKey, target);

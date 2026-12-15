@@ -364,10 +364,12 @@ reverie
   .option('-G, --global', 'Target global data store')
   .action(async (source: string, dest: string, options: { force?: boolean, global?: boolean }) => {
     const scope = options.global ? 'global' as const : undefined;
-    const resolvedSource = resolveTyped(source, scope);
+    // The lookup's gate names go with its key: what a run by that name asks for (#305 F158).
+    const asked = resolveTypedName(source, scope);
+    const resolvedSource = asked.key;
     await withCliInstrumentation(
       { tool: 'reverie_copy', key: dest, rawKey: source, scope, copySourceKey: resolvedSource, params: { source: resolvedSource, dest } },
-      () => commands.copyEntry(resolvedSource, dest, options.force, options.global)
+      () => commands.copyEntry(resolvedSource, dest, options.force, options.global, asked.gateNames)
     );
   });
 

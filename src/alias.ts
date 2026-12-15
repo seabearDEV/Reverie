@@ -30,25 +30,42 @@ export function nameView(): NameView {
 }
 
 /**
+ * The alias map that makes a run ask, whose names are looked up in `ctx`;
+ * undefined when none does.
+ *
  * #303 item 1 (owner decision, 2026-11-27): the global alias map, when it
- * cannot be read and a run whose names are looked up in `ctx` reads project
- * aliases; undefined otherwise. The gate checks a name's global target too
- * (#279), so that a project alias cannot take the name away from the user's
- * global alias to a flagged entry — and with the global map unreadable it
- * cannot see that target. The run then asks, as it does while a
- * confirmation list cannot be read. A global-only run (-G, MCP scope
- * "global", a global chain's members) reads no project alias, and outside a
- * project there is none. Decide it from the context the run's first name
- * was looked up in: a global chain's members are global names, but the
- * chain's own name was not.
+ * cannot be read and the run reads project aliases. The gate checks a
+ * name's global target too (#279), so that a project alias cannot take the
+ * name away from the user's global alias to a flagged entry, and with the
+ * global map unreadable it cannot see that target. The run then asks, as it
+ * does while a confirmation list cannot be read. A global-only run (-G, MCP
+ * scope "global", a global chain's members) reads no project alias, and
+ * outside a project there is none. Decide it from the context the run's
+ * first name was looked up in: a global chain's members are global names,
+ * but the chain's own name was not.
+ *
+ * #305 F152 (the confirmation pass on #351): and any map the lookup reads
+ * that its directory lists under another name. Until F152's fix such a map
+ * was read, so a name it holds for a flagged entry asked; not read, the
+ * name is looked up as an entry, and one of that name in the other store
+ * ran unasked. No name typed can be told from an alias there, so every run
+ * that reads the map asks. A map that does not parse under its own name
+ * makes a run ask only by the rule above: no version read one.
  */
 export function unreadableGlobalAliasesFor(ctx: NameContext): UnreadableFile | undefined {
+  for (const store of aliasStoresSeen(nameView(), ctx)) {
+    const map = unreadableAliasMap(store);
+    if (map?.reason === 'name') return map;
+  }
   if (!readsProjectAliases(ctx) || !hasProjectStore()) return undefined;
   return unreadableAliasMap('global');
 }
 
-/** Why a run asks while the global alias map cannot be read (unreadableGlobalAliasesFor). */
+/** Why a run asks while an alias map cannot be read (unreadableGlobalAliasesFor). */
 export function unreadableGlobalAliasesReason(f: UnreadableFile): string {
+  if (f.reason === 'name') {
+    return `an alias map is not read while its directory lists it under another name, so the gate cannot see whether a name is an alias there of an entry that requires confirmation (${describeUnreadable(f)})`;
+  }
   return `the global alias map cannot be read, so the gate cannot see whether a project alias stands in front of a global alias to an entry that requires confirmation (${describeUnreadable(f)})`;
 }
 
