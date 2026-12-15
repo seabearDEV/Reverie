@@ -380,9 +380,13 @@ function confirmListHint(reason: 'parse' | 'read', it: string): string {
  * is not on the disk prints (trackedList.ts).
  */
 function emptyListHint(lists: UnreadableFile[], it: string): string {
-  const make = lists.map(f => `\`printf '{}\\n' > ${spelledWord(displayPath(f.path))}\``).join(' and ');
   return `Restore ${it} from version control or a backup copy of it (not a \`data export\` file: that is no list, and the store refuses it too). `
-    + `If this store has no flag to keep, a list that holds none ends this: ${make}.`;
+    + `If this store has no flag to keep, a list that holds none ends this: ${emptyListCommands(lists)}.`;
+}
+
+/** The command that writes a list that holds no flag, for each of `lists`. */
+function emptyListCommands(lists: UnreadableFile[]): string {
+  return lists.map(f => `\`printf '{}\\n' > ${spelledWord(displayPath(f.path))}\``).join(' and ');
 }
 
 /**
@@ -564,7 +568,12 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
     const lists = broken.filter(f => f.kind === 'confirm');
     if (lists.length === 0) return hint;
     // #305 F163: lists that are empty files have a way out of their own.
-    const listHint = (it: string): string => (lists.every(f => f.empty) ? emptyListHint(lists, it) : confirmListHint(reason, it));
+    // The review of #354, 1.3: with a list of each kind, each gets its own:
+    // F122's alone says to keep every line of a file that has none.
+    const empty = lists.filter(f => f.empty);
+    const listHint = (it: string): string => (empty.length === lists.length ? emptyListHint(lists, it)
+      : empty.length === 0 ? confirmListHint(reason, it)
+        : `${confirmListHint(reason, it)} The empty file has no line to keep: if its store has no flag to keep, a list that holds none ends this for it: ${emptyListCommands(empty)}.`);
     if (lists.length === broken.length) return listHint(each(reason));
     return `${hint} Not the confirmation list: ${listHint('it').replace(/^./, c => c.toLowerCase())}`;
   };

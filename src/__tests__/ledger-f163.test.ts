@@ -481,3 +481,36 @@ describe('F163, the review 1.1: resolve and a side that is an empty file', () =>
     expect(fs.readFileSync(list(), 'utf8')).toBe('');
   }, SLOW_TEST_MS);
 });
+
+/**
+ * The review of #354, 1.3. With one list an empty file and the other not
+ * valid in another way, the message for the two printed F122's way alone:
+ * edit the file by hand, keeping every line, which says nothing for a file
+ * that has none. Each list gets its own way now.
+ */
+describe('F163, the review 1.3: one list an empty file and the other not valid in another way', () => {
+  const KEEP = 'edit the file by hand, keeping every `"<key>": true` line in it';
+  it.each([
+    ['the project\'s list empty, the global one holding a value that is not true', () => { fs.writeFileSync(list(), ''); fs.writeFileSync(globalFile('_confirm.json'), '{"g.dep": false}\n'); }, () => '.reverie/_confirm.json'],
+    ['the global list empty, the project\'s holding text that is not JSON', () => { fs.writeFileSync(globalFile('_confirm.json'), ''); fs.writeFileSync(list(), '{'); }, () => globalFile('_confirm.json')],
+  ])('%s: the message for the two prints both ways, the printf for the empty one alone; pasted, the empty one is no longer named', (_what, make, emptyPath) => {
+    make();
+    const command = `\`printf '{}\\n' > ${emptyPath()}\``;
+    for (const args of [['run', 'cmd.test'], ['context', '-p']]) {
+      const out = rvr(args);
+      expect(out.all).toContain('2 store files cannot be read');
+      expect(out.all).toContain(KEEP);
+      expect(out.all).toContain(`The empty file has no line to keep: if its store has no flag to keep, a list that holds none ends this for it: ${command}.`);
+      expect(out.all.split("printf '{}").length - 1).toBe(1);
+    }
+    expect(ran('tested')).toBe(false);
+    const pasted = spawnSync('bash', ['-c', command.slice(1, -1)], { cwd: proj, env: env() });
+    expect(pasted.status, pasted.stderr.toString()).toBe(0);
+    const after = rvr(['run', 'cmd.test']);
+    expect(after.status).toBe(1);
+    expect(after.all).not.toContain('is an empty file');
+    expect(after.all).not.toContain("printf '{}");
+    expect(after.all).toContain(KEEP);
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+});
