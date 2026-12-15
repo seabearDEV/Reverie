@@ -760,8 +760,8 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
     const ageTag = getStalenessTag(k, meta);
     const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
     return Object.hasOwn(payload.full, k)
-      ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
-      : { key: k, text: formatIndexText(payload.index[k], textPage ? shownValueLines : undefined), ageTag, replyTag, kind: 'index' as const };
+      ? { key: spelledName(k), text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
+      : { key: spelledName(k), text: formatIndexText(payload.index[k], textPage ? shownValueLines : undefined), ageTag, replyTag, kind: 'index' as const };
   });
 }
 
@@ -923,7 +923,7 @@ export function computeContextSizes(
     // text page's (#305 F54: a value's further lines indented) or the plain
     // one's (#305 F130: the value as stored), with the tags the line prints
     // after it (#305 F108).
-    const bytes = Buffer.byteLength(`${k}: ${textPage ? indentValue(text) : text}${tagOf(k)}\n`, 'utf8');
+    const bytes = Buffer.byteLength(`${spelledName(k)}: ${textPage ? indentValue(text) : text}${tagOf(k)}\n`, 'utf8');
     const ns = namespaceOf(k);
     const agg = byNs.get(ns) ?? { entries: 0, bytes: 0, shape };
     agg.entries += 1;
@@ -1108,6 +1108,7 @@ export function storeProblemWarnings(scope: Scope | undefined): { code: string; 
     for (const p of pairs.slice(0, STORE_PROBLEMS_CAP)) out.push({ code: ALIAS_OVER_ENTRY, message: aliasOverEntryMessage(p) });
     const rest = pairs.length - STORE_PROBLEMS_CAP;
     if (rest > 0) out.push({ code: ALIAS_OVER_ENTRY, message: `… and ${rest} more alias${rest === 1 ? '' : 'es'} in front of an entry; ${lint} lists them.` });
+    if (scope === 'project') loadAliases('global'); // not read above: for the refusal below
   } catch (err) {
     // #305 F138 (its review, F): a global store that is refused is said.
     // This look is the only one a project's page takes at the global store,

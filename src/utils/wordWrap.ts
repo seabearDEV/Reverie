@@ -70,6 +70,11 @@ export function shownLogValue(text: string): string {
   return shownValueLines(text).replace(/\r(?!\n)/g, '\n');
 }
 
+/** `text` with its lines after the first set in by `pad`, as a log row prints a value: at the margin one could pass for a row of its own. */
+export function underFirstLine(text: string, pad: string): string {
+  return text.replace(/\n(?=[^\r\n])/g, `\n${pad}`);
+}
+
 // Matching the ESC control character is the whole point here (ANSI SGR codes).
 // eslint-disable-next-line no-control-regex
 const ANSI_REGEX = /\x1b\[[0-9;]*m/g;

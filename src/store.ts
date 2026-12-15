@@ -935,6 +935,11 @@ function refuseLegacyMigration(): void {
   refuseLegacyBesideStore();
   const file = unreadableLegacyFile(getDataDirectory());
   if (file !== undefined) throw new LegacyMigrationRefusal(file);
+  const storeDir = getGlobalStoreDirPath();
+  if (fs.statSync(storeDir, { throwIfNoEntry: false })?.isDirectory() === false) {
+    globalMigrationRefusal = new LegacyMigrationRefusal({ notADirectory: storeDir });
+    throw globalMigrationRefusal;
+  }
 }
 
 /** F141's question, asked with the store's lock held (refusalBesideStore). Latched for this call: asking can wait that lock out. */

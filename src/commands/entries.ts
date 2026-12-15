@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { loadData, handleError, getValue, getValueWithStore, getValueForWrite, setValue, setValueWithMeta, removeValue, Scope } from '../storage';
 import { flattenObject, setNestedValue } from '../utils/objectPath';
-import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand, jsonName } from '../utils/keyCollision';
+import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationProblem, hiddenKeysUnder, storedSpellingOf, quotedName, shownCommand, spelledName, jsonName } from '../utils/keyCollision';
 import { renameKey, RenameRefusal, renameNotes, type RenameResult } from '../rename';
 import { isValidEntryKey } from '../utils/directoryStore';
 import { hasProjectStore, updateStore, loadMeta, loadMetaMerged, getStalenessTag } from '../store';
@@ -28,6 +28,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { isEncrypted, encryptValue, decryptValue } from '../utils/crypto';
 import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, UNRESOLVED_WARNING_CODE, CYCLE_WARNING_CODE, cycleWarning, StrictInterpolationError, type UnresolvedOnRead, type EntryStore } from '../utils/interpolate';
 import { getBinaryName } from '../utils/binaryName';
+import { GLOBAL_STORE_REFUSED, storeProblemWarnings } from './context';
 import { isJsonMode, setResult, failJson, addWarning, recordErrorCode, type ErrorCode } from '../utils/output';
 import { markValueStored } from '../utils/writeAmp';
 import { writeSourceCommand } from '../utils/sourceOutput';
@@ -991,7 +992,7 @@ function displayFlatEntries(flat: Record<string, string>, aliasMap: Record<strin
   if (!options.values) {
     if (options.plain) {
       for (const k of Object.keys(flat)) {
-        console.log(k);
+        console.log(spelledName(k));
       }
       return;
     }
@@ -1018,7 +1019,7 @@ function displayFlatEntries(flat: Record<string, string>, aliasMap: Record<strin
   if (options.plain) {
     for (const [k, v] of Object.entries(entries)) {
       const strVal = typeof v === 'string' ? v : JSON.stringify(v);
-      console.log(`${k}: ${isEncrypted(strVal) ? '[encrypted]' : strVal}`);
+      console.log(`${spelledName(k)}: ${isEncrypted(strVal) ? '[encrypted]' : strVal}`);
     }
     return;
   }
@@ -1220,6 +1221,8 @@ export async function getEntry(key?: string, options: GetOptions = {}): Promise<
         } else {
           setResult(jsonFlatEntries(loadData(listingScope), options.source, listingStore, strict));
         }
+        // A project's keys are whole without the global store; that it is refused is said, as the front page says it.
+        if (listingScope === 'project') for (const p of storeProblemWarnings('project')) if (p.code === GLOBAL_STORE_REFUSED) addWarning(p.message, p.code);
       } catch (err) {
         if (!(err instanceof StrictInterpolationError)) throw err;
         printError(err.message);

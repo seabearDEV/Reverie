@@ -351,6 +351,8 @@ export function resolutionHint(f: UnreadableFile): string {
   // #305 F156: trackedList.ts ran the commands it gives.
   if (f.reason === 'git') return f.git?.fix ?? '';
   if (f.kind === 'confirm') return f.empty ? emptyListHint([f], displayPath(f.path)) : confirmListHint(f.reason, displayPath(f.path));
+  // Not "delete it": in a git work tree a run asks for a map that is not there, so that was a first step of two.
+  if (f.reason === 'read' && f.kind === 'aliases') return `Replace ${displayPath(f.path)} with a regular file: the map from a backup, or \`{}\` for no alias (the store does not follow a symbolic link, read a directory, or remove a file it cannot read).`;
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 

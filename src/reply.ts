@@ -196,7 +196,9 @@ export function replyTo(req: ReplyRequest, scope: Scope | undefined): ReplyOutco
   // twin check below ask what it listed.
   loadEntries(store);
   // The key as the store lists it: the filename carries the post's spelling.
-  const key = found === undefined ? HANDOFF_KEY : (storedSpellingOf(store, req.key) ?? req.key);
+  // A handoff post under another case, on a disk that keeps both names, is the post (handoffPostKey): the note goes to its thread.
+  const posts = found === undefined ? threadTwins(store, HANDOFF_KEY) : [];
+  const key = found === undefined ? (posts.length === 1 ? posts[0] : HANDOFF_KEY) : (storedSpellingOf(store, req.key) ?? req.key);
   if (!keyTakesReplies(key)) {
     throw new ReplyRefusal(`'${key}' is too long to take replies: over ${REPLY_KEY_MAX_BYTES} bytes, and a reply's filename must fit in 255.`, 'INVALID_INPUT');
   }

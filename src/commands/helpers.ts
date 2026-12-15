@@ -7,7 +7,7 @@ import { loadConfirmKeys } from '../confirm';
 import { isEncrypted } from '../utils/crypto';
 import { VALUE_LINE_BREAK, interpretEscapes, shownValueLine, visibleLength, wordWrap } from '../utils/wordWrap';
 import { getBinaryName } from '../utils/binaryName';
-import { printableName, quotedName } from '../utils/keyCollision';
+import { printableName, spelledName, quotedName } from '../utils/keyCollision';
 import { isJsonMode, failJson, addWarning, recordErrorCode, ErrorCode, type EnvelopeError } from '../utils/output';
 
 export function printSuccess(message: string): void {
@@ -45,7 +45,7 @@ export function printWarning(message: string, code?: string): void {
 export function displayKeys(keys: string[], keyToAliasMap?: Record<string, string>): void {
   const aliasMap = keyToAliasMap ?? buildKeyToAliasMap();
   for (const key of keys) {
-    const colorizedPath = colorizePathByLevels(key);
+    const colorizedPath = colorizePathByLevels(spelledName(key));
     // Own properties only: the map is a plain object, and `aliasMap[key]`
     // for a key named `toString` reads the function it inherits (#305 F21).
     const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;
@@ -65,7 +65,7 @@ export function displayEntries(entries: Record<string, string>, keyToAliasMap?: 
   // does not look at files, so it misses a flag that gates only that way.
   const confirmKeys = new Set(Object.entries(loadConfirmKeys()).filter(([, flag]) => flag === true).map(([k]) => k.toLowerCase()));
   Object.entries(entries).forEach(([key, value]) => {
-    const colorizedPath = colorizePathByLevels(key);
+    const colorizedPath = colorizePathByLevels(spelledName(key));
     const alias = Object.hasOwn(aliasMap, key) ? aliasMap[key] : undefined;   // #305 F21, as in displayKeys
     const confirmTag = confirmKeys.has(key.toLowerCase()) ? ` ${color.red('[confirm]')}` : '';
     const displayed = isEncrypted(value) ? '[encrypted]' : interpretEscapes(value);
@@ -280,6 +280,17 @@ export function getInvalidDataTypeMessage(type: string): string {
 
 export function getInvalidResetTypeMessage(type: string): string {
   return `Invalid type: ${printableName(type)}. Must be 'entries', 'aliases', 'confirm', 'all', 'audit', or 'telemetry'`;
+}
+
+/**
+ * Whether a command that asks first must refuse: there is no terminal to ask
+ * on. It printed what it would do, did nothing and exited 0 (owner decision
+ * 2026-12-15). `instead` says what to pass.
+ */
+export function refusedWithoutTerminal(command: string, instead: string): boolean {
+  if (process.stdin.isTTY) return false;
+  printError(`\`${getBinaryName()} ${command}\` asks first, and there is no terminal to ask on. Nothing was changed. ${instead}`, 'REQUIRES_CONFIRMATION');
+  return true;
 }
 
 export async function confirmOrAbort(prompt: string): Promise<boolean> {

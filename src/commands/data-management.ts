@@ -6,7 +6,7 @@ import { loadAliases, otherStoreAliases, restoredAliasesOverEntries } from '../a
 import { loadConfirmKeys, assertConfirmListsExportable } from '../confirm';
 import { ExportOptions, ImportOptions, ResetOptions } from '../types';
 import path from 'path';
-import { validateDataType, validateResetType, confirmOrAbort, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
+import { validateDataType, validateResetType, confirmOrAbort, refusedWithoutTerminal, getInvalidDataTypeMessage, getInvalidResetTypeMessage, printSuccess, printError, printWarning } from './helpers';
 import { flattenObject, expandFlatKeys } from '../utils/objectPath';
 import { computeImportSections, assertImportedAliasesFree, assertImportedEntriesUnhidden, assertReplaceStorable } from '../utils/importSections';
 import { otherStoreEntryKeys, aliasOverEntryMessage, ALIAS_OVER_ENTRY } from '../utils/aliasNames';
@@ -302,6 +302,7 @@ export async function importData(type: string, file: string, options: ImportOpti
     // Surface includesEncrypted so the user knows decryptable ciphertext
     // is about to land in the store.
     if (!options.force && !options.preview) {
+      if (refusedWithoutTerminal(`data import ${type}`, 'Look over what --preview shows, then pass --force.')) return;
       console.log(color.yellow(`⚠ This will ${options.merge ? 'merge' : 'replace'} your ${type} file.`));
       if (envelope?.includesEncrypted) {
         console.log(color.yellow('⚠ Import contains decryptable ciphertext (includesEncrypted: true).'));
@@ -606,6 +607,7 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
   try {
     // Confirm before resetting unless --force is used
     if (!options.force) {
+      if (refusedWithoutTerminal(`data reset ${type}`, 'Pass --force to reset without being asked.')) return;
       console.log(color.yellow(`⚠ This will reset your ${type} to an empty state.`));
       const confirmed = await confirmOrAbort('Continue? [y/N] ');
       if (!confirmed) return;

@@ -37,6 +37,9 @@ const ARROW = String.fromCodePoint(0x2192);
 /** A value: a plain line, then one that retitles the window (OSC 0) and holds a C1 CSI and DEL. */
 const VALUE = `first\nsecond ${ESC}]0;title${BEL}${CSI}2J${DEL}`;
 const VALUE_LINE2 = `$'second ${BS}x1b]0;title${BS}x07${BS}xc2${BS}x9b2J${BS}x7f'`;
+/** A logged value's further lines, under its first: `rvr audit`, and reverie_audit. */
+const UNDER = `\n${' '.repeat(16)}`;
+const MCP_UNDER = '\n    ';
 /** A reply's text, the same way. */
 const REPLY = `note one\nreply ${ESC}[2J${BEL}${CSI}${DEL}`;
 const REPLY_LINE2 = `$'reply ${BS}x1b[2J${BS}x07${BS}xc2${BS}x9b${BS}x7f'`;
@@ -160,17 +163,17 @@ describe('#305 F131: the audit log prints no terminal control', () => {
 
   it('CLI: a value, a reply, a key, an error and the names of a row are spelled', () => {
     const shows = [
-      `- first\n${VALUE_LINE2}\n`,
+      `- first${UNDER}${VALUE_LINE2}\n`,
       '+ plain\n',
-      `+ note one\n${REPLY_LINE2}\n`,
+      `+ note one${UNDER}${REPLY_LINE2}\n`,
       `reverie_get  ${NAME_SH}  cli  FAIL`,
-      `error: $'boom ${BS}x1b[2J${BS}x7f'\n$'second ${BS}xc2${BS}x9b0m'\n`,
+      `error: $'boom ${BS}x1b[2J${BS}x7f'${UNDER}$'second ${BS}xc2${BS}x9b0m'\n`,
       `mcp/${NAME_SH}  FAIL`,
       `$'p${BS}x1b[2Jq'\n`,
     ];
     clean(ok(['audit', '--include-test']).all, shows, 'audit');
     clean(ok(['audit', '--include-test', '-D']).all, [...shows, `alias${ARROW}${K_NAME_SH}`], 'audit -D');
-    clean(ok(['audit', 'k.v', '--include-test', '--writes']).all, [`- first\n${VALUE_LINE2}\n`, `+ note one\n${REPLY_LINE2}\n`], 'audit k.v --writes');
+    clean(ok(['audit', 'k.v', '--include-test', '--writes']).all, [`- first${UNDER}${VALUE_LINE2}\n`, `+ note one${UNDER}${REPLY_LINE2}\n`], 'audit k.v --writes');
     // The period it was given, in the heading.
     clean(ok(['audit', '--include-test', '--period', NAME]).all, [`last ${NAME_SH}, `], 'audit --period');
   }, SLOW_TEST_MS);
@@ -188,12 +191,12 @@ describe('#305 F131: the audit log prints no terminal control', () => {
     const FORGED = `x${CR}       12:00  reverie_set  deploy  cli  OK`;
     ok(['set', 'k.cr', FORGED]);
     ok(['set', 'k.cr', 'plain']);
-    const lines = 'x\n       12:00  reverie_set  deploy  cli  OK\n';
-    clean(ok(['audit', 'k.cr', '--include-test']).all, [`- ${lines}`, `+ ${lines}`], 'audit, a lone CR');
+    const lines = (under: string) => `x${under}       12:00  reverie_set  deploy  cli  OK\n`;
+    clean(ok(['audit', 'k.cr', '--include-test']).all, [`- ${lines(UNDER)}`, `+ ${lines(UNDER)}`], 'audit, a lone CR');
     // The newest row is the last, and its last line ends the text.
-    clean(await mcp('reverie_audit', { include_test: true, key: 'k.cr' }), [`  - ${lines}`, `  + ${lines.trimEnd()}`], 'reverie_audit, a lone CR');
+    clean(await mcp('reverie_audit', { include_test: true, key: 'k.cr' }), [`  - ${lines(MCP_UNDER)}`, `  + ${lines(MCP_UNDER).trimEnd()}`], 'reverie_audit, a lone CR');
     const text = await follow(['audit', '--follow', '--include-test'], () => { ok(['set', 'f.cr', FORGED]); }, 'deploy  cli  OK');
-    clean(text, ['reverie_set  f.cr  cli  OK', `+ ${lines}`], 'audit --follow, a lone CR');
+    clean(text, ['reverie_set  f.cr  cli  OK', `+ ${lines(UNDER)}`], 'audit --follow, a lone CR');
     // The row as logged, for a script.
     const rows = json(['audit', 'k.cr', '--include-test']).result as { before?: string; after?: string }[];
     expect(rows.some(r => r.after === FORGED)).toBe(true);
@@ -204,7 +207,7 @@ describe('#305 F131: the audit log prints no terminal control', () => {
     const CR = c(13);
     const row = (key: string) => ({ ts: Date.now(), session: 's-cr', src: 'cli', tool: 'reverie_get', op: 'read', key, success: false, error: `boom${CR}       12:00  reverie_set  deploy  cli  OK`, test: true });
     fs.appendFileSync(path.join(dataDir, 'audit.jsonl'), `${JSON.stringify(row('e.cr'))}\n`);
-    const shown = 'boom\n       12:00  reverie_set  deploy  cli  OK\n';
+    const shown = `boom${UNDER}       12:00  reverie_set  deploy  cli  OK\n`;
     const listed = ok(['audit', 'e.cr', '--include-test']).all;
     expect(listed).not.toContain(CR);
     expect(listed).toContain(shown);
@@ -215,7 +218,7 @@ describe('#305 F131: the audit log prints no terminal control', () => {
 
   it('a CRLF in a logged value prints as it is', () => {
     ok(['set', 'k.crlf', `a${c(13)}\nb`]);
-    expect(ok(['audit', 'k.crlf', '--include-test']).all).toContain(`+ a${c(13)}\nb\n`);
+    expect(ok(['audit', 'k.crlf', '--include-test']).all).toContain(`+ a${c(13)}${UNDER}b\n`);
   }, SLOW_TEST_MS);
 
   it('CLI: --json gives the rows as logged', () => {
@@ -252,7 +255,7 @@ describe('#305 F131: the audit log prints no terminal control', () => {
 
   it('audit --follow: the text is spelled; --json streams each row as logged', async () => {
     const text = await follow(['audit', '--follow', '--include-test'], () => { ok(['set', 'f.text', VALUE]); }, VALUE_LINE2);
-    clean(text, ['reverie_set  f.text  cli  OK', `+ first\n${VALUE_LINE2}\n`], 'audit --follow');
+    clean(text, ['reverie_set  f.text  cli  OK', `+ first${UNDER}${VALUE_LINE2}\n`], 'audit --follow');
     const rows = await follow(['--json', 'audit', '--follow', '--include-test'], () => { ok(['set', 'f.json', VALUE]); }, '"f.json"');
     const line = rows.split('\n').find(l => l.includes('"f.json"'));
     expect(line, rows).toBeDefined();
@@ -261,15 +264,15 @@ describe('#305 F131: the audit log prints no terminal control', () => {
 
   it('MCP: reverie_audit spells them too', async () => {
     const shows = [
-      `  - first\n${VALUE_LINE2}\n`,
-      `  + note one\n${REPLY_LINE2}\n`,
+      `  - first${MCP_UNDER}${VALUE_LINE2}\n`,
+      `  + note one${MCP_UNDER}${REPLY_LINE2}\n`,
       `  ${NAME_SH}  [auto]  FAIL`,
-      `  error: $'boom ${BS}x1b[2J${BS}x7f'\n$'second ${BS}xc2${BS}x9b0m'\n`,
+      `  error: $'boom ${BS}x1b[2J${BS}x7f'${MCP_UNDER}$'second ${BS}xc2${BS}x9b0m'\n`,
       `  project=$'/tmp/dir/p${BS}x1b[2Jq'  agent=${NAME_SH}\n`,
     ];
     clean(await mcp('reverie_audit', { include_test: true }), shows, 'reverie_audit');
     clean(await mcp('reverie_audit', { include_test: true, detailed: true }), [...shows, `alias->${K_NAME_SH}`], 'reverie_audit, detailed');
-    clean(await mcp('reverie_audit', { include_test: true, key: 'k.v', writes_only: true }), [`  - first\n${VALUE_LINE2}\n`], 'reverie_audit, a key');
+    clean(await mcp('reverie_audit', { include_test: true, key: 'k.v', writes_only: true }), [`  - first${MCP_UNDER}${VALUE_LINE2}\n`], 'reverie_audit, a key');
     clean(await mcpInJsonMode('reverie_audit', { include_test: true, detailed: true }), [...shows, `alias->${K_NAME_SH}`], 'reverie_audit, a server in JSON mode');
   }, SLOW_TEST_MS);
 });
@@ -324,7 +327,7 @@ describe('#305 F131: resolve prints no terminal control', () => {
     const got = json(['get', 'arch.store']).result as { 'arch.store': string; _replies: { text: string }[] };
     expect(got['arch.store']).toBe(`ours ${VALUE}`);
     expect(got._replies[0].text.startsWith(`theirs ${VALUE}\n[the side `)).toBe(true);
-    clean(ok(['audit', 'arch.store', '--include-test']).all, [`+ ours first\n${VALUE_LINE2}\n`], 'audit, after resolve');
+    clean(ok(['audit', 'arch.store', '--include-test']).all, [`+ ours first${UNDER}${VALUE_LINE2}\n`], 'audit, after resolve');
   }, SLOW_TEST_MS);
 
   it('outside a git work tree a side\'s label is the file\'s text: spelled, and in --json as it is', () => {

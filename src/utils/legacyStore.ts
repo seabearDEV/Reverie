@@ -38,6 +38,11 @@ export interface FailedLegacyMigration {
   failure: unknown;
 }
 
+/** Something else, a file say, at the store directory's path, with no legacy file beside it. */
+export interface NoStoreDirectory {
+  notADirectory: string;
+}
+
 /**
  * #305 F141: legacy files beside something at the store directory's path.
  * `present` is the one listing of them, made with the store's lock held: the
@@ -72,8 +77,8 @@ export interface LegacyBesideStore {
  * filesystem refused, and let another store stand in.
  */
 export class LegacyMigrationRefusal extends Error {
-  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration | LegacyBesideStore) {
-    super('failure' in cause ? notMigratedMessage(cause) : 'storeDir' in cause ? besideStoreMessage(cause) : unreadableMessage(cause));
+  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration | LegacyBesideStore | NoStoreDirectory) {
+    super('notADirectory' in cause ? `The global store is not available: ${cause.notADirectory} is not a directory, and the store is one. Nothing was written. Move it away, and run the command again.` : 'failure' in cause ? notMigratedMessage(cause) : 'storeDir' in cause ? besideStoreMessage(cause) : unreadableMessage(cause));
     this.name = 'LegacyMigrationRefusal';
   }
 }

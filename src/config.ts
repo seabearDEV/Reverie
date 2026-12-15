@@ -228,6 +228,8 @@ function readMigrationRecord(configPath: string): MigrationRecord | null {
 }
 
 function writeMigrationRecord(configPath: string, record: MigrationRecord): void {
+  // A directory in its place reads as a record that lists no key: left so, it stops no setting from being saved.
+  if (fs.statSync(migrationRecordPath(configPath), { throwIfNoEntry: false })?.isDirectory()) return;
   const out: Record<string, unknown> = { format: SPARSE_FORMAT, stored: [...record.stored].sort() };
   if (record.olderRewriteSeen !== undefined) out.olderRewriteSeen = record.olderRewriteSeen;
   atomicWriteFileSync(migrationRecordPath(configPath), JSON.stringify(out, null, 2));
@@ -299,9 +301,27 @@ export function clearConfigCache(): void {
   lastReadWarning = null;
 }
 
+/**
+ * The file a write goes to: what `config.json` links to, when it is a link
+ * (one kept with other dotfiles). The rename replaced the link and left its
+ * target as it was, and reads follow the link.
+ */
+function configWriteTarget(configPath: string): string {
+  try {
+    if (!fs.lstatSync(configPath).isSymbolicLink()) return configPath;
+  } catch {
+    return configPath; // no file there yet
+  }
+  try {
+    return fs.realpathSync(configPath);
+  } catch {
+    return path.resolve(path.dirname(configPath), fs.readlinkSync(configPath)); // its target is not there yet
+  }
+}
+
 /** Write the sparse form of `config`. Call under the config lock. */
 function writeConfigFile(configPath: string, config: Config): void {
-  atomicWriteFileSync(configPath, JSON.stringify(toSparse(config), null, 2));
+  atomicWriteFileSync(configWriteTarget(configPath), JSON.stringify(toSparse(config), null, 2));
   configCache = { ...config };
   configCacheMtime = fs.statSync(configPath).mtimeMs;
 }
