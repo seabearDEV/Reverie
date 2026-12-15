@@ -55,7 +55,7 @@ bun scripts/release-notes-check/v$VERSION.mjs /tmp/rvr-next/rvr --old "$(command
 
 Expect `0 failed`. A FAIL means the notes or the binary is wrong: correct one of them before tagging.
 
-No one disk runs every check: some need a disk that keeps two spellings of a name apart, others one that folds them. On a Mac's own volume v1.4.0's check skips three. Run it once more with its scratch directories on a case-sensitive image, where those three run and four others skip (three need a disk that folds names, one a file of another account that this one can hard-link):
+No one disk runs every check: some need a disk that keeps two spellings of a name apart, others one that folds them. On a Mac's own volume v1.4.0's check skips three. Run it once more with its scratch directories on a case-sensitive image, where those three run and thirteen others skip (twelve need a disk that folds names, one a file of another account that this one can hard-link):
 
 ```bash
 hdiutil create -size 3g -fs "Case-sensitive APFS" -volname rvrcs /tmp/rvrcs.dmg
@@ -199,7 +199,7 @@ the deprecation/error fires.
 The bootstrap changed shape on both surfaces, and on a shell machine the MCP server gets no everyday use — exercise `reverie_context` through an MCP client, not only the CLI. Extend this list with the behaviour of anything merged after it was written. The read lines want a populated repo (this one); the lines that write want the scratch project.
 
 - [ ] The docs site (#322): the Docs site workflow ran after the Release workflow and kept the artifact `reverie-docs-site-v1.4.0` (if it did not run, `gh workflow run docs-site.yml -f tag=v1.4.0`). Then, in the seabear.dev repository, `npm run deploy:reverie -- v1.4.0`, and https://reverie.seabear.dev shows the release's pages. The first deploy needs that repository's one-time setup. `bun scripts/docs/check.mjs --rvr "$(command -v rvr)"` against the released binary prints `all good`
-- [ ] The release notes (#321): `bun scripts/release-notes-check/v1.4.0.mjs "$(command -v rvr)"` against the released binary prints `0 failed`. Its six checks that need 1.3.0 skip here; they ran before tagging, with `--old`, against the same commit. `gh release view v1.4.0` shows the notes above the generated list
+- [ ] The release notes (#321): `bun scripts/release-notes-check/v1.4.0.mjs "$(command -v rvr)"` against the released binary prints `0 failed`. Its seven checks that need 1.3.0 skip here; they ran before tagging, with `--old`, against the same commit. `gh release view v1.4.0` shows the notes above the generated list
 
 - [ ] `rvr context -p` (in a populated repo): the handoff banner is the first thing printed; the pinned namespaces (`project.*`, `commands.*`, `conventions.*`) render in full when they fit the budget; every other entry is one line, a gist ending in `… [+84B]`-style when it was cut; the last line is `[tier: standard (N entries: X in full, Y indexed) — open an entry with rvr get <key>, or use --tier full for everything]` (#188). In this repo `project.*` alone is larger than the default budget leaves room for, so with a default config expect it as index lines too, and a `[demoted to index: project.* …]` notice just above the footer
 - [ ] `rvr get <an indexed key>` prints the whole entry; `rvr context -p --tier full` prints everything and has no footer

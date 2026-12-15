@@ -872,6 +872,7 @@ export function contextJsonResult(payload: ContextPayload): Record<string, unkno
       ...(f.key !== undefined && { key: f.key }),
       file: displayPath(f.path),
       reason: f.reason,
+      ...(f.listedAs !== undefined && { listedAs: f.listedAs }),
     }));
   }
   return result;

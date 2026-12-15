@@ -92,6 +92,9 @@ describe('#289: the reference walk follows the run', () => {
     fs.mkdirSync(globalStore(), { recursive: true });
     fs.mkdirSync(projectStore(), { recursive: true });
     spawnSync('git', ['init', '-q', project]);
+    // A store as `init` makes it: with its list and its map (#305 F159: in
+    // a work tree, a store without them makes every run ask).
+    for (const file of ['_confirm.json', '_aliases.json']) fs.writeFileSync(path.join(projectStore(), file), '{}');
     // The user's flagged global command, as in the issue.
     write(globalStore(), { fl: `${touch('flagged')}; echo F` });
     flag(globalStore(), 'fl');

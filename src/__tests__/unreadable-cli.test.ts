@@ -473,10 +473,12 @@ describe('a store with git conflict markers in it (#215)', () => {
       expect(read('_confirm.json')).toBe(before);
     });
 
-    it('a plain set and a copy do not involve the list and still work', () => {
+    it('a plain set does not involve the list and still works; a copy is refused, since the flag it would carry may be in that list (#305 F158)', () => {
       expect(rvr('set', '--global', 'arch.store', 'v2').status).toBe(0);
-      expect(rvr('copy', '--global', 'arch.store', 'arch.copy').status).toBe(0);
-      expect(json('get', 'arch.copy').result).toEqual({ 'arch.copy': 'v2' });
+      const copied = rvr('copy', '--global', 'arch.store', 'arch.copy');
+      expect(copied.status).toBe(1);
+      expect(copied.stderr).toContain("Refusing to copy 'arch.store' while the global store's confirmation list cannot be read");
+      expect(fs.existsSync(file('arch.copy.json'))).toBe(false);
       expect(read('_confirm.json')).toBe(before);
     });
 

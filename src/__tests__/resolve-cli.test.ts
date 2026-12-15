@@ -1119,6 +1119,8 @@ describe('the global store', () => {
     const g = path.join(dataDir, 'store');
     fs.mkdirSync(g, { recursive: true });
     git(['init', '-q', '-b', 'main'], false, g);
+    // A store as its first write makes it: with its list and its map (#305 F159).
+    for (const file of ['_confirm.json', '_aliases.json']) fs.writeFileSync(path.join(g, file), '{}');
     const putG = (value: string, updated: number) => fs.writeFileSync(path.join(g, 'gk.json'), serializeEntryWrapper({ value, meta: { created: T0, updated } }));
     merge(() => putG('base', T0), () => putG('b', T0 + HOUR), () => putG('a', T0 + 2 * HOUR), 'merge', g);
     // #305 F93: the fix the bootstrap states once for its list says -G for the global store's file,

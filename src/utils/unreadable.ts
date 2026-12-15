@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { getBinaryName } from './binaryName';
 import { inWorkTree, workTreeTop } from './gitIndex';
+import { shellSpelling } from './keyCollision';
 
 /**
  * `reply` (#189): a reply file, or `_replies` itself (no key). The store's
@@ -28,8 +29,15 @@ export type UnreadableKind = 'entry' | 'aliases' | 'confirm' | 'reply';
  * `conflict`: git conflict markers. `parse`: anything else that fails to
  * parse. `read`: not a regular file the store can read — a symbolic link
  * (never followed, #159), a directory, or a file it may not read (#283).
+ * `name` (#305 F152): an alias map or a confirmation list whose directory
+ * lists it under another name, which a disk that folds names opens for the
+ * store's path. Whatever it holds, it is not read as the store's.
+ * `git` (#305 F156): a confirmation list that is not on the disk, where a
+ * write would make a new one, while git tracks one or gives no answer
+ * (trackedList.ts, which gives the words in `git`). Thrown for that write;
+ * no scan reports it.
  */
-export type UnreadableReason = 'conflict' | 'parse' | 'read';
+export type UnreadableReason = 'conflict' | 'parse' | 'read' | 'name' | 'git';
 
 export interface UnreadableFile {
   kind: UnreadableKind;
@@ -38,6 +46,10 @@ export interface UnreadableFile {
   /** The entry's dotted key, for kind 'entry'; the key a reply's filename names, for kind 'reply'. */
   key?: string;
   reason: UnreadableReason;
+  /** For reason 'name': the name the directory lists for the file, when the listing has it. */
+  listedAs?: string;
+  /** For reason 'git': what is the matter (a clause after the path), and the way out (sentences). */
+  git?: { why: string; fix: string };
 }
 
 /**
@@ -217,13 +229,94 @@ function isRepliesDir(f: UnreadableFile): boolean {
   return f.kind === 'reply' && f.key === undefined;
 }
 
-/** `<path> has unresolved git conflict markers` / `<path> is not a valid store file` / `<path> is not a regular file …`. */
+/**
+ * #305 F152: the name its directory lists for the file `filePath` opens.
+ * The path's own last part when the listing holds exactly that; else the
+ * listed name of the same file (device and inode), which a disk that folds
+ * names opened for it; undefined when the directory cannot be listed or
+ * lists no such file. The listing decides: no name is folded here, since
+ * which spellings open a file is the disk's rule (context.confirmGate).
+ */
+function listedNameOf(filePath: string): string | undefined {
+  const dir = path.dirname(filePath);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+  const base = path.basename(filePath);
+  if (names.includes(base)) return base;
+  try {
+    const opened = fs.lstatSync(filePath, { bigint: true });
+    return names.find(name => {
+      try {
+        const st = fs.lstatSync(path.join(dir, name), { bigint: true });
+        return st.dev === opened.dev && st.ino === opened.ino;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * #305 F152: an alias map or a confirmation list that opens at `filePath`
+ * and that its directory does not list by that name, as the file the store
+ * reports; undefined when the listing holds the name. For a path that
+ * opens: a missing file is the caller's to tell first.
+ */
+export function listedUnderAnotherName(filePath: string, kind: 'aliases' | 'confirm'): UnreadableFile | undefined {
+  const listed = listedNameOf(filePath);
+  if (listed === path.basename(filePath)) return undefined;
+  return { kind, path: filePath, reason: 'name', ...(listed !== undefined ? { listedAs: listed } : {}) };
+}
+
+/** `<path> has unresolved git conflict markers` / `<path> is not a valid store file` / `<path> is not a regular file …` / `<path> is listed in its directory as …`. */
 export function describeUnreadable(f: UnreadableFile): string {
   if (isRepliesDir(f)) return `${displayPath(f.path)} is not a directory the store can read (a symbolic link, a file, or a directory without permission)`;
   const why = f.reason === 'conflict' ? 'has unresolved git conflict markers'
     : f.reason === 'read' ? 'is not a regular file the store can read (a symbolic link, a directory, or a file without read permission)'
+    : f.reason === 'name' ? listedUnder(f)
+    : f.reason === 'git' ? f.git?.why ?? 'is not on this disk, and git may track it'
     : 'is not a valid store file';
   return `${displayPath(f.path)} ${why}`;
+}
+
+/** A path or a name as one word a shell reads back as it is: spelled `$'…'` when it holds anything but printable ASCII. */
+export function spelledWord(s: string): string {
+  return shellSpelling(s) ?? shellWord(s);
+}
+
+/**
+ * #305 F152: what the directory lists for a sidecar it does not list by
+ * the store's name. The listed name is spelled when it is not plain ASCII
+ * (`$'_con\xef\xac\x81rm.json'`): a ligature prints like the letters it
+ * stands for.
+ */
+function listedUnder(f: UnreadableFile): string {
+  return f.listedAs !== undefined
+    ? `is listed in its directory as ${spelledWord(f.listedAs)}, a name this disk opens for it`
+    : 'opens a file its directory does not list under that name';
+}
+
+/**
+ * #305 F152: the way out of a sidecar listed under another name. No store
+ * command is one: the store's own write goes through the listed name and
+ * leaves it (run on APFS). The file may be one a merge brought, holding
+ * another list than the store's, so it is read before it is renamed; and a
+ * confirmation list is never deleted (F122).
+ */
+function nameHint(f: UnreadableFile, named = false): string {
+  const want = path.basename(f.path);
+  const mv = f.listedAs !== undefined
+    ? ` (\`mv ${spelledWord(displayPath(path.join(path.dirname(f.path), f.listedAs)))} ${spelledWord(displayPath(f.path))}\`)`
+    : '';
+  const never = f.kind === 'confirm' ? ' Never delete it: every entry it flags would then run unasked.' : '';
+  const lead = named ? `The text of ${displayPath(f.path)} may be another file's: read it` : 'Its text may be another file\'s: read it';
+  return `${lead}, then rename it to \`${want}\`${mv}.${never}`;
 }
 
 /**
@@ -245,6 +338,10 @@ export function resolutionHint(f: UnreadableFile): string {
     return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it')
       : `Restore ${displayPath(f.path)} from version control or a backup, or delete it: a reply is a file of its own that nothing else refers to.`;
   }
+  // #305 F152: before the kinds: a sidecar listed under another name has one way out, whichever it is.
+  if (f.reason === 'name') return nameHint(f);
+  // #305 F156: trackedList.ts ran the commands it gives.
+  if (f.reason === 'git') return f.git?.fix ?? '';
   if (f.kind === 'confirm') return confirmListHint(f.reason, displayPath(f.path));
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
@@ -436,6 +533,8 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
     ['parse', 'Not a valid store file', withConfirmList('parse',
       restoreHint(`Restore ${each('parse')}`, `\`${rmAnyCommand('')}\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store)`))],
     ['read', 'Not a regular file', withConfirmList('read', readHint(`Replace ${each('read')}`, 'it'))],
+    // #305 F152: each such file has its own listed name to rename from.
+    ['name', 'Listed under another name', files.filter(f => f.reason === 'name').map(f => nameHint(f, true)).join(' ')],
   ];
   const present = hints.filter(([reason]) => files.some(f => f.reason === reason));
   if (present.length === 1) return [present[0][2]];
@@ -712,16 +811,51 @@ export function listUnreadableFiles(sourceId?: string): UnreadableFile[] {
  * way. Scans that store first. A no-op when no such store is registered (a
  * mocked store). 'project' with no project store reports nothing either: the
  * store refuses that write before it writes anything (#294).
+ *
+ * Also asked before the backup of `data reset` (#305 F152, F156; review of
+ * #351): the store's refusal came after it, so each refused try left a
+ * backup and rotated the oldest one out. `kinds` may be empty, and then
+ * nothing is scanned: any write of the whole store is still refused where
+ * a sidecar is not on the disk and git tracks it.
  */
-export function assertSidecarsWritable(target: () => string, kinds: ('aliases' | 'confirm')[]): void {
+export function assertSidecarsWritable(target: () => string, kinds: ('aliases' | 'confirm')[], replacing = false): void {
   let sourceId: string;
   try {
     sourceId = target();
   } catch {
     return;
   }
-  const broken = unreadableSidecars(sourceId, kinds);
+  // `replacing`: the write puts a new sidecar in place of one it cannot
+  // read (`data reset`, #305 L16), all but one its directory lists under
+  // another name, which a write goes through and leaves (F152).
+  const broken = kinds.length === 0 ? [] : unreadableSidecars(sourceId, kinds).filter(f => !replacing || f.reason === 'name');
   if (broken.length > 0) throw new StoreUnreadableError(broken, 'write');
+  // #305 F156, F157: what git shows of the sidecars this command writes,
+  // which no read of the store can: one the disk does not have and git
+  // tracks, one git tracks a second path for. The store refuses the write
+  // itself; asked here too, before the value lands.
+  assertSidecarsAsGitHasThem(sourceId, kinds);
+}
+
+/**
+ * The git half of assertSidecarsWritable, alone: for a replacing import,
+ * whose own check has read the sidecars it rewrites (assertReplaceStorable)
+ * and refuses only those. `kinds`: the sections the import names.
+ */
+export function assertSidecarsAsGitHasThem(sourceId: string, kinds: readonly ('aliases' | 'confirm')[]): void {
+  const refusal = sidecarProbe?.(sourceId, kinds);
+  if (refusal !== undefined) throw refusal;
+}
+
+let sidecarProbe: ((sourceId: string, kinds: readonly ('aliases' | 'confirm')[]) => StoreUnreadableError | undefined) | undefined;
+
+/**
+ * trackedList.ts registers its question here: that module imports this
+ * one, so this one does not import it. Unset under a mocked store, as the
+ * sources are.
+ */
+export function registerSidecarProbe(probe: (sourceId: string, kinds: readonly ('aliases' | 'confirm')[]) => StoreUnreadableError | undefined): void {
+  sidecarProbe = probe;
 }
 
 /**
