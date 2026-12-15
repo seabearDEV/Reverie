@@ -3590,6 +3590,8 @@ await check('Known issues: where there is no terminal, data reset and data impor
     fs.writeFileSync(map, 'not json\n');
     const asked = b.r(['run', 'kn.run'], { cwd: p });
     expect(asked.code === 1 && !fs.existsSync(mark) && (asked.out + asked.err).includes(`data reset aliases${FORCE}`), `the warning beside the run's question: ${show(asked)}`);
+    const page = b.r(['context', '-p'], { cwd: p });
+    expect(page.code === 0 && page.out.includes('data reset aliases` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add `--force`)'), `the front page: ${show(page)}`);
     const copy = b.r(['--json', 'copy', 'kn.a', 'kn.b'], { cwd: p });
     const printed = /or remove it: `\S+ (data reset aliases)`, which empties it \(it asks first; where there is no terminal to answer at, add `(--force)`\)\. Then retry\.$/.exec(copy.json?.error?.message ?? '');
     expect(copy.ecode === 'STORE_UNREADABLE' && printed, `the copy's refusal: ${show(copy)}`);
@@ -3602,7 +3604,7 @@ await check('Known issues: where there is no terminal, data reset and data impor
   }
 });
 
-await check('Known issues: for an alias map that is a directory, a symbolic link or a file without read permission, in a git work tree: deleted by hand as the message offers, the map is not on the disk and the next run asks for that; that message\'s own way out ends it (git checkout where git tracks the map, an empty map where git ignores the store)', () => {
+await check('Known issues: for an alias map that is a directory, a symbolic link or a file without read permission, in a git work tree: deleted by hand as the message offers, the map is not on the disk and the next run asks for that; that message\'s own way out ends it (git checkout where git tracks the map, an empty map where git ignores the store); where git itself tracks a symbolic link there, the checkout writes the link back and the message\'s second way ends it', () => {
   const root = process.getuid?.() === 0;
   const states = [
     ['a directory', (map) => { fs.rmSync(map); fs.mkdirSync(map); }, (map) => fs.rmdirSync(map)],
@@ -3642,6 +3644,39 @@ await check('Known issues: for an alias map that is a directory, a symbolic link
       const third = b.r(['--json', 'run', 'kn.t'], { cwd: p });
       expect(third.code === 0 && ran(), `${where}, after \`${way}\`: ${show(third)}`);
     }
+  }
+
+  // The confirmation pass on #353, 1.2: git itself tracks a link at the map's path, as a clone can ship one.
+  {
+    const b = box('map-deleted-by-hand-tracked-link');
+    const p = b.proj();
+    const mark = path.join(b.dir, 'ran.mark');
+    const ran = () => { const there = fs.existsSync(mark); fs.rmSync(mark, { force: true }); return there; };
+    b.r(['set', 'kn.t', `touch ${mark}`], { cwd: p });
+    b.r(['alias', 'set', 'kt', 'kn.t'], { cwd: p });
+    const map = store(p, '_aliases.json');
+    const link = () => fs.lstatSync(map, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+    fs.rmSync(map); fs.symlinkSync('nowhere.json', map);
+    git(p, 'add', '-f', '.reverie');
+    git(p, 'commit', '-qm', 'base');
+    expect(/^120000 /.test(git(p, 'ls-files', '-s', '--', '.reverie/_aliases.json')), `git does not track a link: ${git(p, 'ls-files', '-s')}`);
+    const first = b.r(['run', 'kn.t'], { cwd: p });
+    expect(first.code === 1 && !ran() && /with a regular file, or delete it by hand/.test(first.out + first.err), `a tracked link: ${show(first)}`);
+    fs.rmSync(map);
+    const second = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+    const message = second.json?.error?.message ?? '';
+    expect(second.ecode === 'REQUIRES_CONFIRMATION' && !ran() && /git tracks the alias map/.test(message), `a tracked link, deleted by hand: ${show(second)}`);
+    const [checkout, outOfGit] = printedGit(message);
+    const [empty] = printedByHand(message);
+    expect(/ checkout -- /.test(checkout ?? '') && / rm --cached -- /.test(outOfGit ?? '') && empty, `a tracked link: the two ways: ${message}`);
+    paste(checkout, p);
+    const again = b.r(['run', 'kn.t'], { cwd: p });
+    expect(link() && again.code === 1 && !ran() && /with a regular file, or delete it by hand/.test(again.out + again.err), `a tracked link, after \`${checkout}\`: ${show(again)}`);
+    fs.rmSync(map);
+    paste(outOfGit, p);
+    paste(empty, p);
+    const last = b.r(['--json', 'run', 'kn.t'], { cwd: p });
+    expect(!link() && last.code === 0 && ran(), `a tracked link, after the second way: ${show(last)}`);
   }
 });
 
