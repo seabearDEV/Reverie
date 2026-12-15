@@ -322,14 +322,21 @@ describe('a sidecar that does not parse', () => {
     expect(store.unreadable().map(f => [f.kind, f.reason])).toEqual([['aliases', 'parse'], ['confirm', 'parse']]);
   });
 
-  it('an empty or missing sidecar is simply empty', () => {
+  // #305 F163 (owner decision 2026-12-14): an empty file was an empty map too.
+  it('a missing sidecar is simply empty; one that is an empty file is reported, and no alias or flag is read from it', () => {
     const store = makeStore();
     store.save(data({ a: { b: 'v' } }));
     gitWrite(aliasesPath(), '');
     fs.rmSync(confirmPath());
     const when = Date.now() / 1000 + 2000;
     fs.utimesSync(dir, when, when);
-    expect(store.load().aliases).toEqual({});
+    const loaded = store.load();
+    expect(loaded.aliases).toEqual({});
+    expect(loaded.confirm).toEqual({});
+    expect(store.unreadable()).toEqual([{ kind: 'aliases', path: aliasesPath(), reason: 'parse', empty: true }]);
+    gitWrite(aliasesPath(), '{}');
+    fs.utimesSync(dir, when + 10, when + 10);
+    store.load();
     expect(store.unreadable()).toEqual([]);
   });
 
