@@ -1064,6 +1064,22 @@ export function unreadableAliasMap(sourceId: string): UnreadableFile | undefined
 }
 
 /**
+ * #305 F160, the third fix round of #353 (owner decision 2026-12-14): is `f`
+ * the project's own alias map, not read for what the file is or holds? That
+ * is the one reason a run asks for an alias map that no run asked for before
+ * F160. A run gate that would ask for it alone still asks git about the
+ * stores first, as it did before F160 (confirmListInGitReasons), and names
+ * what git shows before the map: a second tracked spelling of the map, or a
+ * list git tracks that the disk has not, has its own way out, and the reset
+ * the map's hint names is refused while git shows the first. A map listed
+ * under another name (F152) and the global map (#303) made a run ask before
+ * F160, and a run that asks for one of them is not asked of git, as before.
+ */
+export function ownAliasMapUnread(f: UnreadableFile | undefined): boolean {
+  return f !== undefined && f.reason !== 'name' && unreadableAliasMap('project')?.path === f.path;
+}
+
+/**
  * True while any scanned store's confirmation list is unreadable. The `run`
  * gates OR this with the entry's own flag, so they fail closed: a conflicted
  * `_confirm.json` loads as empty, and "no flag" would run entries that

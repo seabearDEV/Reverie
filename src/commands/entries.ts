@@ -21,7 +21,7 @@ import { hasConfirm, setConfirm, removeConfirm, flagsListedUnder, flagsGating } 
 import { resolveScopeForWrite, unusedProjectReason } from '../projectResolution';
 import { confirmListInGitReasons } from '../utils/trackedList';
 import { debug } from '../utils/debug';
-import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, confirmSetCommand, type UnreadableFile } from '../utils/unreadable';
+import { StoreUnreadableError, assertSidecarsWritable, assertSubtreeReadable, confirmListUnreadable, ownAliasMapUnread, listUnreadableFiles, invalidEntryFile, displayPath, unreadableAliasSetRefusal, unreadableWarning, StoreFileChangedError, keyCommand, confirmRemoveCommand, confirmRemoveAnyCommand, confirmSetCommand, type UnreadableFile } from '../utils/unreadable';
 import { GetOptions } from '../types';
 import { printSuccess, printWarning, printError, displayEntries, displayKeys, displayAliases, askConfirmation, askPassword } from './helpers';
 import { copyToClipboard } from '../utils/clipboard';
@@ -296,19 +296,25 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
     // #215: fail closed. An unreadable confirmation list loads as empty, so
     // while one is unreadable every entry is gated. hasConfirm runs first —
     // it does the scan the second check reads.
-    const asksAlready = [...confirmKeys].some(k => hasConfirm(k)) || unchecked !== undefined || confirmListUnreadable() || unusedProject !== undefined
-      || globalAliasesUnread !== undefined;
+    const asksForMore = [...confirmKeys].some(k => hasConfirm(k)) || unchecked !== undefined || confirmListUnreadable() || unusedProject !== undefined;
+    // The third fix round of #353: a run that asks for the project's own
+    // alias map alone (F160) is asked of git as it was before F160.
+    const ownMapOnly = !asksForMore && ownAliasMapUnread(globalAliasesUnread);
+    const asksAlready = asksForMore || globalAliasesUnread !== undefined;
     // #305 F155, F156: and when git tracks more of a store's confirmation
     // list than the store reads: a second path this disk opens the list's
     // file for, or the list while the disk has none. Asked of git last, and
-    // only for a run that would otherwise go unasked: one git command.
-    const listInGit = asksAlready || options.yes || options.dry ? [] : confirmListInGitReasons();
+    // only for a run that would otherwise go unasked, or asks for F160's
+    // reason alone: one git command.
+    const listInGit = (asksAlready && !ownMapOnly) || options.yes || options.dry ? [] : confirmListInGitReasons();
     const refusalWith = (why: string | undefined): string => {
       const reasons = [
         ...(why === undefined ? [] : [`not every reference it reaches could be checked for a confirmation flag (${why})`]),
         ...(unusedProject === undefined ? [] : [unusedProjectReason(unusedProject)]),
-        ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
+        // What git shows goes before an alias map's reason: beside one it is
+        // there only with F160's, and its way out is the one to take first.
         ...listInGit,
+        ...(globalAliasesUnread === undefined ? [] : [unreadableGlobalAliasesReason(globalAliasesUnread)]),
       ];
       return reasons.length === 0
         ? 'Entry requires confirmation.'
