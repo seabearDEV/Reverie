@@ -1,0 +1,7 @@
+{
+  "value": "A CLI branch that needs a terminal (process.stdin.isTTY: the run gate's `Run this? [y/N]`, rm's and reset's questions) was untested until #353's fourth round: spawnSync gives the child a pipe, so every gate row ran the no-terminal branch, and a fix made there left the terminal branch behind (#305 F160, the pass's 2.1). Bun.spawn takes `terminal: { cols, rows, data(term, bytes) }` and gives the child a pty; write the answer with `child.terminal.write('n\\n')`, close it in `finally`. POSIX only: `it.skipIf(process.platform === 'win32')`. Use wide `cols`, or the terminal wraps the lines you match. The row to copy: 'at a terminal' in src/__tests__/ledger-f160.test.ts. When a gate change orders or adds reasons, change BOTH branches in entries.ts (refusalWith for no terminal, the warnings above the question for one) and the MCP gate.",
+  "meta": {
+    "created": 1797324685379,
+    "updated": 1797324685379
+  }
+}
