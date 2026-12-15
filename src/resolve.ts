@@ -172,10 +172,14 @@ function asEntrySide(raw: string | undefined): EntrySide | undefined {
  * either. For a confirmation list that is any value but `true` (#305 F128):
  * a side that is a `data export confirm` file gave the flags `$reverie` and
  * `confirm`, lost every flag inside it, and the merge said it kept them all.
+ * For either file that is a side of no bytes, or of white space only (#305
+ * F163; the review of #354, 1.1): the store no longer reads such a file as
+ * a map that holds nothing, and a merge with one dropped every flag, or
+ * every alias, the file held before it was cut, and ended the asking.
  */
 function asSidecarSide(raw: string | undefined, kind: 'aliases' | 'confirm'): Record<string, string> | undefined {
   if (raw === undefined) return undefined;
-  if (!raw.trim()) return {};
+  if (!raw.trim()) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
@@ -381,7 +385,7 @@ export function readConflict(name: string, scope: Scope | undefined): Conflict {
     exists ? 'INVALID_INPUT' : 'NOT_FOUND');
 }
 
-/** A sidecar that exists and is no valid map, as the store classifies one; undefined when it reads, or is missing or empty. */
+/** A sidecar that exists and is no valid map, as the store classifies one (an empty file is none: #305 F163); undefined when it reads, or is missing. */
 function sidecarProblem(filePath: string, kind: 'aliases' | 'confirm'): UnreadableFile | undefined {
   let st: fs.Stats;
   try {
@@ -395,6 +399,7 @@ function sidecarProblem(filePath: string, kind: 'aliases' | 'confirm'): Unreadab
   const misnamed = listedUnderAnotherName(filePath, kind);
   if (misnamed) return misnamed;
   if (asSidecarSide(raw, kind) !== undefined) return undefined;
+  if (!raw.trim()) return { kind, path: filePath, reason: 'parse', empty: true };
   return { kind, path: filePath, reason: classifyUnparseable(raw) };
 }
 

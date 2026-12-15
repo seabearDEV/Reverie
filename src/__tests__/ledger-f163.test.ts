@@ -410,3 +410,74 @@ describe('F163, the review 1.2: the global alias map cannot be read and the run 
     expect(ran('global')).toBe(false);
   }, SLOW_TEST_MS);
 });
+
+/**
+ * The review of #354, 1.1. `resolve` had its own copy of the line F163
+ * changed: a side of a conflict that is an empty file was merged as a list,
+ * or a map, that holds nothing. The merge then dropped every flag the file
+ * held before it was cut, said it kept them all, and ended the asking.
+ */
+describe('F163, the review 1.1: resolve and a side that is an empty file', () => {
+  /** `main` flags cmd.mine and `other` flags cmd.o, each in its own commit; then `cut` is committed on main and `other` merged. */
+  function conflictWith(cut: () => void): void {
+    git(['init', '-q', '-b', 'main']);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'one']);
+    git(['checkout', '-q', '-b', 'other']);
+    ok(['set', 'cmd.o', `touch ${mark('o')}`, '--confirm']);
+    ok(['alias', 'set', 't', 'cmd.test']);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'other']);
+    git(['checkout', '-q', 'main']);
+    ok(['set', 'cmd.mine', `touch ${mark('mine')}`, '--confirm']);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'main']);
+    cut();
+    git(['commit', '-qam', 'cut']);
+    expect(git(['merge', 'other'], true)).toContain('CONFLICT');
+  }
+
+  it.skipIf(!haveGit).each([['resolve', ['resolve', '_confirm']], ['resolve --keep ours', ['resolve', '_confirm', '--keep', 'ours']]])('a merge whose side of the list is the empty file: %s is refused and merges nothing, and the entry that side had flagged still asks', (_what, args) => {
+    conflictWith(() => fs.writeFileSync(list(), ''));
+    const conflicted = fs.readFileSync(list(), 'utf8');
+    expect(conflicted).toContain('<<<<<<<');
+    const resolved = json(args);
+    expect(resolved.error?.code).toBe('STORE_UNREADABLE');
+    expect(resolved.error?.message).toContain("git's stages for it are not two valid store files");
+    expect(fs.readFileSync(list(), 'utf8')).toBe(conflicted);
+    expect(json(['run', 'cmd.mine']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('mine')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!haveGit)('a merge whose side of the alias map is the empty file: resolve is refused, and a run by a name that side held asks and runs neither entry', () => {
+    conflictWith(() => fs.writeFileSync(aliasMap(), ''));
+    const conflicted = fs.readFileSync(aliasMap(), 'utf8');
+    expect(conflicted).toContain('<<<<<<<');
+    const resolved = json(['resolve', '_aliases']);
+    expect(resolved.error?.code).toBe('STORE_UNREADABLE');
+    expect(fs.readFileSync(aliasMap(), 'utf8')).toBe(conflicted);
+    expect(json(['run', 'd']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('global') || ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it('outside a git work tree, markers around a side of no bytes: resolve is refused, and a flagged entry still asks', () => {
+    const text = '<<<<<<< ours\n=======\n{"cmd.test": true}\n>>>>>>> theirs\n';
+    fs.writeFileSync(list(), text);
+    const resolved = json(['resolve', '_confirm']);
+    expect(resolved.error?.code).toBe('STORE_UNREADABLE');
+    expect(resolved.error?.message).toContain('its conflict markers do not give two valid store files');
+    expect(fs.readFileSync(list(), 'utf8')).toBe(text);
+    expect(json(['run', 'cmd.deploy']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it('a list that is an empty file with no conflict in it: the refusal itself says the file is empty, with the way out, where it said only that there was no conflict and left the file to the warning under it', () => {
+    fs.writeFileSync(list(), '');
+    const resolved = rvr(['resolve', '_confirm']);
+    expect(resolved.status).toBe(1);
+    const refusal = resolved.all.split('\n').find(line => line.includes('has no merge conflict to resolve')) ?? '';
+    expect(refusal).toContain('.reverie/_confirm.json is an empty file, which is not a valid store file');
+    expect(refusal).toContain("`printf '{}\\n' > .reverie/_confirm.json`");
+    expect(fs.readFileSync(list(), 'utf8')).toBe('');
+  }, SLOW_TEST_MS);
+});
