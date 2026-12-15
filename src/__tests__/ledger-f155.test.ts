@@ -219,21 +219,22 @@ function pasted(cmd: string, cwd = proj): string {
 }
 
 /**
- * Follow a refusal that prints both ways out, as it says to: read each of
- * the two tracked paths as git has it, with the two `git show` it prints,
- * and paste the pair that keeps the one holding `text`.
+ * Follow a refusal that prints a way out for each path, as it says to: read
+ * each of the `paths` tracked paths as git has it, with the `git show` it
+ * prints for each, and paste the pair that keeps the one holding `text`.
  */
-function keepTheOneHolding(text: string, message: string | undefined, cwd = proj): void {
+function keepTheOneHolding(text: string, message: string | undefined, cwd = proj, paths = 2): void {
   expect(message).toContain('which of them is the store\'s own cannot be told from here');
   const cmds = printed(message);
-  expect(cmds.length, message).toBe(6);
-  const shows = cmds.slice(0, 2);
+  // A `git show` for each path, then for each a `git rm --cached` of the others and its `git checkout`.
+  expect(cmds.length, message).toBe(paths * 3);
+  const shows = cmds.slice(0, paths);
   for (const show of shows) expect(show).toMatch(/ show :\.{1,2}\//);
   const held = shows.map(show => pasted(show, cwd));
   expect(held.filter(h => h === text).length, held.join(' | ')).toBe(1);
   // `show :./x` and `show :../y/x` name what the pairs name as `x` and `../y/x`.
   const kept = shows[held.indexOf(text)].replace(/^.* show :(\.\/)?/, '');
-  const checkout = cmds.slice(2).find(c => c.endsWith(` checkout -- ${kept}`));
+  const checkout = cmds.slice(paths).find(c => c.endsWith(` checkout -- ${kept}`));
   expect(checkout, message).toBeDefined();
   const rmCached = cmds[cmds.indexOf(checkout!) - 1];
   expect(rmCached).toContain(' rm --cached -- ');
@@ -1262,6 +1263,107 @@ describe.skipIf(!haveGit)('review of #351: the store\'s own path, and writes mad
       ok(['run', 'cmd.test']);
       expect(ran('tested')).toBe(true);
     }
+  }, SLOW_TEST_MS);
+
+  // The confirmation pass on #351: past two paths the commands were printed
+  // with `<path>` in them, and failed when pasted. Each is now printed with
+  // its paths, a pair for each path kept.
+  /** A path tracked in git alone, from the top, holding `text`: no checkout writes it. */
+  function trackOnly(file: string, text: string, top = proj): void {
+    const blob = git(['hash-object', '-w', '--stdin'], { cwd: top, input: text });
+    git(['update-index', '--add', '--cacheinfo', `100644,${blob},${file}`], { cwd: top });
+  }
+  const THREE = /git tracks 3 paths that are one file on this disk/;
+
+  it.skipIf(!FOLDS)('three tracked paths that are the list of a store git ignores, none of them the store\'s own: each printed pair, pasted, leaves git tracking the one path it keeps and the list holding that path\'s text; the run then asks for that one path, and its printed command ends that', () => {
+    const texts: Record<string, string> = {
+      '.Reverie/_confirm.json': '{"a.one": true}\n',
+      '.REVERIE/_confirm.json': '{"a.two": true}\n',
+      '.rEVERIE/_confirm.json': '{"a.three": true}\n',
+    };
+    for (let keep = 0; keep < 3; keep++) {
+      seedProject(path.join(root, `proj${keep}`));
+      fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+      commitAll();
+      for (const [file, text] of Object.entries(texts)) trackOnly(file, text);
+      git(['commit', '-qm', 'three spellings']);
+
+      const run = json(['run', 'cmd.test']);
+      expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+      expect(run.error?.message).toMatch(THREE);
+      expect(run.error?.message).not.toContain('<');
+      expect(ran('tested')).toBe(false);
+      const cmds = printed(run.error?.message);
+      expect(cmds.length, run.error?.message).toBe(9);
+      for (const show of cmds.slice(0, 3)) expect(Object.values(texts)).toContain(pasted(show));
+      const [rmCached, checkout] = cmds.slice(3 + keep * 2, 5 + keep * 2);
+      expect(rmCached).toContain(' rm --cached -- ');
+      const kept = / checkout -- \.\.\/(\S+)$/.exec(checkout)?.[1];
+      expect(kept, checkout).toBeDefined();
+      paste(rmCached);
+      paste(checkout);
+      expect(git(['ls-files']).split('\n').filter(f => /_confirm\.json$/i.test(f)), checkout).toEqual([kept!]);
+      expect(listText(), checkout).toBe(texts[kept!]);
+
+      // One path is left, and it is not the list's own: the run says so, with the one command that takes it out of git.
+      const next = json(['run', 'cmd.test']);
+      expect(next.error?.message, checkout).toMatch(FOREIGN);
+      expect(ran('tested')).toBe(false);
+      for (const cmd of printed(next.error?.message)) paste(cmd);
+      expect(git(['ls-files']).split('\n').filter(f => /_confirm\.json$/i.test(f)), checkout).toEqual([]);
+      expect(listText(), checkout).toBe(texts[kept!]);
+      ok(['run', 'cmd.test']);
+      expect(ran('tested')).toBe(true);
+    }
+  }, SLOW_TEST_MS * 2);
+
+  it.skipIf(!FOLDS)('three tracked paths for the list of a store two levels down, two of them through a directory named .reverie: Reverie says it cannot tell, and the pair that keeps the path whose printed `git show` is the list brings it back and leaves git that one path', () => {
+    const top = path.join(root, 'proj');
+    seedProject(path.join(top, 'pkg'));
+    commitAll(top);
+    const before = listText();
+    trackOnly('Pkg/.reverie/_confirm.json', '{}\n', top);
+    trackOnly('pkg/.Reverie/_confirm.json', '{"a.b": true}\n', top);
+    git(['commit', '-qm', 'two more paths'], { cwd: top });
+    expect(listText()).toBe(before);
+
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toMatch(THREE);
+    expect(run.error?.message).not.toContain('<');
+    expect(ran('tested')).toBe(false);
+    keepTheOneHolding(before, run.error?.message, proj, 3);
+    expect(listText()).toBe(before);
+    expect(git(['ls-files'], { cwd: top }).split('\n').filter(f => /_confirm\.json$/i.test(f))).toEqual(['pkg/.reverie/_confirm.json']);
+    expect(json(['run', 'cmd.deploy']).error?.message).toBe(PLAIN_ASK);
+    expect(ran('deployed')).toBe(false);
+    ok(['run', 'cmd.test']);
+    expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('six tracked paths that are the one list: a `git show` and a pair are printed for five of them, the sixth is counted, and a printed pair still takes every other path out of git, the sixth too', () => {
+    seedProject();
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    commitAll();
+    const dirs = ['.Reverie', '.REVERIE', '.rEVERIE', '.reVERIE', '.revERIE', '.reveRIE'];
+    for (const dir of dirs) trackOnly(`${dir}/_confirm.json`, `${JSON.stringify({ [dir]: true })}\n`);
+    git(['commit', '-qm', 'six spellings']);
+
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('git tracks 6 paths that are one file on this disk');
+    expect(run.error?.message).toContain('and the other 1 the same way');
+    expect(run.error?.message).toContain('or the same with one of the other 1 kept');
+    expect(run.error?.message).not.toContain('<');
+    const cmds = printed(run.error?.message);
+    expect(cmds.length, run.error?.message).toBe(15);
+    const [rmCached, checkout] = cmds.slice(13);
+    const kept = / checkout -- \.\.\/(\S+)$/.exec(checkout)?.[1];
+    expect(kept, checkout).toBeDefined();
+    paste(rmCached);
+    paste(checkout);
+    expect(git(['ls-files']).split('\n').filter(f => /_confirm\.json$/i.test(f))).toEqual([kept!]);
+    expect(JSON.parse(listText())).toEqual({ [path.dirname(kept!)]: true });
   }, SLOW_TEST_MS);
 
   it.skipIf(!FOLDS)('a store git ignores, and a merged branch that adds .Reverie/_confirm.json: git writes its text over the list, which no path of the store\'s own is tracked to tell, and the flagged entry does not run unasked', async () => {

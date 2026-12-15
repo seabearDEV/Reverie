@@ -575,8 +575,11 @@ function absentReason(found: readonly Absent[]): string {
  * path known (`keep`), the others leave git and that one is written back.
  * Without it (an entry file tracked under two names in the store's own
  * directory is two keys, #300; a store two levels down whose parent git
- * has under two spellings) which path stays is the reader's to say: both
- * ways are printed, each a pair that was run.
+ * has under two spellings) which path stays is the reader's to say: a way
+ * is printed for each path kept, each a pair that was run. Every command
+ * names its paths: one printed with a placeholder failed when pasted (the
+ * confirmation pass on #351). Past MAX_NAMED paths the first of them are
+ * printed, each still taking every other path out of git.
  */
 function secondWayOut(f: Second): string {
   const { short } = fileWords(f.file);
@@ -585,13 +588,17 @@ function secondWayOut(f: Second): string {
     // lists is the order git wrote them in a checkout, and a fresh clone
     // has the other (review of #351).
     const untold = `which of them is the store's own cannot be told from here, and the one that stays is what ${short} will hold`;
-    if (f.tracked.length === 2) {
-      const pair = (out: string, kept: string): string => `\`${gitFromStore(f, 'rm --cached', out)}\` then \`${gitFromStore(f, 'checkout', kept)}\``;
-      return `${untold}: read each as git has it (${f.tracked.map(t => `\`${gitShowFromStore(f, t)}\``).join(', ')}), then take the one that does not belong out of git, which leaves the file, and write the other back as git has it: `
-        + `${pair(f.tracked[1], f.tracked[0])}, or ${pair(f.tracked[0], f.tracked[1])}`;
-    }
     const from = `git -C ${spelledWord(displayPath(f.named))}`;
-    return `${untold}: take all but one out of git, which leaves the file: \`${from} rm --cached -- <path>\`; then \`${from} checkout -- <the path kept>\` writes ${short} as git has it`;
+    const keeping = (kept: string): string => `\`${from} rm --cached -- ${f.tracked.filter(t => t !== kept).map(gitWord).join(' ')}\` then \`${gitFromStore(f, 'checkout', kept)}\``;
+    const shows = (paths: readonly string[]): string => paths.map(t => `\`${gitShowFromStore(f, t)}\``).join(', ');
+    if (f.tracked.length === 2) {
+      return `${untold}: read each as git has it (${shows(f.tracked)}), then take the one that does not belong out of git, which leaves the file, and write the other back as git has it: `
+        + `${keeping(f.tracked[0])}, or ${keeping(f.tracked[1])}`;
+    }
+    const named = f.tracked.slice(0, MAX_NAMED);
+    const more = f.tracked.length - named.length;
+    return `${untold}: read each as git has it (${shows(named)}${more > 0 ? `, and the other ${more} the same way` : ''}), then take all but the one that belongs out of git, which leaves the file, and write that one back as git has it: `
+      + `${named.map(keeping).join(', or ')}${more > 0 ? `, or the same with one of the other ${more} kept` : ''}`;
   }
   const others = f.tracked.filter(t => t !== f.keep);
   return `take the other out of git, which leaves the file: ${others.map(t => `\`${gitFromStore(f, 'rm --cached', t)}\``).join(', ')}; `
