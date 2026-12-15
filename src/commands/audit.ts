@@ -117,14 +117,16 @@ function formatAuditEntry(entry: AuditEntry, ctx: FormatContext): string[] {
   lines.push(`${dateCol} ${timeCol}  ${tool}  ${keyStr}  ${srcStr}  ${status}${scope}${proj}`);
 
   const pad = ' '.repeat(14); // "Mon DD " (7) + "HH:MM" (5) + "  " (2) = 14
+  // A value's further lines go under its first, as `get` prints them: at the margin one could pass for a row of the log.
+  const detail = (lead: string, text: string): string => (lead + truncate(text, ctx.diffMax)).replace(/\n(?=[^\r\n])/g, `\n${pad}  `);
   if (entry.before !== undefined) {
-    lines.push(`${pad}${color.red('- ' + truncate(entry.before, ctx.diffMax))}`);
+    lines.push(`${pad}${color.red(detail('- ', entry.before))}`);
   }
   if (entry.after !== undefined) {
-    lines.push(`${pad}${color.green('+ ' + truncate(entry.after, ctx.diffMax))}`);
+    lines.push(`${pad}${color.green(detail('+ ', entry.after))}`);
   }
   if (entry.error) {
-    lines.push(`${pad}${color.red('error: ' + truncate(entry.error, ctx.diffMax))}`);
+    lines.push(`${pad}${color.red(detail('error: ', entry.error))}`);
   }
   const metrics = ctx.detailed ? metricsLine(entry) : '';
   if (metrics) {

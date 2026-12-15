@@ -141,7 +141,10 @@ const WHOLE = '; a data.json that holds a whole store is migrated alone, with it
 /** The hint's middle, after the name of the file or files to rename back. */
 const renameBack = () => 'holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first.';
 /** The hint's last sentence: the rule for the flags, by what the file renamed back holds. */
-const rule = (flags = ITS_LIST, whole = '') => `Renamed back, a file of entries is migrated ${flags}${whole}. `;
+/** The one copy of the aliases, where a migration renamed their file aside too. */
+const aliasesBack = () => (fs.existsSync(at('aliases.json.backup')) && !fs.existsSync(at('aliases.json'))
+  ? ' There is no aliases.json, and aliases.json.backup is there: rename it back too, or the store is migrated with no alias.' : '');
+const rule = (flags = ITS_LIST, whole = '') => `Renamed back, a file of entries is migrated ${flags}${whole}.${aliasesBack()} `;
 /** The tail after that hint: nothing of flags, and no migration promised of a file that may not read. */
 const HINTED = 'the legacy store is then migrated, if each of its files can be read.';
 /** F146: what moving the store directory aside costs, said wherever it is offered. */

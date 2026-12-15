@@ -6,7 +6,7 @@ import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, 
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { handleError } from './storage';
 import { color } from './formatting';
-import { printableName, quotedName } from './utils/keyCollision';
+import { printableName, quotedName, withoutControls } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -52,6 +52,10 @@ if (process.argv[2] === '--get-completions' && !process.argv.includes('--source'
 const reverie = new Command();
 reverie.name(getBinaryName());
 reverie.version(version);
+// The parser's own errors repeat a typed argument: a terminal control in it
+// is written out, not sent to the terminal. Set before the commands, which
+// take it over when they are made.
+reverie.configureOutput({ outputError: (text, write) => write(withoutControls(text)) });
 reverie.description('Bicameral memory for AI-assisted development — persistent project context across sessions');
 
 reverie.helpCommand(false);
@@ -92,7 +96,10 @@ reverie.hook('preAction', (_thisCommand, actionCommand) => {
       process.stderr.write(`warning: --source prints the command for the shell wrapper to run, so JSON output (--json, RVR_OUTPUT=json) is off. To get JSON through the wrapper, update it: ${getBinaryName()} config completions install\n`);
     }
   }
-  configureOutput({ json: json && !sourceRun, command: names.join(' ') });
+  // The MCP server's answers are text whatever RVR_OUTPUT says: in JSON mode
+  // the names in them were left unspelled, for an envelope that never comes.
+  const server = names[0] === 'mcp-server';
+  configureOutput({ json: json && !sourceRun && !server, command: names.join(' ') });
 });
 
 /**

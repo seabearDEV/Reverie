@@ -9,6 +9,7 @@ import { getGlobalStoreDirPath, getConfigFilePath, isDataDirectoryFromEnv } from
 import { findProjectFile } from '../store';
 import { color } from '../formatting';
 import { getBinaryName } from '../utils/binaryName';
+import { printableName } from '../utils/keyCollision';
 import { isJsonMode, setResult } from '../utils/output';
 
 export function showInfo(): void {
@@ -45,10 +46,10 @@ export function showInfo(): void {
   console.log();
 
   const dataSource = isDataDirectoryFromEnv() ? color.gray(' (RVR_DATA_DIR)') : '';
-  label('Data', getGlobalStoreDirPath() + dataSource);
-  label('Config', getConfigFilePath());
+  label('Data', printableName(getGlobalStoreDirPath()) + dataSource);
+  label('Config', printableName(getConfigFilePath()));
   const projectFile = findProjectFile();
-  label('Project', projectFile ?? color.gray('none'));
+  label('Project', projectFile ? printableName(projectFile) : color.gray('none'));
 
   console.log();
 
@@ -65,7 +66,7 @@ export function showInfo(): void {
   const bin = getBinaryName();
   const rcContent = rcFile && fs.existsSync(rcFile) ? fs.readFileSync(rcFile, 'utf8') : '';
   if (rcContent.includes(`${bin} config completions`) || rcContent.includes(`${bin} completions`)) {
-    label('Completions', `${color.green('installed')} (${rcFile})`);
+    label('Completions', `${color.green('installed')} (${printableName(rcFile ?? '')})`);
   } else {
     label('Completions', `${color.yellow('not installed')} (run: ${bin} config completions install)`);
   }

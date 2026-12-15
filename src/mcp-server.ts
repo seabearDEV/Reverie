@@ -2293,7 +2293,7 @@ server.tool(
       if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
         // #305 F55, F63: a store that holds something says what, and is no miss.
         const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
-        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'].join('\n'));
+        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : MCP_HINTS.noEntries].join('\n'));
       }
 
       emitGuardrailSignals(contextSignals(payload));
