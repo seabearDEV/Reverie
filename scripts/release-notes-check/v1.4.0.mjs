@@ -2355,6 +2355,49 @@ await check('Runs (#305): a store git ignores, the limits: a merged branch that 
   }
 });
 
+await check('Runs (#305): while a project\'s alias map cannot be read (a merge conflict in it, or text that is not JSON), a run by a name it held asks and runs neither the flagged entry nor the global entry of that name, and so does a run of another name; --yes runs, run -G goes on, and a copy by the name is refused; over MCP the same; the map restored, nothing asks that did not before; 1.3.0 ran the global entry and said nothing', async () => {
+  const b = box('project-alias-map-unreadable');
+  const p = b.proj();
+  const mark = (n) => path.join(b.dir, `${n}.mark`);
+  const ran = (n) => { const there = fs.existsSync(mark(n)); fs.rmSync(mark(n), { force: true }); return there; };
+  b.r(['set', 'nf.deploy', `touch ${mark('deploy')}`, '--confirm'], { cwd: p });
+  b.r(['set', 'nf.test', `touch ${mark('test')}`], { cwd: p });
+  b.r(['alias', 'set', 'dep', 'nf.deploy'], { cwd: p });
+  b.r(['set', '-G', 'dep', `touch ${mark('global')}`]);
+  const map = store(p, '_aliases.json');
+  const good = read(map);
+  const asAlias = b.r(['--json', 'run', 'dep'], { cwd: p });
+  expect(asAlias.ecode === 'REQUIRES_CONFIRMATION' && !asAlias.json.error.message.includes('alias map') && !ran('deploy') && !ran('global'), `the alias, its map read: ${show(asAlias)}`);
+
+  for (const [what, text] of [['a merge conflict', `<<<<<<< ours\n${good}=======\n{}\n>>>>>>> theirs\n`], ['text that is not JSON', 'not json\n']]) {
+    fs.writeFileSync(map, text);
+    const run = b.r(['--json', 'run', 'dep'], { cwd: p });
+    expect(run.ecode === 'REQUIRES_CONFIRMATION' && run.json.error.message.includes('the project\'s alias map cannot be read') && !ran('deploy') && !ran('global'), `${what}, run by the name: ${show(run)}`);
+    const other = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+    expect(other.ecode === 'REQUIRES_CONFIRMATION' && !ran('test'), `${what}, run of another name: ${show(other)}`);
+    const yes = b.r(['--json', 'run', 'nf.test', '--yes'], { cwd: p });
+    expect(yes.code === 0 && ran('test'), `${what}, --yes: ${show(yes)}`);
+    const global = b.r(['--json', 'run', '-G', 'dep'], { cwd: p });
+    expect(global.code === 0 && ran('global'), `${what}, run -G: ${show(global)}`);
+    const copy = b.r(['--json', 'copy', 'dep', 'nf.copy'], { cwd: p });
+    expect(copy.ecode === 'STORE_UNREADABLE' && !fs.existsSync(store(p, 'nf.copy.json')), `${what}, copy by the name: ${show(copy)}`);
+    const s = mcp(p, b.env);
+    try {
+      const over = await s.call('reverie_run', { key: 'dep' });
+      expect(over.text.includes('confirm_token') && /the project's alias map cannot be read/i.test(over.text) && !ran('deploy') && !ran('global'), `${what}, reverie_run: ${over.text.slice(0, 300)}`);
+    } finally { s.close(); }
+    if (OLD) {
+      const old = b.o(['run', 'dep'], { cwd: p });
+      expect(old.code === 0 && ran('global') && !/_aliases\.json|aliases are being read/.test(old.out + old.err), `${what}, 1.3.0: ${show(old)}`);
+    }
+  }
+
+  fs.writeFileSync(map, good);
+  const again = b.r(['--json', 'run', 'dep'], { cwd: p });
+  const plain = b.r(['--json', 'run', 'nf.test'], { cwd: p });
+  expect(again.ecode === 'REQUIRES_CONFIRMATION' && !again.json.error.message.includes('alias map') && plain.code === 0 && ran('test') && !ran('global'), `the map restored: ${show(again)} ${show(plain)}`);
+});
+
 /** A branch `other` of the repository at `top`, made in git alone: HEAD's tree with `files` (path from the top: text) and `links` (path: target) added. */
 function branchOf(top, files, links = {}) {
   const env = { ...process.env, GIT_INDEX_FILE: path.join(top, '.git', 'other-index') };
