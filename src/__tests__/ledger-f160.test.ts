@@ -30,6 +30,18 @@ const SLOW_TEST_MS = 60_000;
 const NOT_JSON = 'not json\n';
 const CONFLICT = '<<<<<<< ours\n{"d":"cmd.deploy"}\n=======\n{}\n>>>>>>> theirs\n';
 const WHY = "the project's alias map cannot be read, so the gate cannot see whether a name is an alias there of an entry that requires confirmation";
+const haveGit = Bun.which('git') !== null;
+
+/** Whether the disk the rows run on opens a file under another ASCII case of its name. */
+const FOLDS = ((): boolean => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reverie-folds-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a'), '');
+    return fs.existsSync(path.join(dir, 'A'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 let root: string;
 let proj: string;
@@ -51,6 +63,22 @@ function rvr(args: string[], cwd: string = proj) {
 function ok(args: string[], cwd?: string): void {
   const r = rvr(args, cwd);
   expect(r.status, `${args.join(' ')}: ${r.all}`).toBe(0);
+}
+
+function git(args: string[]): string {
+  const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const r = spawnSync('git', args, { cwd: proj, env: { ...env(), ...who } });
+  expect(r.status, `git ${args.join(' ')}: ${r.stderr.toString()}`).toBe(0);
+  return r.stdout.toString();
+}
+
+/** Each command a message prints between backticks that starts with `word`, in order. */
+const printed = (message: string, word: string): string[] => [...message.matchAll(/`([^`]+)`/g)].map(m => m[1]).filter(c => c.startsWith(`${word} `));
+
+/** Type a printed command into a shell, from the project; it must succeed. */
+function paste(cmd: string): void {
+  const r = spawnSync('bash', ['-c', cmd], { cwd: proj, env: env() });
+  expect(r.status, `pasted \`${cmd}\`: ${r.stderr.toString()}`).toBe(0);
 }
 
 interface Envelope {
@@ -176,6 +204,36 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
     expect(ran('tested')).toBe(true);
   }, SLOW_TEST_MS);
 
+  // The second fix round of #353 (owner's yes, 2026-12-14). One sentence
+  // states the fix once for several files: on the front page, and as the last
+  // line of a text warning for two or more files. The first round left the
+  // reset named there without the words (the round's confirmation pass, 1.1).
+  // `rm --exact`, named beside it, asks nothing: the sentence says "the reset".
+  it('where the fix is stated once for several files, on the front page and under a warning for two, the reset is named with the same words', async () => {
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const words = 'data reset aliases` for the alias map (with -G in the global store; the reset asks first: where there is no terminal to answer at, add `--force`)';
+    const page = rvr(['context', '-p']);
+    expect(page.status).toBe(0);
+    expect(page.all).toContain(words);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const r = await session.call('reverie_context', {});
+    expect(r.content.map(c => c.text).join('\n')).toContain(words);
+
+    // A second file that is not valid: the run's warning lists both, then the sentence.
+    fs.writeFileSync(path.join(proj, '.reverie', 'junk.x.json'), '{"value": "cut');
+    const asked = rvr(['run', 'cmd.test']);
+    expect(asked.status).toBe(1);
+    expect(ran('tested')).toBe(false);
+    expect(asked.all).toContain('2 store files cannot be read');
+    expect(asked.all).toContain(words);
+    // What that sentence says of `rm --exact`, with no terminal: it removes the entry file at once.
+    const out = rvr(['--json', 'data', 'reset', 'aliases', '--force']);
+    expect(out.status).toBe(0);
+    const removed = rvr(['rm', '--exact', 'junk.x']);
+    expect(removed.status).toBe(0);
+    expect(fs.existsSync(path.join(proj, '.reverie', 'junk.x.json'))).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('over MCP: reverie_run by the name asks and runs neither entry, with scope "global" it goes on, and reverie_copy by the name is refused', async () => {
     fs.writeFileSync(aliasMap(), CONFLICT);
     session = await openMcpSession({ cwd: proj, env: env() });
@@ -220,5 +278,156 @@ describe('F160: a project alias map that cannot be read, under its own name', ()
     const r = spawnSync('bun', [CLI, '--json', 'run', 'd'], { cwd: root, env: env(), input: '', timeout: 20_000, killSignal: 'SIGKILL' });
     expect((JSON.parse(r.stdout.toString()) as Envelope).ok).toBe(true);
     expect(fs.existsSync(path.join(root, 'global.mark'))).toBe(true);
+  }, SLOW_TEST_MS);
+});
+
+/**
+ * The third fix round of #353 (owner decision 2026-12-14: "Fix the order
+ * now"; the confirmation pass on the first round, 1.3). Before F160 a run in
+ * this state went on to ask git about the stores, and where git showed
+ * something its question named that, with the commands that end it. F160's
+ * reason made the run ask before git was asked, so the question named the
+ * map alone, and the reset its hint prints is refused while git tracks a
+ * second spelling of the map. The gate asks git again there, and names what
+ * git shows first.
+ */
+describe.skipIf(!haveGit)('F160: the map cannot be read and git shows something of the store as well', () => {
+  const GONE = 'git tracks the confirmation list .reverie/_confirm.json and this disk has none';
+  const TWICE = 'git tracks 2 paths that are one file on this disk (.reverie/_aliases.json and .reverie/_Aliases.json)';
+  const sentence = (reason: string): string => `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
+  beforeEach(() => {
+    git(['init', '-q']);
+    git(['add', '-f', '.reverie']);
+    git(['commit', '-qm', 'base']);
+  });
+
+  it('the confirmation list tracked and gone from the disk: the question names that first, then the map, on the CLI and over MCP; its checkout pasted, the question is the map\'s alone', async () => {
+    fs.rmSync(path.join(proj, '.reverie', '_confirm.json'));
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+
+    for (const name of ['cmd.test', 'd']) {
+      const run = json(['run', name]);
+      expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+      const message = run.error?.message ?? '';
+      expect(message).toContain(GONE);
+      expect(message).toContain(WHY);
+      expect(message.indexOf(GONE)).toBeLessThan(message.indexOf(WHY));
+      expect(ran('tested') || ran('deployed') || ran('global')).toBe(false);
+    }
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const asked = (await session.call('reverie_run', { key: 'cmd.test' })).content.map(c => c.text).join('\n');
+    expect(asked).toContain('confirm_token');
+    // Over MCP a path is printed whole, and each reason is a sentence of its own.
+    expect(asked).toMatch(/Git tracks the confirmation list \S+_confirm\.json and this disk has none/);
+    expect(asked).toContain(sentence(WHY));
+    expect(asked.indexOf('Git tracks the confirmation list')).toBeLessThan(asked.indexOf(sentence(WHY)));
+    expect(ran('tested')).toBe(false);
+    // --yes and --dry do not ask git, as before.
+    expect(rvr(['run', 'cmd.test', '--dry']).status).toBe(0);
+    expect(ran('tested')).toBe(false);
+
+    const [checkout] = printed(json(['run', 'cmd.test']).error?.message ?? '', 'git');
+    expect(checkout).toContain(' checkout -- ');
+    paste(checkout);
+    const after = json(['run', 'cmd.test']);
+    expect(after.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(after.error?.message).toContain(WHY);
+    expect(after.error?.message).not.toContain('git tracks');
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('a second tracked spelling of the map (a disk that folds names): the question names the two paths first, with the two git commands; the reset the map\'s hint names is refused, and the two commands pasted end it', async () => {
+    const blob = git(['hash-object', '-w', '.reverie/_aliases.json']).trim();
+    git(['update-index', '--add', '--cacheinfo', `100644,${blob},.reverie/_Aliases.json`]);
+    git(['commit', '-qm', 'a second spelling']);
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    const message = run.error?.message ?? '';
+    expect(message).toContain(TWICE);
+    expect(message).toContain(WHY);
+    expect(message.indexOf(TWICE)).toBeLessThan(message.indexOf(WHY));
+    expect(ran('tested')).toBe(false);
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const asked = (await session.call('reverie_run', { key: 'cmd.test' })).content.map(c => c.text).join('\n');
+    expect(asked).toMatch(/Git tracks 2 paths that are one file on this disk \(\S+_aliases\.json and \S+_Aliases\.json\)/);
+    expect(asked).toContain(sentence(WHY));
+    expect(asked.indexOf('Git tracks 2 paths')).toBeLessThan(asked.indexOf(sentence(WHY)));
+    expect(ran('tested')).toBe(false);
+
+    // The pass's run: the reset, typed with --force, is refused in this state.
+    const reset = json(['data', 'reset', 'aliases', '--force']);
+    expect(reset.error?.code).toBe('STORE_UNREADABLE');
+    expect(fs.readFileSync(aliasMap(), 'utf8')).toBe(NOT_JSON);
+
+    const commands = printed(message, 'git');
+    expect(commands).toHaveLength(2);
+    for (const c of commands) paste(c);
+    const after = rvr(['run', 'cmd.test']);
+    expect(after.status).toBe(0);
+    expect(ran('tested')).toBe(true);
+  }, SLOW_TEST_MS);
+
+  it('git showing nothing of the store: the question is the map\'s alone, as before', () => {
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain(`Entry requires confirmation: ${WHY}`);
+    expect(run.error?.message).not.toContain('git tracks');
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it('a store git tracks that its own rules ignore: a run of an entry with no flag is asked of git, and the question names that first; a run of a flagged entry asks for its flag and is not, as before; the same over MCP', async () => {
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    fs.writeFileSync(aliasMap(), NOT_JSON);
+    const IGNORED = 'git tracks 4 files of the store .reverie that its own rules ignore';
+
+    const plain = json(['run', 'cmd.test']);
+    expect(plain.error?.code).toBe('REQUIRES_CONFIRMATION');
+    const message = plain.error?.message ?? '';
+    expect(message).toContain(`Entry requires confirmation: ${IGNORED}`);
+    expect(message).toContain(WHY);
+    expect(message.indexOf(IGNORED)).toBeLessThan(message.indexOf(WHY));
+    expect(ran('tested')).toBe(false);
+
+    const flagged = json(['run', 'cmd.deploy']);
+    expect(flagged.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(flagged.error?.message).toContain(`Entry requires confirmation: ${WHY}`);
+    expect(flagged.error?.message).not.toContain('git tracks');
+    expect(ran('deployed')).toBe(false);
+
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (key: string): Promise<string> => (await session!.call('reverie_run', { key })).content.map(c => c.text).join('\n');
+    const askedPlain = await text('cmd.test');
+    expect(askedPlain).toContain('confirm_token');
+    expect(askedPlain).toContain('Git tracks 4 files of the store');
+    expect(askedPlain.indexOf('Git tracks 4 files of the store')).toBeLessThan(askedPlain.indexOf(sentence(WHY)));
+    const askedFlagged = await text('cmd.deploy');
+    expect(askedFlagged).toContain('confirm_token');
+    expect(askedFlagged).toContain(sentence(WHY));
+    expect(askedFlagged).not.toContain('Git tracks');
+    expect(ran('tested') || ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  // The two alias-map reasons that made a run ask before F160: a run that asks for one is not asked of git, as before.
+  it('the global alias map unreadable instead (#303), with the same thing for git to show: the question is the global map\'s and names nothing of git', () => {
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    fs.writeFileSync(path.join(root, 'data', 'store', '_aliases.json'), NOT_JSON);
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('Entry requires confirmation: the global alias map cannot be read');
+    expect(run.error?.message).not.toContain('git tracks');
+    expect(ran('tested')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('the project\'s map listed under another name instead (F152; a disk that folds names), with the same thing for git to show: the question is that reason\'s and names nothing of git', () => {
+    fs.writeFileSync(path.join(proj, '.gitignore'), '.reverie/\n');
+    fs.renameSync(aliasMap(), path.join(proj, '.reverie', '_Aliases.json'));
+    const run = json(['run', 'cmd.test']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('Entry requires confirmation: an alias map is not read while its directory lists it under another name');
+    expect(run.error?.message).not.toContain('git tracks');
+    expect(ran('tested')).toBe(false);
   }, SLOW_TEST_MS);
 });

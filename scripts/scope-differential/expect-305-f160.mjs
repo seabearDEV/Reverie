@@ -21,13 +21,19 @@
 // The review of #353 added a second difference, in words alone. That
 // refusal's one printed way out for a map that is not valid is `data reset
 // aliases`, which asks before it resets and does nothing where there is no
-// terminal to answer at. The hint that names it now says so (owner decision
-// 2026-12-14), wherever it is printed: beside a warning, in a refusal, in a
-// row's error. The second rule holds a difference only when taking those
+// terminal to answer at. A message that names it now says so (owner decision
+// 2026-12-14). The second rule holds a difference only when taking those
 // words out of the build under test's record leaves the base's record: the
 // same reply, files, lists and maps, and the same rows but for a response
-// that is no smaller. Every place the build under test names the reset must
-// carry the words, and the first rule reads its record with them taken out.
+// that is no smaller. Every message of the build under test that names the
+// reset must carry the words, and the first rule reads its record with them
+// taken out. Two sentences name it. One is the hint for one file ("which
+// empties it"): beside a warning, in a refusal, in a row's error. The other
+// states the fix once for several files ("for the alias map (with -G in the
+// global store"): on the front page, and under a text warning for two or
+// more files. The first fix round left the second out; the second round
+// (owner's yes, 2026-12-14) put it in. Not a message, and not changed: the
+// `_README.md` a new store is given names the reset without the words.
 //
 // Nothing else may differ: no other output, store file, alias, flag, audit
 // or telemetry row.
@@ -44,15 +50,24 @@ function flaggedLine(source, dest, flagged) {
 }
 
 /** The hint for an alias map that is not valid, as the base prints its end, and what the review of #353 put after it. */
-const RESET = '`, which empties it';
-const FORCE = ' (it asks first; where there is no terminal to answer at, add `--force`)';
+const NO_TERMINAL = 'where there is no terminal to answer at, add `--force`';
+/** Each sentence that names the reset: what the base prints up to the words, how the base goes on, how the build under test does. */
+const PLACES = [
+  ['`, which empties it', '', ` (it asks first; ${NO_TERMINAL})`],
+  [' data reset aliases` for the alias map (with -G in the global store', ')', `; the reset asks first: ${NO_TERMINAL})`],
+];
 const count = (text, part) => text.split(part).length - 1;
-/** The record with those words taken out; undefined where a hint in it does not carry them, or none is there. */
+/** The record with those words taken out; undefined where a sentence in it does not carry them, or none is there. */
 function withoutForce(a) {
-  const text = JSON.stringify(a);
-  const hints = count(text, RESET);
-  if (hints === 0 || hints !== count(text, RESET + FORCE)) return undefined;
-  return JSON.parse(text.split(RESET + FORCE).join(RESET));
+  let text = JSON.stringify(a);
+  let places = 0;
+  for (const [lead, base, under] of PLACES) {
+    const here = count(text, lead);
+    if (here !== count(text, lead + under)) return undefined;
+    places += here;
+    text = text.split(lead + under).join(lead + base);
+  }
+  return places === 0 ? undefined : JSON.parse(text);
 }
 
 /** The rows of both builds, one for one, the same but for a response that is no smaller in the build under test. */

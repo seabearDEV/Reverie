@@ -88,7 +88,7 @@ import { resolveScopeForWrite, ProjectResolutionError, unusedProjectReason, auto
 import { confirmListInGitReasons } from "./utils/trackedList";
 import { isStoreIoError } from "./utils/storeWriteError";
 import type { CodexValue } from "./types";
-import { StoreUnreadableError, assertSidecarsAsGitHasThem, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
+import { StoreUnreadableError, assertSidecarsAsGitHasThem, assertSidecarsWritable, assertSubtreeReadable, invalidEntryFile, unreadableAliasSetRefusal, StoreFileChangedError, bootstrapListed, bootstrapUnreadableLines, confirmListUnreadable, ownAliasMapUnread, listUnreadableFiles, readForWrite, setAbsoluteDisplayPaths, unreadableWarning, unreadableWarningBlock, type UnreadableFile } from "./utils/unreadable";
 import { getEffectiveInstructions } from "./llm-instructions";
 import { parsePeriodDays } from "./utils";
 import { getBinaryName } from "./utils/binaryName";
@@ -1470,12 +1470,15 @@ function runGated(
   if (unusedProject !== undefined) needsConfirm = true;
   // #303 item 1: so is a run that read project aliases while the global
   // alias map cannot be read. The caller decides it (unreadableGlobalAliasesFor).
-  if (opts.aliasesUnread !== undefined) needsConfirm = true;
+  // The third fix round of #353: a run that asks for the project's own alias
+  // map alone (F160) is asked of git as it was before F160.
+  const ownMapOnly = !needsConfirm && ownAliasMapUnread(opts.aliasesUnread);
+  if (opts.aliasesUnread !== undefined && !ownMapOnly) needsConfirm = true;
   // #305 F155, F156: and when git tracks more of a store's confirmation list
   // than the store reads (trackedList.ts). Asked of git last, and only for a
-  // run that would otherwise go unasked.
+  // run that would otherwise go unasked, or asks for F160's reason alone.
   const listInGit = needsConfirm || opts.force || opts.dry ? [] : confirmListInGitReasons();
-  if (listInGit.length > 0) needsConfirm = true;
+  if (listInGit.length > 0 || ownMapOnly) needsConfirm = true;
 
   // #305 F54: what the text shows. `command` itself is what the token
   // approves and stays as stored. #305 F103: a line holding a control
@@ -1490,8 +1493,9 @@ function runGated(
     // #305 F103: why the walk stopped can quote a stored value: spelled as the command is.
     const why = (unchecked === undefined ? '' : `Not every reference it reaches could be checked for a confirmation flag (${indentValue(shownCommand(unchecked))}).\n`)
       + (unusedWhy === '' ? '' : `${unusedWhy.charAt(0).toUpperCase()}${unusedWhy.slice(1)}.\n`)
-      + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`)
-      + listInGit.map(w => `${w.charAt(0).toUpperCase()}${w.slice(1)}.\n`).join('');
+      // What git shows goes before an alias map's reason (beside one it is there only with F160's).
+      + listInGit.map(w => `${w.charAt(0).toUpperCase()}${w.slice(1)}.\n`).join('')
+      + (aliasesWhy === '' ? '' : `${aliasesWhy.charAt(0).toUpperCase()}${aliasesWhy.slice(1)}.\n`);
     const prompt = () =>
       `⚠ This command requires confirmation before execution:\n$ ${shown}\n${why}\nTo execute, call reverie_run again with confirm_token: "${createConfirmToken(key, command, fingerprint)}"`;
     if (opts.confirm_token) {
