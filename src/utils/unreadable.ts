@@ -534,7 +534,9 @@ function inGlobalStore(f: UnreadableFile): boolean {
  * and is printed on the front page and, in text, as the last line of the
  * warning for two or more files. The first fix round left it out (found by
  * the author and by the round's confirmation pass). There the reset stands
- * beside `rm --exact`, which asks nothing, so the sentence names the reset.
+ * beside `rm --exact`, which needs nothing added where there is no terminal
+ * (it removes the file at once there; at a terminal it asks), so the
+ * sentence names the reset.
  */
 const NO_TERMINAL = 'where there is no terminal to answer at, add `--force`';
 
@@ -1105,11 +1107,19 @@ export function unreadableAliasMap(sourceId: string): UnreadableFile | undefined
  * is the one reason a run asks for an alias map that no run asked for before
  * F160. A run gate that would ask for it alone still asks git about the
  * stores first, as it did before F160 (confirmListInGitReasons), and names
- * what git shows before the map: a second tracked spelling of the map, or a
- * list git tracks that the disk has not, has its own way out, and the reset
- * the map's hint names is refused while git shows the first. A map listed
- * under another name (F152) and the global map (#303) made a run ask before
- * F160, and a run that asks for one of them is not asked of git, as before.
+ * what git shows before the map, at a terminal as well as where there is
+ * none: a second tracked spelling of the map, or a list git tracks that the
+ * disk has not, has its own way out, and the reset the map's hint names is
+ * refused while git shows the first. A map listed under another name (F152)
+ * and the global map (#303) made a run ask before F160, and a run that asks
+ * for one of them is not asked of git, as before.
+ *
+ * One state is not as before (the confirmation pass on the third round,
+ * 2.2): with the global map unreadable as well as the project's. The reason
+ * a gate carries is that of the first map the lookup meets, the project's,
+ * so that run is asked of git too. Before F160 it asked for the global map,
+ * and git was not asked. What git shows there is true and its way out
+ * works, so it is named.
  *
  * The review of #354, 1.2: the same holds of the global map for a run that
  * reads no other (`alone`). No run asked for it before, so such a run is

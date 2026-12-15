@@ -401,8 +401,11 @@ async function runKeys(keys: string[], options: RunOptions, gateAlso: string[], 
       if (process.stdin.isTTY) {
         if (uncheckedShown !== undefined) console.error(`warning: not every reference this command reaches could be checked for a confirmation flag (${uncheckedShown}).`);
         if (unusedProject !== undefined) console.error(`warning: ${unusedProjectReason(unusedProject)}.`);
-        if (globalAliasesUnread !== undefined) console.error(`warning: ${unreadableGlobalAliasesReason(globalAliasesUnread)}.`);
+        // What git shows first, as in refusalWith above. The third fix round
+        // of #353 left this branch as it was, the map's reason first (its
+        // confirmation pass, 2.1; owner's yes to a fourth round, 2026-12-14).
         for (const why of listInGit) console.error(`warning: ${why}.`);
+        if (globalAliasesUnread !== undefined) console.error(`warning: ${unreadableGlobalAliasesReason(globalAliasesUnread)}.`);
         const answer = await askConfirmation('Run this? [y/N] ', options.source ? process.stderr : undefined);
         if (answer.toLowerCase() !== 'y') {
           if (options.source) {
