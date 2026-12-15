@@ -420,6 +420,101 @@ describe('F152, on this disk: another spelling of a sidecar\'s name', () => {
     expect(backups().length).toBe(1);
   }, SLOW_TEST_MS);
 
+  // The confirmation pass on #351. The rows above have no entry named as the
+  // alias, so the name is not found and the answer is STORE_UNREADABLE. With
+  // one in the other store the run found it and went on: a build that read
+  // the map (5e47af1) took the name for the alias and asked.
+  /** An entry `d`, the alias's name, in the global store: written from outside the project, where no project alias is seen. */
+  function globalEntryNamedAsTheAlias(): () => boolean {
+    const r = spawnSync('bun', [CLI, 'set', '-G', 'd', 'touch global.mark'], { cwd: root, env: env(), input: '', timeout: 20_000, killSignal: 'SIGKILL' });
+    expect(r.status, r.stderr.toString()).toBe(0);
+    return () => fs.existsSync(path.join(proj, 'global.mark'));
+  }
+
+  it.skipIf(!FOLDS)('the alias map listed as _Aliases.json, its text untouched, with an entry of the alias\'s name in the global store: a run by the name asks and runs neither entry; a run of another name of the project asks too; a copy by the name is refused; a run with -G, which reads no project alias, goes; renamed back, the name is the alias again', () => {
+    const globalRan = globalEntryNamedAsTheAlias();
+    expect(json(['run', 'd']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    fs.renameSync(path.join(storeDir(), '_aliases.json'), path.join(storeDir(), '_Aliases.json'));
+
+    const run = json(['run', 'd']);
+    expect(run.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(run.error?.message).toContain('an alias map is not read while its directory lists it under another name');
+    expect(run.error?.message).toContain('is listed in its directory as _Aliases.json');
+    expect(globalRan()).toBe(false);
+    expect(ran('deployed')).toBe(false);
+    // Any name typed may be an alias there.
+    expect(json(['run', 'cmd.test']).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(ran('tested')).toBe(false);
+
+    const before = fs.readdirSync(storeDir()).sort();
+    const copy = json(['copy', 'd', 'c.x']);
+    expect(copy.error?.code).toBe('STORE_UNREADABLE');
+    expect(copy.error?.message).toContain("Refusing to copy 'd' while an alias map its name is looked up in cannot be read");
+    expect(fs.readdirSync(storeDir()).sort()).toEqual(before);
+
+    ok(['run', '-G', 'd']);
+    expect(globalRan()).toBe(true);
+    fs.rmSync(path.join(proj, 'global.mark'));
+    // Asked for, the run still goes.
+    ok(['run', 'cmd.test', '--yes']);
+    expect(ran('tested')).toBe(true);
+
+    fs.renameSync(path.join(storeDir(), '_Aliases.json'), path.join(storeDir(), '_aliases.json'));
+    const again = json(['run', 'd']);
+    expect(again.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(again.error?.message).not.toContain('alias map');
+    expect(globalRan()).toBe(false);
+    expect(ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('the same over MCP: reverie_run by the name asks and runs neither entry, and reverie_copy by it is refused', async () => {
+    const globalRan = globalEntryNamedAsTheAlias();
+    fs.renameSync(path.join(storeDir(), '_aliases.json'), path.join(storeDir(), '_Aliases.json'));
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      const r = await session!.call(tool, args);
+      return { isError: r.isError, text: r.content.map(c => c.text).join('\n') };
+    };
+    const run = await call('reverie_run', { key: 'd' });
+    expect(run.text).toContain('confirm_token');
+    expect(run.text).toContain('An alias map is not read while its directory lists it under another name');
+    expect(globalRan()).toBe(false);
+    expect(ran('deployed')).toBe(false);
+    const copy = await call('reverie_copy', { source: 'd', dest: 'c.x' });
+    expect(copy.isError).toBe(true);
+    expect(copy.text).toContain("Refusing to copy 'd' while an alias map its name is looked up in cannot be read");
+    expect(fs.existsSync(path.join(storeDir(), 'c.x.json'))).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('the global store\'s alias map listed as _Aliases.json: a run that reads that map alone asks too, with -G and from outside a project', () => {
+    const globalDir = path.join(root, 'data', 'store');
+    ok(['set', '-G', 'g.test', 'touch tested.mark']);
+    ok(['alias', 'set', '-G', 'gt', 'g.test']);
+    fs.renameSync(path.join(globalDir, '_aliases.json'), path.join(globalDir, '_Aliases.json'));
+
+    const withG = json(['run', '-G', 'g.test']);
+    expect(withG.error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(withG.error?.message).toContain('an alias map is not read while its directory lists it under another name');
+    expect(ran('tested')).toBe(false);
+    const outside = spawnSync('bun', [CLI, '--json', 'run', 'g.test'], { cwd: root, env: env(), input: '', timeout: 20_000, killSignal: 'SIGKILL' });
+    expect((JSON.parse(outside.stdout.toString()) as Envelope).error?.code).toBe('REQUIRES_CONFIRMATION');
+    expect(fs.existsSync(path.join(root, 'tested.mark'))).toBe(false);
+  }, SLOW_TEST_MS);
+
+  it.skipIf(!FOLDS)('over MCP, a server that had read the alias map: once the directory lists it as _Aliases.json with no alias in it, a run by the name still asks and runs neither entry', async () => {
+    const globalRan = globalEntryNamedAsTheAlias();
+    session = await openMcpSession({ cwd: proj, env: env() });
+    const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join('\n');
+    expect(await text('reverie_run', { key: 'd' })).toContain('confirm_token');
+
+    expect(bring('_aliases.json', '_Aliases.json', '{}\n')).toBe(true);
+    const second = await text('reverie_run', { key: 'd' });
+    expect(second).toContain('confirm_token');
+    expect(second).toContain('An alias map is not read while its directory lists it under another name');
+    expect(globalRan()).toBe(false);
+    expect(ran('deployed')).toBe(false);
+  }, SLOW_TEST_MS);
+
   it('over MCP, a server that had read the list: once the directory lists it as _Confirm.json with nothing flagged, the flagged entry is not run', async () => {
     session = await openMcpSession({ cwd: proj, env: env() });
     const text = async (tool: string, args: Record<string, unknown>) => (await session!.call(tool, args)).content.map(c => c.text).join('\n');
