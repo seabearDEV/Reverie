@@ -104,6 +104,19 @@ describe('text that reaches a terminal', () => {
     }
   }, SLOW_TEST_MS);
 
+  it('such a name is spelled by stale and lint, and by reverie_get and reverie_stale, too', async () => {
+    ok(['init', '--no-scan', '--no-claude', '--no-agents']);
+    const odd = { ['x' + NL + 'warning: forged']: 'v', ['t' + ESC + ']0;T' + BEL]: 'w' };
+    for (const key of ['arch', 'weird']) fs.writeFileSync(path.join(proj, '.reverie', `${key}.json`), JSON.stringify({ value: odd }));
+    const said = [rvr(['stale', '0']).all, rvr(['lint']).all];
+    for (const [tool, args] of [['reverie_get', {}], ['reverie_get', { values: true }], ['reverie_get', { key: 'arch' }], ['reverie_stale', { days: 0 }]] as const) said.push((await mcp(tool, args)).text);
+    for (const [n, text] of said.entries()) {
+      expect(text, String(n)).toContain('forged');
+      expect(text, String(n)).not.toContain(NL + 'warning: forged');
+      expect(text, String(n)).not.toContain(ESC);
+    }
+  }, SLOW_TEST_MS);
+
   it('a server started with RVR_OUTPUT=json answers as one without it', async () => {
     init();
     fs.writeFileSync(inProj('_aliases.json'), JSON.stringify({ tgt: `a${ESC}[2Jb` }));
@@ -260,6 +273,32 @@ describe('a command that asks first, with no terminal to ask on', () => {
     ok(['data', 'import', 'entries', file, '--merge', '--force']);
     ok(['data', 'reset', 'entries', '--force']);
     expect(rvr(['get', 'p.k']).status).toBe(1);
+  }, SLOW_TEST_MS);
+});
+
+describe('the way out a message prints', () => {
+  it('for an alias map that is a directory, the front page does not say to delete it, as the run does not', () => {
+    ok(['init', '--no-scan', '--no-claude', '--no-agents']);
+    ok(['set', 'arch.a', 'a']);
+    const map = path.join(proj, '.reverie', '_aliases.json');
+    fs.rmSync(map);
+    fs.mkdirSync(map);
+    expect(rvr(['context']).all).toContain('with a regular file: the map from a backup, or `{}` for no alias');
+    expect(rvr(['context']).all).not.toContain('delete it by hand');
+    // Beside an entry file in the same state each has its own.
+    fs.mkdirSync(path.join(proj, '.reverie', 'arch.b.json'));
+    expect(rvr(['context']).all).toMatch(/or delete it by hand .* Not the alias map: replace it with a regular file: the map from a backup/);
+  }, SLOW_TEST_MS);
+
+  it('a refused reset or import names the store the command named', () => {
+    ok(['init', '--no-scan', '--no-claude', '--no-agents']);
+    const file = path.join(root, 'in.json');
+    fs.writeFileSync(file, '{"a":"b"}');
+    for (const [flag, shown] of [['-G', ' -G`'], ['-P', ' -P`'], [undefined, '`']] as const) {
+      const at = flag === undefined ? [] : [flag];
+      expect(rvr(['data', 'reset', 'entries', ...at]).all).toContain('data reset entries' + shown);
+      expect(rvr(['data', 'import', 'entries', file, ...at]).all).toContain('data import entries' + shown);
+    }
   }, SLOW_TEST_MS);
 });
 

@@ -6,7 +6,7 @@ import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, 
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { handleError } from './storage';
 import { color } from './formatting';
-import { printableName, quotedName, withoutControls } from './utils/keyCollision';
+import { printableName, quotedName, spelledName, withoutControls } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -840,13 +840,13 @@ reverie
           for (const { key, age } of stale) {
             const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
             const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
-            console.log(`  ${color.white(key.padEnd(40))} ${ageColor(ageStr)}`);
+            console.log(`  ${color.white(spelledName(key).padEnd(40))} ${ageColor(ageStr)}`);
           }
           console.log('');
         }
         if (due.length > 0) {
           console.log(color.bold(`${stale.length === 0 ? '\n' : ''}${dueHeading(due.length)}\n`));
-          for (const d of due) console.log(`  ${color.white(d.key.padEnd(40))} ${color.yellow(dueSummary(d))}${dueStoreMark(d, due)}`);
+          for (const d of due) console.log(`  ${color.white(spelledName(d.key).padEnd(40))} ${color.yellow(dueSummary(d))}${dueStoreMark(d, due)}`);
           console.log(`\n  ${dueFoldHint(due, 'cli')}\n`);
         }
       }

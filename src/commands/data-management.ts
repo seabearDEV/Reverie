@@ -302,7 +302,7 @@ export async function importData(type: string, file: string, options: ImportOpti
     // Surface includesEncrypted so the user knows decryptable ciphertext
     // is about to land in the store.
     if (!options.force && !options.preview) {
-      if (refusedWithoutTerminal(`data import ${type}`, 'Look over what --preview shows, then pass --force.')) return;
+      if (refusedWithoutTerminal(`data import ${type}${scopeFlag(options)}`, 'Look over what --preview shows, then pass --force.')) return;
       console.log(color.yellow(`⚠ This will ${options.merge ? 'merge' : 'replace'} your ${type} file.`));
       if (envelope?.includesEncrypted) {
         console.log(color.yellow('⚠ Import contains decryptable ciphertext (includesEncrypted: true).'));
@@ -596,6 +596,11 @@ export async function importData(type: string, file: string, options: ImportOpti
   }
 }
 
+/** The store the command named, for a message that repeats it: without the flag it would name another. */
+function scopeFlag(options: { global?: boolean | undefined; project?: boolean | undefined }): string {
+  return options.global ? ' -G' : options.project ? ' -P' : '';
+}
+
 export async function resetData(type: string, options: ResetOptions): Promise<void> {
   debug('resetData called', { type, options });
   // Validate type parameter
@@ -607,7 +612,7 @@ export async function resetData(type: string, options: ResetOptions): Promise<vo
   try {
     // Confirm before resetting unless --force is used
     if (!options.force) {
-      if (refusedWithoutTerminal(`data reset ${type}`, 'Pass --force to reset without being asked.')) return;
+      if (refusedWithoutTerminal(`data reset ${type}${scopeFlag(options)}`, 'Pass --force to reset without being asked.')) return;
       console.log(color.yellow(`⚠ This will reset your ${type} to an empty state.`));
       const confirmed = await confirmOrAbort('Continue? [y/N] ');
       if (!confirmed) return;
