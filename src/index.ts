@@ -6,7 +6,7 @@ import { removeAlias, resolveTypedName, loadAliases, setAlias, aliasSetRefusal, 
 import { removeConfirm, loadConfirmKeys } from './confirm';
 import { handleError } from './storage';
 import { color } from './formatting';
-import { printableName, quotedName } from './utils/keyCollision';
+import { printableName, quotedName, spelledName, withoutControls } from './utils/keyCollision';
 import { showHelp, showExamples } from './formatting';
 import { askPassword, askConfirmation, printError, printWarning } from './commands/helpers';
 import { version } from '../package.json';
@@ -52,6 +52,10 @@ if (process.argv[2] === '--get-completions' && !process.argv.includes('--source'
 const reverie = new Command();
 reverie.name(getBinaryName());
 reverie.version(version);
+// The parser's own errors repeat a typed argument: a terminal control in it
+// is written out, not sent to the terminal. Set before the commands, which
+// take it over when they are made.
+reverie.configureOutput({ outputError: (text, write) => write(withoutControls(text)) });
 reverie.description('Bicameral memory for AI-assisted development — persistent project context across sessions');
 
 reverie.helpCommand(false);
@@ -92,7 +96,10 @@ reverie.hook('preAction', (_thisCommand, actionCommand) => {
       process.stderr.write(`warning: --source prints the command for the shell wrapper to run, so JSON output (--json, RVR_OUTPUT=json) is off. To get JSON through the wrapper, update it: ${getBinaryName()} config completions install\n`);
     }
   }
-  configureOutput({ json: json && !sourceRun, command: names.join(' ') });
+  // The MCP server's answers are text whatever RVR_OUTPUT says: in JSON mode
+  // the names in them were left unspelled, for an envelope that never comes.
+  const server = names[0] === 'mcp-server';
+  configureOutput({ json: json && !sourceRun && !server, command: names.join(' ') });
 });
 
 /**
@@ -833,13 +840,13 @@ reverie
           for (const { key, age } of stale) {
             const ageStr = age < 0 ? 'untracked' : `${age}d ago`;
             const ageColor = age < 0 ? color.gray : age > 90 ? color.red : color.yellow;
-            console.log(`  ${color.white(key.padEnd(40))} ${ageColor(ageStr)}`);
+            console.log(`  ${color.white(spelledName(key).padEnd(40))} ${ageColor(ageStr)}`);
           }
           console.log('');
         }
         if (due.length > 0) {
           console.log(color.bold(`${stale.length === 0 ? '\n' : ''}${dueHeading(due.length)}\n`));
-          for (const d of due) console.log(`  ${color.white(d.key.padEnd(40))} ${color.yellow(dueSummary(d))}${dueStoreMark(d, due)}`);
+          for (const d of due) console.log(`  ${color.white(spelledName(d.key).padEnd(40))} ${color.yellow(dueSummary(d))}${dueStoreMark(d, due)}`);
           console.log(`\n  ${dueFoldHint(due, 'cli')}\n`);
         }
       }

@@ -181,6 +181,11 @@ export function shownText(text: string): string {
   return isJsonMode() || !hidesText(text) ? text : shellSpelling(text) ?? text;
 }
 
+/** `text` with each control character but the newline and the tab written out (`\x1b`): for a message that holds typed text at no known place. */
+export function withoutControls(text: string): string {
+  return [...text].map(c => (c !== '\n' && c !== '\t' && hasControlCharacter(c) ? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}` : c)).join('');
+}
+
 /** printableName in quotes, as a message names a key: `'name'`, or `$'…'`, which is its own quoting. */
 export function quotedName(name: string): string {
   const printed = printableName(name);

@@ -38,6 +38,11 @@ export interface FailedLegacyMigration {
   failure: unknown;
 }
 
+/** Something else, a file say, at the store directory's path, with no legacy file beside it. */
+export interface NoStoreDirectory {
+  notADirectory: string;
+}
+
 /**
  * #305 F141: legacy files beside something at the store directory's path.
  * `present` is the one listing of them, made with the store's lock held: the
@@ -72,8 +77,8 @@ export interface LegacyBesideStore {
  * filesystem refused, and let another store stand in.
  */
 export class LegacyMigrationRefusal extends Error {
-  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration | LegacyBesideStore) {
-    super('failure' in cause ? notMigratedMessage(cause) : 'storeDir' in cause ? besideStoreMessage(cause) : unreadableMessage(cause));
+  constructor(cause: UnreadableLegacyFile | FailedLegacyMigration | LegacyBesideStore | NoStoreDirectory) {
+    super('notADirectory' in cause ? `The global store is not available: ${cause.notADirectory} is not a directory, and the store is one. Nothing was written. Move it away, and run the command again.` : 'failure' in cause ? notMigratedMessage(cause) : 'storeDir' in cause ? besideStoreMessage(cause) : unreadableMessage(cause));
     this.name = 'LegacyMigrationRefusal';
   }
 }
@@ -260,8 +265,8 @@ function thenMigrated(dataDir: string, present: readonly string[], hinted = fals
       ? `the legacy store is migrated once each of its files can be read (${unreadable.path} ${unreadable.why}).`
       : 'the legacy store is then migrated, if each of its files can be read.';
   }
-  if (unreadable !== undefined) return `the legacy store is migrated, with its flags, once ${unreadable.path} can be read too (it ${unreadable.why}).`;
   const alone = present.includes('data.json') && !holdsEntriesOnly(unified);
+  if (unreadable !== undefined) return `the legacy store is migrated${alone || present.includes('confirm.json') ? ', with its flags,' : ''} once ${unreadable.path} can be read too (it ${unreadable.why}).`;
   const left = present.filter(name => name !== 'data.json' && (alone || (name === 'entries.json' && present.includes('data.json'))));
   const flags = alone || present.includes('confirm.json')
     ? 'with its flags'
@@ -390,9 +395,12 @@ function entriesAside(dataDir: string, present: readonly string[]): { hint: stri
   const list = present.includes('confirm.json')
     ? "with the flags of the confirm.json that is there and no others, and an entry that list does not flag runs unasked unless a project's own list flags it"
     : `with no flag, there being no confirm.json${fs.existsSync(path.join(dataDir, 'confirm.json.backup')) ? ' (confirm.json.backup is there)' : ''}, and every entry runs unasked unless a project's own list flags it`;
+  // The alias map is taken from `aliases.json` alone: its backup is the only copy where that is not there.
+  const aliases = !present.includes('aliases.json') && fs.existsSync(path.join(dataDir, 'aliases.json.backup'))
+    ? ' There is no aliases.json, and aliases.json.backup is there: rename it back too, or the store is migrated with no alias.' : '';
   const whole = back.includes('data.json.backup') ? '; a data.json that holds a whole store is migrated alone, with its own flags' : '';
   return {
-    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}Renamed back, a file of entries is migrated ${list}${whole}. `,
+    hint: `No data.json or entries.json is among them, and ${back.join(' and ')} ${are} there: if ${one} holds the entries (a migration that did not finish may have renamed it aside), rename it back (to its name without .backup) first. Otherwise the store is migrated with no entry${replaced && !either ? ', and data.json.backup is replaced' : ''}. ${either ? `Either way a data.json.backup that is left there is replaced: move it out of ${dataDir} first if it is wanted. ` : ''}Renamed back, a file of entries is migrated ${list}${whole}.${aliases} `,
     back: true,
   };
 }

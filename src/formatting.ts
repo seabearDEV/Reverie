@@ -4,6 +4,7 @@ import { isEncrypted } from './utils/crypto';
 import { interpolateFrom, type EntryStore } from './utils/interpolate';
 import { VALUE_LINE_BREAK, interpretEscapes, shownValueLine, visibleLength, wordWrap } from './utils/wordWrap';
 import { getBinaryName } from './utils/binaryName';
+import { spelledName } from './utils/keyCollision';
 
 let _colorEnabled: boolean | null = null;
 
@@ -56,7 +57,7 @@ export const color = {
  * Format and display a key-value pair with color
  */
 export function formatKeyValue(key: string, value: unknown, searchTerm?: string): void {
-  const formattedKey = isColorEnabled() ? colorizePathByLevels(key, searchTerm) : key;
+  const formattedKey = colorizePathByLevels(spelledName(key), searchTerm);
   const displayValue = typeof value === 'string' && isEncrypted(value) ? '[encrypted]' : value;
   const prefix = `${formattedKey}:`;
   const termWidth = process.stdout.columns || 80;
@@ -324,7 +325,8 @@ export function formatTree(
     const connector = isLast ? '└── ' : '├── ';
     const fullPrefix = prefix + connector;
 
-    let displayKey = colorEnabled ? color.cyan(key) : key;
+    // A property name of an entry file's object value is a key here, and may hold a newline or an escape.
+    let displayKey = colorEnabled ? color.cyan(spelledName(key)) : spelledName(key);
     if (searchTerm) displayKey = highlightMatch(displayKey, searchTerm);
 
     const fullPath = path ? `${path}.${key}` : key;

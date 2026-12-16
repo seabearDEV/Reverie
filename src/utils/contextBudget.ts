@@ -7,6 +7,7 @@
 // commands.*, deps.*, context.next_session.
 
 import { HANDOFF_KEY } from './handoff';
+import { spelledName } from './keyCollision';
 
 const NEVER_SHED_PREFIXES = ['project.', 'conventions.', 'commands.', 'deps.'];
 
@@ -58,7 +59,7 @@ export interface ShedDecision {
 export function entryRenderBytes(k: string, v: string, ageTag: string): number {
   // Use Buffer.byteLength to correctly count UTF-8 bytes (not UTF-16 code
   // units), so the budget is accurate for non-ASCII keys/values/age tags.
-  return Buffer.byteLength(`${k}: ${v}${ageTag}\n`, 'utf8');
+  return Buffer.byteLength(`${spelledName(k)}: ${v}${ageTag}\n`, 'utf8');
 }
 
 /**

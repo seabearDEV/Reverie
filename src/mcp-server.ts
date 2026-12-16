@@ -74,7 +74,7 @@ import { KeyCollisionError, assertKeysWritable, pairsProblem, renameDestinationP
 import { version as pkgVersion } from "../package.json";
 import { wrapExport, tryUnwrapImport } from "./utils/envelope";
 import { formatTree, resetColorCache } from "./formatting";
-import { indentValue, shownLogValue } from "./utils/wordWrap";
+import { indentValue, shownLogValue, underFirstLine } from "./utils/wordWrap";
 import { isEncrypted, maskEncryptedValues, encryptValue, decryptValue } from "./utils/crypto";
 import { runPreview, interpolateExec, interpolateObject, collectRunReferences, walkUnchecked, interpolateForRead, unresolvedWarning, unresolvedOverflowNote, cycleWarning, StrictInterpolationError, type ReferenceTrace } from "./utils/interpolate";
 import type { UnresolvedOnRead, EntryStore } from "./utils/interpolate";
@@ -768,7 +768,7 @@ function listedValueLines(flat: Record<string, CodexValue>, from: EntryStore, in
   const interpFlat = interpolateObject(flat, (k, u) => { unresolved.push([k, u]); }, from);
   const lines = Object.entries(interpFlat).map(([k, v]) => {
     const strVal = typeof v === 'string' ? v : JSON.stringify(v);
-    return `${indent}${k}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal, indent)}`;
+    return `${indent}${spelledName(k)}: ${isEncrypted(strVal) ? '[encrypted]' : indentValue(strVal, indent)}`;
   });
   // #202: name what came back as written; past ten, count the rest.
   for (const [k, u] of unresolved.slice(0, 10)) lines.push(`warning: ${unresolvedWarning(k, u)}`);
@@ -831,7 +831,7 @@ server.tool(
                 // #305 F91: read as the subtree listing reads them, from the section's store.
                 sections.push(listedValueLines(flat, s, '  ').join("\n"));
               } else {
-                sections.push(Object.keys(flat).map(k => `  ${k}`).join("\n"));
+                sections.push(Object.keys(flat).map(k => `  ${spelledName(k)}`).join("\n"));
               }
             } else {
               sections.push("  No entries found.");
@@ -857,7 +857,7 @@ server.tool(
               // printed as stored. #280: from the store listed.
               sections.push(listedValueLines(flat, listingScope === 'project' ? 'project' : 'global').join("\n"));
             } else {
-              sections.push(Object.keys(flat).join("\n"));
+              sections.push(Object.keys(flat).map(spelledName).join("\n"));
             }
           }
         } else {
@@ -963,7 +963,7 @@ server.tool(
       if (showSubtreeValues) {
         return textResponse(listedValueLines(flat, found.store).join("\n") + overNote);
       }
-      return textResponse(Object.keys(flat).join("\n") + overNote);
+      return textResponse(Object.keys(flat).map(spelledName).join("\n") + overNote);
     } catch (err) {
       if (err instanceof ProjectResolutionError || err instanceof StoreUnreadableError || isStoreIoError(err)) throw err;
       return errorResponse(`Error retrieving entry: ${String(err)}`);
@@ -2293,7 +2293,7 @@ server.tool(
       if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
         // #305 F55, F63: a store that holds something says what, and is no miss.
         const empty = emptyPageLines(flat, effectiveTier, effectiveScope, MCP_HINTS);
-        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : 'No entries stored. Use reverie_set to add project knowledge.'].join('\n'));
+        return textResponse([headerLine, '', ...refusedStoreLines(problems), empty.length > 0 ? empty.join('\n') : MCP_HINTS.noEntries].join('\n'));
       }
 
       emitGuardrailSignals(contextSignals(payload));
@@ -2397,14 +2397,14 @@ server.tool(
       } else {
         const lines = stale.map(({ key, ts }) => {
           const age = ts ? `${Math.floor((Date.now() - ts) / 86400000)}d ago` : 'untracked';
-          return `${key}  (${age})`;
+          return `${spelledName(key)}  (${age})`;
         });
         text = `${stale.length} ${stale.length === 1 ? 'entry' : 'entries'} not updated in ${threshold}+ days:\n${lines.join('\n')}`;
       }
       // #227: the threads due for a fold, whatever their posts' age.
       const due = dueThreads(scope, flat);
       if (due.length > 0) {
-        text += `\n\n${dueHeading(due.length)}\n${due.map(d => `${d.key}  (${dueSummary(d)})${dueStoreMark(d, due)}`).join('\n')}`
+        text += `\n\n${dueHeading(due.length)}\n${due.map(d => `${spelledName(d.key)}  (${dueSummary(d)})${dueStoreMark(d, due)}`).join('\n')}`
           + `\n${dueFoldHint(due, 'mcp')}`;
       }
       return textResponse(text);
@@ -2484,9 +2484,9 @@ server.tool(
         if (e.agent) parts[0] += `  agent=${spelledName(e.agent)}`;
         lines.push(parts[0]);
 
-        if (e.before !== undefined) lines.push(`  - ${shownLogValue(e.before)}`);
-        if (e.after !== undefined) lines.push(`  + ${shownLogValue(e.after)}`);
-        if (e.error) lines.push(`  error: ${shownLogValue(e.error)}`);
+        if (e.before !== undefined) lines.push(`  - ${underFirstLine(shownLogValue(e.before), '    ')}`);
+        if (e.after !== undefined) lines.push(`  + ${underFirstLine(shownLogValue(e.after), '    ')}`);
+        if (e.error) lines.push(`  error: ${underFirstLine(shownLogValue(e.error), '    ')}`);
 
         // Metrics tags (detailed only)
         if (detailed) {

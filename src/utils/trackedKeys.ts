@@ -135,8 +135,8 @@ export function trackedCollidingPairs(
 
 /** What to do about a tracked pair, after the case-collision fix. */
 export const TRACKED_PAIR_FIX = 'Git tracks both files of each pair, and this disk keeps one file for both, holding one side\'s value; '
-  + 'the other value is only in git (`git show HEAD:.reverie/<key>.json`). Keep the spelling this disk lists (`ls .reverie`): '
-  + '`git rm --cached .reverie/<the other spelling>.json`, commit, then set the value you want under the spelling you kept.';
+  + 'the other value is only in git (`git show HEAD:.reverie/<key>.json` shows each). The name the disk lists does not say which key was meant, so choose by the two values: '
+  + '`git rm --cached .reverie/<the other spelling>.json`, commit, then `git checkout -- .reverie/<the spelling you keep>.json`.';
 
 /**
  * The tracked pairs of the project store, as its last scan left the disk;

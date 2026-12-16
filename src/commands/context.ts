@@ -154,6 +154,10 @@ export interface SurfaceHints {
   page: string;
   /** How to change a config value: `rvr config set` / `reverie_config_set`. */
   configSet: string;
+  /** The line of a page that lists nothing, where the store holds nothing. */
+  noEntries: string;
+  /** The pinned list's warning is a notice on the page (MCP), not a line on stderr (the CLI). */
+  pinnedNotice: boolean;
 }
 
 export function cliHints(): SurfaceHints {
@@ -161,12 +165,14 @@ export function cliHints(): SurfaceHints {
   return {
     get: `${bin} get <key>`, full: 'use --tier full', standard: 'use --tier standard', global: '-G',
     fetchFull: `${bin} context --tier full`, page: `${bin} context output`, configSet: `${bin} config set`,
+    noEntries: `No entries stored. Add one with "${bin} set <key> <value>"`, pinnedNotice: false,
   };
 }
 
 export const MCP_HINTS: SurfaceHints = {
   get: 'reverie_get <key>', full: 'pass tier:"full"', standard: 'pass tier:"standard"', global: 'scope:"global"',
   fetchFull: 'reverie_context tier:"full"', page: 'reverie_context payload', configSet: 'reverie_config_set',
+  noEntries: 'No entries stored. Use reverie_set to add project knowledge.', pinnedNotice: true,
 };
 
 /** Footer note naming the gist width when the budget narrowed it (#211). */
@@ -233,8 +239,11 @@ function lineBlockBytes(lines: readonly string[]): number {
  * all three, as a page it leaves whole does. It counted the first alone, so
  * a trimmed page printed over its budget by as much as the other two took.
  */
-function standingWarningBytes(unreadableLines: readonly string[], problems: readonly string[], pinnedWarning: string | undefined): number {
-  return lineBlockBytes(unreadableLines) + lineBlockBytes(problems.map(p => `warning: ${p}`)) + lineBlockBytes(pinnedWarning !== undefined ? [`[warning: ${pinnedWarning}]`] : []);
+function standingWarningBytes(unreadableLines: readonly string[], problems: readonly string[], pinnedWarning: string | undefined, hints: SurfaceHints): number {
+  const pinned = pinnedWarning === undefined ? 0
+    // MCP's is a notice, in brackets under a blank line; the CLI's is one line on stderr.
+    : hints.pinnedNotice ? lineBlockBytes([`[warning: ${pinnedWarning}]`]) : Buffer.byteLength(`warning: ${pinnedWarning}\n`, 'utf8');
+  return lineBlockBytes(unreadableLines) + lineBlockBytes(problems.map(p => `warning: ${p}`)) + pinned;
 }
 
 export function estimateBootstrapOverheadBytes(
@@ -412,15 +421,14 @@ export function openQuestionsFor(
     try {
       const listed: [string, ThreadSummary][] = [];
       const handoff = foldReplyKey(HANDOFF_KEY);
-      let handoffListed = false;
-      for (const k of keys) {
-        if (!handoffListed && foldReplyKey(k) === handoff) handoffListed = true;
+      const names = [...keys];
+      // One thread, whatever the spellings of the key across the two stores: listed once, under the post's own.
+      const spelled = names.filter(k => foldReplyKey(k) === handoff);
+      const handoffName = spelled.includes(HANDOFF_KEY) ? HANDOFF_KEY : spelled[0] ?? HANDOFF_KEY;
+      for (const k of spelled.length === 0 ? [...names, HANDOFF_KEY] : names) {
+        if (k !== handoffName && foldReplyKey(k) === handoff) continue;
         const t = threads(k);
         if (t && t.openQuestions > 0) listed.push([k, t]);
-      }
-      if (!handoffListed) {
-        const t = threads(HANDOFF_KEY);
-        if (t && t.openQuestions > 0) listed.push([HANDOFF_KEY, t]);
       }
       found.push(...replyQuestions(listed, now));
     } catch (err) {
@@ -609,7 +617,7 @@ export function composeContext(flat: Record<string, string>, opts: ComposeOption
       else if (Object.hasOwn(index, k)) display[k] = indexText(index[k]);
     }
     // What the page prints whatever the budget does, counted whole (#305 F121) or trimmed (F130).
-    const standing = (opts.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, opts.problems ?? [], pinned.warning);
+    const standing = (opts.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, opts.problems ?? [], pinned.warning, opts.hints);
     // #305 F121: a page that fits as it is, with no notice, is left so.
     const whole = standing
       + wholePageOverheadBytes(handoff?.lines, opts.aliases, opts.tier, Object.keys(full).length, Object.keys(index).length, questionLines.length > 0, opts.hints)
@@ -752,8 +760,8 @@ export function contextLines(payload: ContextPayload, meta: Record<string, numbe
     const ageTag = getStalenessTag(k, meta);
     const replyTag = Object.hasOwn(payload.replies, k) ? formatReplyTag(payload.replies[k]) : '';
     return Object.hasOwn(payload.full, k)
-      ? { key: k, text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
-      : { key: k, text: formatIndexText(payload.index[k], textPage ? shownValueLines : undefined), ageTag, replyTag, kind: 'index' as const };
+      ? { key: spelledName(k), text: payload.full[k], ageTag, replyTag, kind: 'full' as const }
+      : { key: spelledName(k), text: formatIndexText(payload.index[k], textPage ? shownValueLines : undefined), ageTag, replyTag, kind: 'index' as const };
   });
 }
 
@@ -915,7 +923,7 @@ export function computeContextSizes(
     // text page's (#305 F54: a value's further lines indented) or the plain
     // one's (#305 F130: the value as stored), with the tags the line prints
     // after it (#305 F108).
-    const bytes = Buffer.byteLength(`${k}: ${textPage ? indentValue(text) : text}${tagOf(k)}\n`, 'utf8');
+    const bytes = Buffer.byteLength(`${spelledName(k)}: ${textPage ? indentValue(text) : text}${tagOf(k)}\n`, 'utf8');
     const ns = namespaceOf(k);
     const agg = byNs.get(ns) ?? { entries: 0, bytes: 0, shape };
     agg.entries += 1;
@@ -984,7 +992,8 @@ export function computeContextSizeReport(
   // The header and the warnings the page prints whatever the budget does: the
   // unreadable-file block (#305 F121), what a merge left and the pinned list's
   // warning (F130). Counted below `full`, as composeContext's budget step counts them.
-  const standing = (page.extraOverheadBytes ?? 0) + standingWarningBytes(bootstrapUnreadableLines(listUnreadableFiles()), page.problems ?? [], pinned.warning);
+  const unreadableLines = bootstrapUnreadableLines(listUnreadableFiles());
+  const standing = (page.extraOverheadBytes ?? 0) + standingWarningBytes(unreadableLines, page.problems ?? [], pinned.warning, hints);
   const overhead = estimateBootstrapOverheadBytes(handoff?.lines, aliases, tier, entryCount, hints) + questionBytes + (tier === 'full' ? 0 : standing);
   // #305 F108: each line with the tags it prints, the age tag and the reply
   // tag, at every tier, as composeContext sizes and prints them.
@@ -993,6 +1002,13 @@ export function computeContextSizeReport(
     return getStalenessTag(k, meta) + (t ? formatReplyTag(isFoldDue(k, t, pinned.prefixes) ? { ...t, due: true } : t) : '');
   };
   const estimated = computeContextSizes(entries, tier, overhead, resolveGistChars(), tagOf, textPage);
+  // A page that lists nothing is one line or two with no footer (emptyPageLines), and under -p nothing at all.
+  if (entryCount === 0 && !handoff && Object.keys(aliases).length === 0 && questions.length === 0 && unreadableLines.length === 0) {
+    const lines = emptyPageLines(flat, tier, scope, hints);
+    const overheadBytes = (page.extraOverheadBytes ?? 0)
+      + (textPage ? Buffer.byteLength(`${lines.length > 0 ? lines.join('\n') : hints.noEntries}\n`, 'utf8') : 0);
+    return { ...estimated, overheadBytes, fitsBudget: true };
+  }
   // #305 F121: a page that fits as it is, as composeContext asks it, has its own overhead, not the estimate's.
   const whole = standing
     + wholePageOverheadBytes(handoff?.lines, aliases, tier, Object.keys(full).length, Object.keys(rest).length, questions.length > 0, hints) + questionBytes;
@@ -1092,6 +1108,7 @@ export function storeProblemWarnings(scope: Scope | undefined): { code: string; 
     for (const p of pairs.slice(0, STORE_PROBLEMS_CAP)) out.push({ code: ALIAS_OVER_ENTRY, message: aliasOverEntryMessage(p) });
     const rest = pairs.length - STORE_PROBLEMS_CAP;
     if (rest > 0) out.push({ code: ALIAS_OVER_ENTRY, message: `… and ${rest} more alias${rest === 1 ? '' : 'es'} in front of an entry; ${lint} lists them.` });
+    if (scope === 'project') loadAliases('global'); // not read above: for the refusal below
   } catch (err) {
     // #305 F138 (its review, F): a global store that is refused is said.
     // This look is the only one a project's page takes at the global store,
@@ -1180,7 +1197,7 @@ export function showContext(options: ContextOptions = {}): void {
   if (nothingListed && payload.shed.length === 0 && payload.demoted.length === 0) {
     if (!options.plain) {
       const lines = emptyPageLines(flat, tier, scope, hints);
-      console.log(color.gray(lines.length > 0 ? lines.join('\n') : `No entries stored. Add one with "${getBinaryName()} set <key> <value>"`));
+      console.log(color.gray(lines.length > 0 ? lines.join('\n') : hints.noEntries));
     }
     return;
   }

@@ -351,6 +351,8 @@ export function resolutionHint(f: UnreadableFile): string {
   // #305 F156: trackedList.ts ran the commands it gives.
   if (f.reason === 'git') return f.git?.fix ?? '';
   if (f.kind === 'confirm') return f.empty ? emptyListHint([f], displayPath(f.path)) : confirmListHint(f.reason, displayPath(f.path));
+  // Not "delete it": in a git work tree a run asks for a map that is not there, so that was a first step of two.
+  if (f.reason === 'read' && f.kind === 'aliases') return aliasReadHint(`Replace ${displayPath(f.path)}`);
   return f.reason === 'read' ? readHint(`Replace ${displayPath(f.path)}`, 'it') : restoreHint(`Restore ${displayPath(f.path)}`, removalCommand(f));
 }
 
@@ -527,7 +529,7 @@ function inGlobalStore(f: UnreadableFile): boolean {
 /**
  * The command that removes the invalid file `f` through the store.
  * `data reset` asks before it resets, and where there is no terminal to
- * answer at it resets nothing and exits 0: the hint says what to add there
+ * answer at it refuses: the hint says what to add there
  * (the review of #353, owner decision 2026-12-14), since for a copy refused
  * for an alias map this is the one way out the refusal prints. sharedHints
  * says the same of it: that function states the fix once for several files,
@@ -545,6 +547,11 @@ function removalCommand(f: UnreadableFile): string {
   const g = inGlobalStore(f) ? ' -G' : '';
   if (f.kind === 'entry') return `\`${rmCommand(g, f.key ?? path.basename(f.path, '.json'))}\``;
   return `\`${bin} data reset aliases${g}\`, which empties it (it asks first; ${NO_TERMINAL})`;
+}
+
+/** readHint for an alias map, which in a git work tree must be there: deleting it was a first step of two. */
+function aliasReadHint(lead: string): string {
+  return `${lead} with a regular file: the map from a backup, or \`{}\` for no alias (the store does not follow a symbolic link, read a directory, or remove a file it cannot read).`;
 }
 
 /**
@@ -579,11 +586,18 @@ function sharedHints(files: UnreadableFile[], listed: readonly UnreadableFile[] 
     if (lists.length === broken.length) return listHint(each(reason));
     return `${hint} Not the confirmation list: ${listHint('it').replace(/^./, c => c.toLowerCase())}`;
   };
+  // Not "delete it" for an alias map, as resolutionHint.
+  const readHintOf = (it: string): string => {
+    const others = files.filter(f => f.reason === 'read' && f.kind !== 'confirm');
+    const maps = others.filter(f => f.kind === 'aliases').length;
+    if (maps === 0) return readHint(`Replace ${it}`, 'it');
+    return maps === others.length ? aliasReadHint(`Replace ${it}`) : `${readHint(`Replace ${it}`, 'it')} Not the alias map: ${aliasReadHint('replace it')}`;
+  };
   const hints: [UnreadableReason, string, string][] = [
     ['conflict', 'With conflict markers', sharedConflictHint(files, listed)],
     ['parse', 'Not a valid store file', withConfirmList('parse',
       restoreHint(`Restore ${each('parse')}`, `\`${rmAnyCommand('')}\` for an entry, \`${getBinaryName()} data reset aliases\` for the alias map (with -G in the global store; the reset asks first: ${NO_TERMINAL})`))],
-    ['read', 'Not a regular file', withConfirmList('read', readHint(`Replace ${each('read')}`, 'it'))],
+    ['read', 'Not a regular file', withConfirmList('read', readHintOf(each('read')))],
     // #305 F152: each such file has its own listed name to rename from.
     ['name', 'Listed under another name', files.filter(f => f.reason === 'name').map(f => nameHint(f, true)).join(' ')],
   ];

@@ -13,7 +13,7 @@ import { getBinaryName } from '../utils/binaryName';
 import { interpolateForRead, unresolvedWarning, type EntryStore } from '../utils/interpolate';
 import { isJsonMode, setResult, failJson, recordErrorCode, addWarning } from '../utils/output';
 import { describeUnreadable, displayPath, gitCommand, keyCommand, listUnreadableFiles, markUnreadableShown, resolutionHint, rmAnyCommand, rmCommand, setAnyCommand, setCommand } from '../utils/unreadable';
-import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, storedKeysOf } from '../utils/keyCollision';
+import { entriesUnderEntries, findCollidingPairs, findFormPairs, printableName, quotedName, shellSpelling, spelledName, storedKeysOf } from '../utils/keyCollision';
 import { controlCharacterNames, type ControlCharacterName } from '../utils/directoryStore';
 import fs from 'fs';
 import path from 'path';
@@ -670,9 +670,9 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
     const entries = (n: number): string => `${n} ${n === 1 ? 'entry' : 'entries'}`;
     console.log(color.bold(`\n${entries(namespaceIssues.length)} outside recommended namespaces:\n`));
     for (const [ns, keys] of byNamespace) {
-      console.log(`  ${color.yellow(ns)} (${entries(keys.length)})`);
+      console.log(`  ${color.yellow(spelledName(ns))} (${entries(keys.length)})`);
       for (const key of keys) {
-        console.log(`    ${color.gray(key)}`);
+        console.log(`    ${color.gray(spelledName(key))}`);
       }
     }
     console.log(color.gray(`\nAllowed namespaces: ${allowedNamespaces.join(', ')}`));
@@ -715,7 +715,7 @@ export function lintEntries(options: { json?: boolean; global?: boolean; seedQua
   for (const [code, entries] of byCode) {
     console.log(`  ${color.yellow(codeLabels[code])} (${entries.length})`);
     for (const issue of entries) {
-      console.log(`    ${color.cyan(issue.key)}`);
+      console.log(`    ${color.cyan(spelledName(issue.key))}`);
       console.log(`      ${color.gray(issue.message)}`);
     }
   }
