@@ -95,13 +95,10 @@ A code is the error the call failed with. `NOT_FOUND` means the store lacks the 
 
 **Why it matters:** A high hit rate means the knowledge base is well-populated for the agent's needs. A low hit rate means agents are asking for things that aren't stored yet — a signal to add more entries.
 
-```mermaid
-flowchart TD
-    A[Read Operation] --> B{Data found?}
-    B -->|Hit| C[Return stored knowledge]
-    B -->|Miss| D[Agent must explore the codebase]
-    C --> E[Tokens saved — exploration avoided]
-    D --> F[Tokens spent — glob, grep, read, reason]
+```text
+Read
+├── hit    stored knowledge returned   tokens saved: no exploring
+└── miss   agent explores the code     tokens spent: glob, grep, read, reason
 ```
 
 ### Duplicate Writes
@@ -176,12 +173,12 @@ Net savings:     ~34.9K tokens
 
 **Why it matters:** This is the number that matters for ROI. Gross exploration savings can look impressive, but if delivery cost is high, the knowledge base is consuming more tokens than it saves. Net savings can go negative — that's a signal to prune entries.
 
-```mermaid
-flowchart LR
-    G["Gross: exploration avoided"] --> NET["Net Savings"]
-    D["Delivery cost: context consumed"] --> NET
-    NET -->|Positive| GOOD["Knowledge base is earning its keep"]
-    NET -->|Negative| PRUNE["Store is too noisy — prune entries"]
+```text
+  Gross: exploration avoided
+− Delivery cost: context consumed
+= Net savings
+  ├── positive   the knowledge base is earning its keep
+  └── negative   the store is too noisy: prune entries
 ```
 
 ### By Namespace Breakdown
@@ -213,20 +210,15 @@ Duplicate writes avoided: ~900 (6 writes already up to date)
 
 When an agent calls `reverie_get files.mcp` and gets an answer, it skips the exploration it would have done otherwise. We estimate the cost of that skipped exploration based on the **namespace** of the entry, because different types of knowledge require different amounts of work to discover.
 
-```mermaid
-flowchart LR
-    subgraph without ["Without Reverie (~2,000 tokens)"]
-        direction TB
-        W1["1. Glob src/**/*.ts → 50+ files"] --> W2["2. Grep for 'MCP' → 10 matches"]
-        W2 --> W3["3. Read src/mcp-server.ts → 1,400 lines"]
-        W3 --> W4["4. Reason about contents"]
-        W4 --> W5["'This is the MCP server'"]
-    end
+```text
+Without Reverie, about 2,000 tokens
+├── 1. glob src/**/*.ts          50+ files
+├── 2. grep for "MCP"            10 matches
+├── 3. read src/mcp-server.ts    1,400 lines
+└── 4. reason about it           "This is the MCP server"
 
-    subgraph with ["With Reverie (~50 tokens)"]
-        direction TB
-        C1["1. reverie_get files.mcp"] --> C2["'src/mcp-server.ts — MCP server'"]
-    end
+With Reverie, about 50 tokens
+└── 1. reverie_get files.mcp     "src/mcp-server.ts — MCP server"
 ```
 
 The exploration estimate assigns a token cost to each namespace based on how many tool calls an agent would typically need to find that information from scratch.
@@ -269,27 +261,16 @@ The exploration cost for each closed miss window is `sum(responseSize of all cal
 
 **Calibration threshold:** Once a namespace accumulates **5 or more writeback resolutions**, Reverie switches from the static multiplier to the **median observed cost** for that namespace. The `[observed, n=12]` tag in the stats output indicates this.
 
-```mermaid
-flowchart TD
-    MISS["reverie_get → miss"] --> OPEN["Open miss window"]
-    OPEN --> ACC["Track subsequent calls
-    (toolCalls++, explorationBytes += responseSize)"]
-    ACC --> WB{"reverie_set to
-    same namespace?"}
-    WB -->|Yes| CLOSE_WB["Close: writeback
-    → high-quality cost sample"]
-    WB -->|No| HIT{"Any read hit?"}
-    HIT -->|Yes| CLOSE_MO["Close: moved_on"]
-    HIT -->|No| TO{"5min timeout?"}
-    TO -->|Yes| CLOSE_TO["Close: timeout"]
-    TO -->|No| ACC
+```text
+reverie_get misses
+└── a miss window opens, and adds up each later call and its response size
+    ├── reverie_set to the same namespace   closes as writeback: a cost sample
+    ├── a hit on any key                    closes as moved_on
+    └── 5 minutes pass                      closes as timeout
 
-    CLOSE_WB --> CAL{"≥5 writeback
-    samples?"}
-    CAL -->|Yes| OBS["Use observed median cost
-    for this namespace"]
-    CAL -->|No| STATIC["Keep static multiplier
-    as fallback"]
+Cost of a lookup in a namespace
+├── 5 or more writeback samples   their median, the observed cost
+└── fewer                         the static multiplier
 ```
 
 **Why only writebacks?** A `writeback` resolution means the agent completed a full miss→explore→find→store cycle. That's a clean measurement of exploration cost. `moved_on` and `timeout` are noisy — the agent may have partially explored or given up — and are excluded from calibration.
@@ -319,34 +300,18 @@ The 200-token-per-entry cost reflects that each entry in the context represents 
 
 ### Estimation Pipeline
 
-```mermaid
-flowchart TD
-    T["Telemetry JSONL entries"] --> F{"Filter: op=read, hit=true"}
-    F -->|reverie_context| B["Bootstrap estimation
-    entries = pinned + indexed
-    (older rows: ≈ responseSize / 80)
-    cost = max(bytes/3, entries × 200)"]
-    F -->|other reads| CAL{"Calibrated?
-    (≥5 writeback samples)"}
-    CAL -->|Yes| OBS["Observed median cost
-    from miss-paths.jsonl"]
-    CAL -->|No| STATIC["Static EXPLORATION_COST[ns]
-    (default: 1,000)"]
-    T --> R{"Filter: redundant=true"}
-    R --> RW["Redundant writes
-    cost = count × 150"]
+```text
+Gross tokens saved
+├── reverie_context hits   the larger of entries × 200 and bytes / 3
+│                          (entries = pinned + indexed; older rows: bytes / 80)
+├── other read hits        the namespace's cost of a lookup:
+│                          observed median, or the static multiplier
+└── redundant writes       count × 150
 
-    B --> GROSS["Gross tokens saved"]
-    OBS --> GROSS
-    STATIC --> GROSS
-    RW --> GROSS
+Delivery cost
+└── all read hits          bytes / 3
 
-    T --> DC["Delivery cost (all hit reads)
-    cost = sum(responseSize) / 3"]
-
-    GROSS --> NET["Net tokens saved
-    = gross − delivery cost"]
-    DC --> NET
+Net tokens saved = gross − delivery cost
 ```
 
 ### Worked Example
@@ -371,44 +336,15 @@ The gross estimate is about **9x** the delivery cost in this example, reflecting
 
 ## Data Collection
 
-```mermaid
-flowchart LR
-    subgraph sources ["Tool Call Sources"]
-        MCP["MCP Server
-        (AI agents)"]
-        CLI["CLI Commands
-        (human users)"]
-    end
+```text
+A call: an agent over MCP, or anyone at the CLI
+├── telemetry.jsonl    duration, hit or miss, redundant, response size
+├── audit.jsonl        the values before and after
+└── miss-paths.jsonl   what exploring cost after a miss
+                       (MCP, and CLI calls that share a session)
 
-    subgraph enrichment ["Enrichment (per call)"]
-        DUR["duration (ms)"]
-        HIT["hit / miss"]
-        RED["redundant?"]
-        SIZE["responseSize (bytes)"]
-    end
-
-    subgraph storage ["Storage"]
-        TEL["telemetry.jsonl
-        (append-only)"]
-        AUD["audit.jsonl
-        (before/after diffs)"]
-        MP["miss-paths.jsonl
-        (exploration cost samples)"]
-    end
-
-    subgraph analysis ["Analysis"]
-        STATS["rvr stats / reverie_stats
-        → token savings"]
-    end
-
-    MCP --> enrichment
-    CLI --> enrichment
-    enrichment --> TEL
-    enrichment --> AUD
-    MCP -->|"miss windows
-    (MCP only)"| MP
-    TEL --> STATS
-    MP --> STATS
+rvr stats, reverie_stats
+└── token savings, from telemetry.jsonl and miss-paths.jsonl
 ```
 
 ### What Gets Logged

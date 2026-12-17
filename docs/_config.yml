@@ -14,6 +14,11 @@ theme: jekyll-theme-primer
 # Pages are built from Markdown without front matter; leave the Markdown out.
 optional_front_matter:
   remove_originals: true
+# Two hyphens stay two hyphens: as a dash, an option named in a sentence loses
+# one (--json showed as –json). Quotes and ellipses are still typeset.
+kramdown:
+  typographic_symbols:
+    ndash: "--"
 # Where the layout's "Edit this page" link edits each page.
 github:
   source:
