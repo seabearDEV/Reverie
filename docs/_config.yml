@@ -7,7 +7,9 @@ url: https://reverie.seabear.dev
 # Set, so the build does not guess them from the repository's GitHub Pages
 # settings: unset, a build gave every link a /pages/seabearDEV/Reverie prefix.
 baseurl: ""
-# The theme gives the stylesheet; the layout is docs/_layouts/default.html.
+# The layout is docs/_layouts/default.html and the stylesheet docs/assets/css/
+# style.scss, each in place of the theme's. The theme stays named because the
+# build falls back to this one when none is.
 theme: jekyll-theme-primer
 # Pages are built from Markdown without front matter; leave the Markdown out.
 optional_front_matter:

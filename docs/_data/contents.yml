@@ -1,0 +1,30 @@
+# The contents every page of the site shows, in this order. A page that is
+# published (scripts/docs/site.mjs) and not named here fails the site's check.
+- title: Concepts
+  pages:
+    - { url: /concepts/seeds.html, title: Entries as seeds }
+    - { url: /concepts/threads.html, title: Posts and threads }
+    - { url: /concepts/front-page.html, title: The front page }
+    - { url: /concepts/stores.html, title: Project and global stores }
+    - { url: /concepts/cli-and-mcp.html, title: CLI and MCP }
+    - { url: /concepts/git.html, title: Sharing through git }
+    - { url: /concepts/running-commands.html, title: Running commands }
+- title: Guides
+  pages:
+    - { url: /guides/getting-started.html, title: Getting started }
+    - { url: /guides/working-with-agents.html, title: Working with agents }
+    - { url: /guides/teams.html, title: Teams }
+    - { url: /guides/using-the-cli.html, title: Using the CLI }
+- title: Reference
+  pages:
+    - { url: /reference/commands.html, title: Commands }
+    - { url: /reference/mcp-tools.html, title: MCP tools }
+    - { url: /reference/config.html, title: Settings }
+    - { url: /reference/environment.html, title: Environment variables }
+    - { url: /reference/json-output.html, title: JSON output }
+    - { url: /schema-guide.html, title: Schema guide }
+    - { url: /token-savings.html, title: Token savings }
+- title: Releases
+  pages:
+    - { url: /release-notes/v1.4.0.html, title: Release notes }
+    - { url: /ROADMAP.html, title: Roadmap }
