@@ -1,10 +1,11 @@
-# GitHub Security Advisory — source record (DRAFT, HELD FOR 1.4.0)
+# GitHub Security Advisory — source record (PUBLISHED)
 
-> DRAFT GHSA-327c-7p9q-m9v8 (not published). HELD until 1.4.0 is tagged: no
-> released version has the fix yet. At release, set the patched version on the
-> GHSA form to `1.4.0` and publish (docs/release-checklist.md, Post-release).
+> PUBLISHED 2026-12-17 as **GHSA-327c-7p9q-m9v8**:
+> https://github.com/seabearDEV/reverie/security/advisories/GHSA-327c-7p9q-m9v8
+> This file is the internal source record; the advisory above is canonical.
 > Scoped as a GENERAL advisory (ecosystem `other`, name `reverie`), like
-> GHSA-hf25-j9h5-5vq5. Ledger: #305 L67 (the 1.4.0 release security audit).
+> GHSA-hf25-j9h5-5vq5.
+> Ledger: #305 L67 (the 1.4.0 release security audit).
 
 ---
 
@@ -12,7 +13,7 @@
 
 **Ecosystem:** other (general advisory — not npm; package never published)
 **Affected versions:** `<= 1.3.0`
-**Patched versions:** `1.4.0` *(not yet released)*
+**Patched versions:** `1.4.0`
 
 **Severity:** Medium
 **CVSS v3.1:** `CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:L` (Base 6.1) *(estimate — adjust on the GHSA form)*

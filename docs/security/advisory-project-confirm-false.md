@@ -1,10 +1,11 @@
-# GitHub Security Advisory — source record (DRAFT, HELD FOR 1.4.0)
+# GitHub Security Advisory — source record (PUBLISHED)
 
-> DRAFT GHSA-qrch-7p2g-xv8q (not published). HELD until 1.4.0 is tagged: no
-> released version has the fix yet. At release, set the patched version on the
-> GHSA form to `1.4.0` and publish (docs/release-checklist.md, Post-release).
+> PUBLISHED 2026-12-17 as **GHSA-qrch-7p2g-xv8q**:
+> https://github.com/seabearDEV/reverie/security/advisories/GHSA-qrch-7p2g-xv8q
+> This file is the internal source record; the advisory above is canonical.
 > Scoped as a GENERAL advisory (ecosystem `other`, name `reverie`), like
-> GHSA-hf25-j9h5-5vq5. Issue: #241. Fix: #264.
+> GHSA-hf25-j9h5-5vq5.
+> Issue: #241. Fix: #264.
 
 ---
 
@@ -12,7 +13,7 @@
 
 **Ecosystem:** other (general advisory — not npm; package never published)
 **Affected versions:** `<= 1.3.0`
-**Patched versions:** `1.4.0` *(not yet released)*
+**Patched versions:** `1.4.0`
 
 **Severity:** Medium
 **CVSS v3.1:** `CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N` (Base 5.5) *(estimate — adjust on the GHSA form)*
@@ -42,12 +43,12 @@ Fixed in **1.4.0** (#241, #264). A flag in either list gates the key, so nothing
 
 ## Workarounds
 
-Before running commands in a cloned repository, check `.reverie/_confirm.json` for any value other than `true`. Upgrade to 1.4.0 when it is released.
+Before running commands in a cloned repository, check `.reverie/_confirm.json` for any value other than `true`. Upgrade to 1.4.0.
 
 ## Timeline
 
 - 2026-11-25 — Found during review of the confirmation gate (#234); verified on 1.3.0 and main; filed as #241.
-- 2026-11-26 — Fixed in #264, merged to main; not yet released.
+- 2026-11-26 — Fixed in #264, merged to main; released in 1.4.0 on 2026-12-17.
 
 ## Credit
 

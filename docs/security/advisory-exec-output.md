@@ -1,10 +1,11 @@
-# GitHub Security Advisory — source record (DRAFT, HELD FOR 1.4.0)
+# GitHub Security Advisory — source record (PUBLISHED)
 
-> DRAFT GHSA-vj74-g5wx-8hvv (not published). HELD until 1.4.0 is tagged: no
-> released version has the fix yet. At release, set the patched version on the
-> GHSA form to `1.4.0` and publish (docs/release-checklist.md, Post-release).
+> PUBLISHED 2026-12-17 as **GHSA-vj74-g5wx-8hvv**:
+> https://github.com/seabearDEV/reverie/security/advisories/GHSA-vj74-g5wx-8hvv
+> This file is the internal source record; the advisory above is canonical.
 > Scoped as a GENERAL advisory (ecosystem `other`, name `reverie`), like
-> GHSA-hf25-j9h5-5vq5. Issue: #242. Fix: #251.
+> GHSA-hf25-j9h5-5vq5.
+> Issue: #242. Fix: #251.
 
 ---
 
@@ -12,7 +13,7 @@
 
 **Ecosystem:** other (general advisory — not npm; package never published)
 **Affected versions:** `<= 1.3.0`
-**Patched versions:** `1.4.0` *(not yet released)*
+**Patched versions:** `1.4.0`
 
 **Severity:** High
 **CVSS v3.1:** `CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H` (Base 7.0) *(estimate — adjust on the GHSA form)*
@@ -41,7 +42,7 @@ Fixed in **1.4.0** (#242, #251):
 
 ## Workarounds
 
-Point `$(key)` only at commands whose output you control, and do not reach `$(key)` through `${key}`. Upgrade to 1.4.0 when it is released.
+Point `$(key)` only at commands whose output you control, and do not reach `$(key)` through `${key}`. Upgrade to 1.4.0.
 
 ## Proof of concept
 
@@ -60,7 +61,7 @@ rvr run wrap       # the shell runs the output
 ## Timeline
 
 - 2026-11-25 — Found during review of the confirmation gate (#234); verified on 1.3.0 and main; filed as #242.
-- 2026-11-26 — Fixed in #251, merged to main; not yet released.
+- 2026-11-26 — Fixed in #251, merged to main; released in 1.4.0 on 2026-12-17.
 
 ## Credit
 
