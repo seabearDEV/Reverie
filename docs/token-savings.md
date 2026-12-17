@@ -264,7 +264,7 @@ The exploration cost for each closed miss window is `sum(responseSize of all cal
 ```text
 reverie_get misses
 └── a miss window opens, and adds up each later call and its response size
-    ├── reverie_set to the same namespace   closes as writeback: a cost sample
+    ├── reverie_set to the same namespace   closes as writeback, a sample
     ├── a hit on any key                    closes as moved_on
     └── 5 minutes pass                      closes as timeout
 
@@ -303,7 +303,8 @@ The 200-token-per-entry cost reflects that each entry in the context represents 
 ```text
 Gross tokens saved
 ├── reverie_context hits   the larger of entries × 200 and bytes / 3
-│                          (entries = pinned + indexed; older rows: bytes / 80)
+│                          (entries: pinned + indexed; before v1.4.0,
+│                          bytes / 80)
 ├── other read hits        the namespace's cost of a lookup:
 │                          observed median, or the static multiplier
 └── redundant writes       count × 150
