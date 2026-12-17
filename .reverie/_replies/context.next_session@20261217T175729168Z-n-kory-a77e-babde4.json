@@ -1,9 +1,0 @@
-{
-  "reply": "2026-12-17: THE RELEASE COMMIT IS MADE, 12e580f (package.json 1.4.0, CHANGELOG dated 2026-12-17), #361 is merged. On that tree: suite 4527 pass, build, lint, docs checks, smoke 27/0, notes check 142/0/3 and 132/0/13 with nothing skipped on both disks; no src since 79c7d9d, so the long fuzz stands. FOR THE OWNER: close #305, push main, tag 12e580f (not a later store note) and push the tag. If the tag goes up on another day, the CHANGELOG date changes first. AFTER THE TAG: the checklist's post-tag list, the 13 advisories, the docs site; then brew upgrade, and delete ~/.local/bin/rvr, the trial build. THEN the other machine, the push of Tabernacle and the other 10 repos ([[project.v140Trial]]). The #352 reviews' older cases are not posted: they are attacks not yet fixed and the repo is public; the owner's word first. The later list is in the post above this note: rvr get context.next_session.",
-  "type": "note",
-  "meta": {
-    "created": 1797530249168,
-    "by": "kory-a77e",
-    "agent": "claude-code"
-  }
-}

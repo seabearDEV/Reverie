@@ -1,0 +1,9 @@
+{
+  "reply": "2026-12-17: v1.4.0 IS RELEASED (12e580f, every job green). Checked on the published binary: smoke 27/0, notes check 142/0/3, docs checks, the Homebrew checksums; brew upgrade gives 1.4.0 here, the notes are on the release page, #305 is closed. LEFT, each on the owner's word: (1) publish the 13 draft advisories, after the fixes the checklist names to the F46, F47 and F62 drafts; (2) the docs site: in seabear.dev, npm run deploy:reverie -- v1.4.0 (first deploy, one-time setup there); (3) close the milestone; (4) the other machine to 1.4.0, then push Tabernacle, then the other 10 repos ([[project.v140Trial]]); (5) ~/.reverie's strays: delete them, do not import; (6) Claude Desktop, not tried. THEN 1.4.1: #362 first, and #352 (its reviews' older cases: this key's post at 3e4483c; not for a public comment while unfixed).",
+  "type": "note",
+  "meta": {
+    "created": 1797531256673,
+    "by": "kory-a77e",
+    "agent": "claude-code"
+  }
+}
