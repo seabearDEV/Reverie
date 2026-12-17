@@ -1,11 +1,11 @@
-# GitHub Security Advisory — source record (DRAFT, HELD FOR 1.4.0)
+# GitHub Security Advisory — source record (PUBLISHED)
 
-> DRAFT GHSA-f296-7cvp-2hpq (not published). HELD until
-> 1.4.0 is tagged: no released version has the fix yet. At release, set the
-> patched version on the GHSA form to `1.4.0` and publish
-> (docs/release-checklist.md, Post-release). Scoped as a GENERAL advisory
-> (ecosystem `other`, name `reverie`), like GHSA-hf25-j9h5-5vq5. Ledger: #305
-> F62 (found scoping the final 1.4.0 PR).
+> PUBLISHED 2026-12-17 as **GHSA-f296-7cvp-2hpq**:
+> https://github.com/seabearDEV/reverie/security/advisories/GHSA-f296-7cvp-2hpq
+> This file is the internal source record; the advisory above is canonical.
+> Scoped as a GENERAL advisory (ecosystem `other`, name `reverie`), like
+> GHSA-hf25-j9h5-5vq5.
+> Ledger: #305 F62 (found scoping the final 1.4.0 PR).
 
 ---
 
@@ -13,7 +13,7 @@
 
 **Ecosystem:** other (general advisory — not npm; package never published)
 **Affected versions:** `<= 1.3.0`
-**Patched versions:** `1.4.0` *(not yet released)*
+**Patched versions:** `1.4.0`
 
 **Severity:** Low
 **CVSS v3.1:** `CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:L/I:L/A:N` (Base 3.9, as the draft computed it)

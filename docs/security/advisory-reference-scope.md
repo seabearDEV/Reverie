@@ -1,10 +1,11 @@
-# GitHub Security Advisory — source record (DRAFT, HELD FOR 1.4.0)
+# GitHub Security Advisory — source record (PUBLISHED)
 
-> DRAFT GHSA-cpx3-5chf-vwcw (not published). HELD until 1.4.0 is tagged: no
-> released version has the fix yet. At release, set the patched version on the
-> GHSA form to `1.4.0` and publish (docs/release-checklist.md, Post-release).
+> PUBLISHED 2026-12-17 as **GHSA-cpx3-5chf-vwcw**:
+> https://github.com/seabearDEV/reverie/security/advisories/GHSA-cpx3-5chf-vwcw
+> This file is the internal source record; the advisory above is canonical.
 > Scoped as a GENERAL advisory (ecosystem `other`, name `reverie`), like
-> GHSA-hf25-j9h5-5vq5. Issue: #280. Fix: #292.
+> GHSA-hf25-j9h5-5vq5.
+> Issue: #280. Fix: #292.
 
 ---
 
@@ -12,7 +13,7 @@
 
 **Ecosystem:** other (general advisory — not npm; package never published)
 **Affected versions:** `<= 1.3.0`
-**Patched versions:** `1.4.0` *(not yet released)*
+**Patched versions:** `1.4.0`
 
 **Severity:** Medium
 **CVSS v3.1:** `CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:L/I:H/A:N` (Base 5.3) *(estimate — adjust on the GHSA form)*
