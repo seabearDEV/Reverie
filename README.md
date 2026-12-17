@@ -61,7 +61,7 @@ brew install rvr
 Or download a binary from [GitHub Releases](https://github.com/seabearDEV/reverie/releases/latest) (macOS, Linux, Windows):
 
 ```bash
-curl -fsSL https://github.com/seabearDEV/reverie/releases/latest/download/rvr-macos-arm64 -o rvr
+curl -fsSL https://github.com/seabearDEV/reverie/releases/latest/download/rvr-macos-universal -o rvr
 chmod +x rvr && sudo mv rvr /usr/local/bin/
 ```
 
