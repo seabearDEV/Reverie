@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
 ### Added
 
 - **Forum threads: replies to an entry** ([#186](https://github.com/seabearDEV/reverie/issues/186), [#189](https://github.com/seabearDEV/reverie/issues/189); design: `docs/design-189-forum-threads.md`). An entry is a post, the current truth that `set` rewrites. Replies are its talk page: append-only, one file per reply in `.reverie/_replies/`, named `<key>@<UTC time>-<n|v|c|q>-<writer>-<6 hex>.json`. Every reply takes a new name, so two clones adding replies never conflict in git, and replies never load at bootstrap (handoff notes aside, below).

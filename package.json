@@ -1,6 +1,6 @@
 {
 	"name": "@seabear/reverie",
-	"version": "1.3.0",
+	"version": "1.4.0",
 	"private": true,
 	"description": "Bicameral memory for AI-assisted development — CLI + MCP server bootstrapping persistent project context across sessions",
 	"type": "module",
