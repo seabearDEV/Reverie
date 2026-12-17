@@ -1,11 +1,22 @@
 {% comment %}
-  The one layout of the docs site, reverie.seabear.dev, in place of the
-  theme's: the theme's loads a script from a CDN and runs one inline, and
-  the Content-Security-Policy the site is served with allows neither.
-  So: no script, no style attribute or element, nothing from another origin.
+  The one layout of the docs site, reverie.seabear.dev, in seabear.dev's look.
+  The Content-Security-Policy the site is served with allows a stylesheet,
+  fonts and images from the site itself and nothing else. So: no script, no
+  style attribute or element, nothing from another origin.
   `node scripts/docs/site.mjs --verify` fails a build that has any of them.
-  The stylesheet is the theme's, built into the site.
-{% endcomment %}<!DOCTYPE html>
+
+  The contents (docs/_data/contents.yml) stand beside the page, and "On this
+  page" lists its sections, read from the built <h2> elements. On a narrow
+  screen both are closed lists above the page. Each is in the page twice,
+  one copy shown at a time, because a closed <details> cannot be opened by a
+  stylesheet in every browser.
+{% endcomment %}{% capture contents %}{% for group in site.data.contents %}
+<h2>{{ group.title | escape }}</h2>
+<ul>{% for item in group.pages %}
+<li><a href="{{ item.url | relative_url }}"{% if item.url == page.url %} aria-current="page"{% endif %}>{{ item.title | escape }}</a></li>{% endfor %}
+</ul>{% endfor %}{% endcapture %}{% assign sections = content | split: '<h2 id="' %}{% capture on_page %}<ul>{% for s in sections offset: 1 %}{% assign id = s | split: '"' | first %}
+<li><a href="#{{ id }}">{{ s | split: '</h2>' | first | remove_first: id | remove_first: '">' | strip_html | strip }}</a></li>{% endfor %}
+</ul>{% endcapture %}{% assign has_sections = false %}{% if sections.size > 3 and page.url != '/' %}{% assign has_sections = true %}{% endif %}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -13,15 +24,37 @@
 <title>{% if page.title and page.title != site.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}</title>
 <meta name="description" content="{{ site.description | escape }}">
 <link rel="canonical" href="{{ page.url | absolute_url }}">
+<link rel="icon" type="image/png" sizes="64x64" href="{{ '/assets/images/seabear.png' | relative_url }}">
+<link rel="preload" href="{{ '/assets/fonts/reverie-docs.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
 </head>
 <body>
-<div class="container-lg px-3 my-5 markdown-body">
-<p class="text-gray"><a href="{{ '/' | relative_url }}">Reverie documentation</a></p>
+<a class="skip-link" href="#page">Skip to the page</a>
+<header class="site-header">
+<a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/images/seabear.png' | relative_url }}" alt="" width="64" height="64"><span>Reverie</span></a>
+<nav aria-label="Elsewhere"><a href="https://github.com/seabearDEV/reverie">GitHub</a><a href="https://seabear.dev/work/reverie/">SeaBear Studios</a></nav>
+</header>
+<div class="wrap">
+<nav class="contents side" aria-label="Contents">{{ contents }}
+</nav>
+<main id="page">
+<details class="fold contents"><summary>Contents</summary>{{ contents }}
+</details>
+{% if has_sections %}<details class="fold sections toc"><summary>On this page</summary>
+{{ on_page }}
+</details>
+{% endif %}<div class="prose">
 {{ content }}
-<div class="footer border-top border-gray-light mt-5 pt-3 text-gray">
-<a href="{{ '/' | relative_url }}">Contents</a> · {% github_edit_link "Edit this page" %} · <a href="https://github.com/seabearDEV/reverie">GitHub</a> · <a href="https://seabear.dev/work/reverie/">SeaBear Studios</a>
 </div>
-</div>
+</main>
+{% if has_sections %}<nav class="toc side" aria-label="On this page">
+<h2>On this page</h2>
+{{ on_page }}
+</nav>
+{% endif %}</div>
+<footer class="site-footer">
+<div class="band" aria-hidden="true">{% for i in (1..40) %}<i></i>{% endfor %}</div>
+<div class="foot"><p>Reverie{% if site.data.build.version %} {{ site.data.build.version | escape }}{% endif %}, from <a href="https://seabear.dev/work/reverie/">SeaBear Studios</a></p><p>{% github_edit_link "Edit this page" %}</p></div>
+</footer>
 </body>
 </html>

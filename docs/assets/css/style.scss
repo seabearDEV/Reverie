@@ -1,0 +1,103 @@
+---
+# Front matter, so that Jekyll builds this in place of the theme's stylesheet.
+---
+/* The docs site, reverie.seabear.dev, in seabear.dev's look: its type, its
+   colours and its light and dark, which follow the system. It is the only
+   stylesheet the site loads.
+
+   The fonts are Raleway 4.026 cut down to ASCII and common punctuation, under
+   the SIL Open Font License (fonts/OFL.txt). Raleway is a reserved name that a
+   changed copy may not carry, so the files call themselves Reverie Docs. Any
+   other character falls back to the system's typeface. */
+@font-face { font-family: "Reverie Docs"; src: url("/assets/fonts/reverie-docs.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Reverie Docs"; src: url("/assets/fonts/reverie-docs-italic.woff2") format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }
+:root {
+  --fg: #2e2e2b; --fg-strong: #0e0e0d; --fg-muted: #6b6b66; --bg: #ffffff; --bg-sunken: #f4f4f3;
+  --border: #e7e7e5; --border-strong: #d1d1ce; --link: #336699; --link-hover: #1f4468; --accent: #e8713a; --accent-text: #a04a1c;
+  --t1: #e8713a; --t2: #336699; --t3: #fafaf9; --t4: #ef9871; --t5: #5c88b5; --t6: #e7e7e5; --t7: #fbd8c6; --t8: #c5d8ea; --t9: #d1d1ce; --t10: #f4f4f3;
+  --body: "Reverie Docs", ui-sans-serif, system-ui, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --fg: #e7e7e5; --fg-strong: #ffffff; --fg-muted: #a8a8a4; --bg: #1c1c1a; --bg-sunken: #2e2e2b;
+  --border: #4a4a46; --border-strong: #74746f; --link: #9ec1e0; --link-hover: #c5d8ea; --accent-text: #ef9871;
+  --t3: #262624; --t6: #4a4a46; --t9: #74746f; --t10: #2e2e2b;
+} }
+* { box-sizing: border-box; }
+body { margin: 0; font: 400 1rem/1.6 var(--body); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+.skip-link { position: absolute; top: 0.5rem; left: 0.5rem; z-index: 1; padding: 0.5rem 0.75rem; background: var(--bg); border: 1px solid var(--accent); transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
+a { color: var(--link); text-decoration: none; }
+a:hover { color: var(--link-hover); text-decoration: underline; }
+
+.site-header, .wrap, .site-footer { width: 100%; max-width: 76rem; margin: 0 auto; padding: 1rem 1.25rem; }
+.site-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--border); }
+.brand { display: inline-flex; align-items: center; gap: 0.65rem; font: 500 0.95rem/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-strong); }
+.brand:hover { color: var(--fg-strong); text-decoration: none; }
+.brand img { display: block; width: 2rem; height: 2rem; }
+.brand span { position: relative; top: 4px; }
+.site-header nav { display: flex; gap: 2.4rem; }
+.site-header nav a { font: 500 0.8rem/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-muted); padding: 0.25rem 0; }
+.site-header nav a:hover { color: var(--fg-strong); text-decoration: none; }
+
+/* Contents: a column beside the page, or a closed list above it. */
+.contents h2, .toc h2 { margin: 0 0 0.4rem; font: 400 0.72rem/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-muted); }
+.contents ul, .toc ul { list-style: none; margin: 0 0 1.5rem; padding: 0; }
+.contents li, .toc li { margin: 0; }
+.contents a, .toc a { display: block; padding: 0.22rem 0; font-size: 0.95rem; line-height: 1.45; color: var(--fg); }
+.toc a { font-size: 0.9rem; color: var(--fg-muted); }
+.contents a:hover, .toc a:hover { color: var(--link); text-decoration: none; }
+.contents a[aria-current] { position: relative; color: var(--accent-text); font-weight: 600; }
+.contents a[aria-current]::before { content: ""; position: absolute; left: -1rem; top: 0.72rem; width: 0.45rem; height: 0.45rem; border-radius: 1px; background: var(--accent); }
+.fold { display: none; margin: 0 0 1.5rem; border-bottom: 1px solid var(--border); }
+.fold summary { padding: 0.7rem 0; font: 500 0.8rem/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--link); cursor: pointer; }
+.fold.contents[open] { padding-left: 1rem; }
+.fold.contents[open] summary { margin-left: -1rem; }
+
+.wrap { padding-top: 2.25rem; display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 12rem; gap: 3rem; align-items: start; }
+.side { position: sticky; top: 1.5rem; max-height: calc(100vh - 3rem); overflow-y: auto; padding-left: 1rem; margin-left: -1rem; }
+
+/* The page */
+.prose > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: 68ch; }
+h1, h2, h3, h4 { font-family: var(--body); font-weight: 400; line-height: 1.2; letter-spacing: -0.01em; color: var(--fg-strong); text-wrap: balance; overflow-wrap: break-word; }
+h1 { font-size: 2.6rem; font-weight: 300; letter-spacing: -0.02em; margin: 0 0 1rem; }
+.prose h2 { font-size: 1.5rem; margin: 2.75rem 0 0.75rem; }
+.prose h3 { font-size: 1.15rem; font-weight: 600; margin: 2rem 0 0.5rem; }
+.prose h4 { font-size: 1rem; font-weight: 600; margin: 1.5rem 0 0.5rem; }
+p { margin: 0 0 1rem; text-wrap: pretty; }
+.prose ul, .prose ol { margin: 0 0 1rem; padding: 0; }
+.prose li { margin: 0 0 0.35rem 1.125em; }
+strong { font-weight: 600; }
+.prose :is(p, li, td, blockquote) a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.prose :is(p, li, td, blockquote) a:hover { text-decoration-thickness: 2px; }
+blockquote { margin: 0 0 1rem; padding: 0; color: var(--fg-muted); font-size: 1.1rem; }
+hr { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
+code, kbd, pre { font-family: var(--mono); font-size: 0.875em; }
+code { padding: 0.125em 0.3em; background: var(--bg-sunken); border-radius: 4px; overflow-wrap: anywhere; }
+pre { margin: 0 0 1.25rem; padding: 1rem; background: var(--bg-sunken); border-radius: 6px; line-height: 1.55; overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 1em; overflow-wrap: normal; }
+table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 1.5rem; font-size: 0.95rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 1.25rem 0.55rem 0; border-bottom: 1px solid var(--border); }
+th { font-weight: 600; color: var(--fg-strong); border-bottom-color: var(--border-strong); }
+td code { white-space: nowrap; }
+.highlight :is(.nt, .nb, .k, .kc, .nl, .na) { color: var(--link); }
+.highlight :is(.s, .s1, .s2, .sb, .si) { color: var(--accent-text); }
+.highlight :is(.c, .gp, .go) { color: var(--fg-muted); }
+
+.site-footer { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+.band { display: grid; grid-template-columns: repeat(40, 1fr); gap: 2px; height: 4px; margin: 0 0 1.25rem; }
+.band i { border-radius: 1px; }
+.band i:nth-child(10n+1) { background: var(--t1); } .band i:nth-child(10n+2) { background: var(--t2); } .band i:nth-child(10n+3) { background: var(--t3); } .band i:nth-child(10n+4) { background: var(--t4); } .band i:nth-child(10n+5) { background: var(--t5); }
+.band i:nth-child(10n+6) { background: var(--t6); } .band i:nth-child(10n+7) { background: var(--t7); } .band i:nth-child(10n+8) { background: var(--t8); } .band i:nth-child(10n+9) { background: var(--t9); } .band i:nth-child(10n+10) { background: var(--t10); }
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 2rem; font-size: 0.95rem; color: var(--fg-muted); }
+.foot p { margin: 0; } .foot a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+
+@media (max-width: 1100px) { .wrap { grid-template-columns: 12.5rem minmax(0, 1fr); } .toc.side { display: none; } .fold.sections { display: block; } }
+@media (max-width: 820px) {
+  .wrap { padding-top: 1rem; display: block; }
+  .contents.side { display: none; }
+  .fold { display: block; }
+  h1 { font-size: 2rem; }
+  .fold + .fold { margin-top: -1.5rem; }
+}
+@media (max-width: 480px) { .site-header nav a:last-child { display: none; } }

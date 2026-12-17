@@ -16,7 +16,9 @@
  * The site is served under seabear.dev's Content-Security-Policy, which
  * allows no script, no inline style and nothing from another origin. Verify
  * fails a built site that needs any of them, that links to a page or #anchor
- * it does not have, or that still holds Markdown.
+ * it does not have, whose stylesheet names a file it does not have, that has a
+ * page missing from the contents (docs/_data/contents.yml), or that still
+ * holds Markdown.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +27,9 @@ import { fileURLToPath } from 'node:url';
 /** Paths under docs/: a file, or a directory with everything in it. */
 export const PUBLISHED = [
   '_config.yml',
+  '_data',
   '_layouts',
+  'assets',
   'index.md',
   'concepts',
   'guides',
@@ -50,6 +54,9 @@ function stage(out) {
   if (fs.existsSync(out)) { console.error(`${out} exists: give a new directory.`); process.exit(2); }
   fs.mkdirSync(out, { recursive: true });
   for (const p of PUBLISHED) fs.cpSync(path.join(ROOT, 'docs', p), path.join(out, p), { recursive: true });
+  // The version the pages are for, which the footer names: the layout cannot read package.json.
+  const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  fs.writeFileSync(path.join(out, '_data/build.json'), `${JSON.stringify({ version })}\n`);
   console.log(`staged ${PUBLISHED.length} paths of docs/ in ${out}`);
 }
 
@@ -98,6 +105,7 @@ export function verify(site) {
       [/<(iframe|object|embed|form)\b/i, 'an embed or form'],
       [/\son[a-z]+\s*=/i, 'an event handler attribute'],
     ]) if (re.test(text)) problems.push(`${f}: ${what}`);
+    if (f !== 'index.html' && !/<a\b[^>]*\saria-current="page"/.test(text)) problems.push(`${f}: not in the contents (docs/_data/contents.yml)`);
     for (const [, url] of text.matchAll(/\ssrc="([^"]*)"/g)) if (offOrigin(url)) problems.push(`${f}: loads ${url}`);
     for (const [tag] of text.matchAll(/<link\b[^>]*>/g)) {
       const href = tag.match(/\shref="([^"]*)"/)?.[1] ?? '';
@@ -115,6 +123,7 @@ export function verify(site) {
   for (const f of all.filter((f) => f.endsWith('.css'))) {
     for (const [, url] of fs.readFileSync(path.join(site, f), 'utf8').matchAll(/url\(\s*['"]?([^'")]+)/g)) {
       if (offOrigin(url)) problems.push(`${f}: loads ${url}`);
+      else if (!target(f, url)) problems.push(`${f}: no file at ${url}`);
     }
   }
   return problems;
