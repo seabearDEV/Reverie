@@ -7,6 +7,10 @@
 #   v1.4.0-beta.1), from that tag's commit. A release published with the
 #   default token triggers no workflow, so `on: release` would never run.
 # - On demand, for a tag: gh workflow run docs-site.yml -f tag=v1.4.0
+# - On demand, main's pages for the release already out, so that a change to
+#   the docs alone needs no release: the same with -f from_main=true. It stops
+#   if main has another version, or anything in src/ that the tag does not,
+#   because main's pages may then describe what nobody can install yet.
 # - On pull requests that touch the pages: build and check only.
 #
 # A release build is kept as the artifact reverie-docs-site-<tag> for 90
@@ -25,6 +29,10 @@ on:
       tag:
         description: The release tag to build, such as v1.4.0
         required: true
+      from_main:
+        description: Build main's pages for that release (only while src/ is the same)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'docs/**'
@@ -61,9 +69,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The released commit after a release, the tag on demand; otherwise
-          # the pull request's own ref.
-          ref: ${{ github.event.workflow_run.head_sha || inputs.tag || '' }}
+          # The released commit after a release, the tag or main on demand;
+          # otherwise the pull request's own ref.
+          ref: ${{ github.event.workflow_run.head_sha || (inputs.from_main && 'refs/heads/main') || inputs.tag || '' }}
+
+      - name: Check that main is still that release's code
+        if: inputs.from_main
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          [[ "$version" == "$TAG" ]] || { echo "main is $version, not $TAG"; exit 1; }
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git diff --exit-code --stat "$TAG" HEAD -- src || { echo "main has code that $TAG does not: release it first"; exit 1; }
 
       # Inside the workspace: the Jekyll action runs in a container that sees only it.
       - name: Stage the published pages
