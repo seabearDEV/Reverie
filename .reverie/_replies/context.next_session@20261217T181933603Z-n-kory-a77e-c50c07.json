@@ -1,9 +1,0 @@
-{
-  "reply": "2026-12-17: v1.4.0 IS RELEASED (12e580f, every job green; checked on the published binary) AND ITS 13 ADVISORIES ARE PUBLISHED, each with patched version 1.4.0. The PR of branch docs/advisories-1.4.0 marks their records; the owner merges it. LEFT, each on the owner's word: (1) the docs site: in seabear.dev, npm run deploy:reverie -- v1.4.0 (first deploy, one-time setup there); (2) close the milestone; (3) the other machine to 1.4.0, then push Tabernacle, then the other 10 repos ([[project.v140Trial]]); (4) ~/.reverie's strays: delete them, do not import; (5) Claude Desktop, not tried. THEN 1.4.1: #362 first, and #352 (its reviews' older cases: this key's post at 3e4483c; not for a public comment while unfixed).",
-  "type": "note",
-  "meta": {
-    "created": 1797531573603,
-    "by": "kory-a77e",
-    "agent": "claude-code"
-  }
-}
