@@ -11,10 +11,10 @@ brew tap seabearDEV/reverie
 brew install rvr
 ```
 
-Or download the binary for your platform from [GitHub Releases](https://github.com/seabearDEV/reverie/releases/latest): `rvr-macos-arm64`, `rvr-macos-x64`, `rvr-linux-x64`, `rvr-linux-arm64` or `rvr-win-x64.exe`.
+Or download the binary for your platform from [GitHub Releases](https://github.com/seabearDEV/reverie/releases/latest): `rvr-macos-universal` (Apple silicon and Intel), `rvr-linux-x64`, `rvr-linux-arm64` or `rvr-win-x64.exe`.
 
 ```bash
-curl -fsSL https://github.com/seabearDEV/reverie/releases/latest/download/rvr-macos-arm64 -o rvr
+curl -fsSL https://github.com/seabearDEV/reverie/releases/latest/download/rvr-macos-universal -o rvr
 chmod +x rvr && sudo mv rvr /usr/local/bin/
 rvr --version
 ```
