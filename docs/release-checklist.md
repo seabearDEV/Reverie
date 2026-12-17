@@ -206,7 +206,7 @@ Each step has its own HOME and data directory; run it from a checkout of the rel
 
 - [ ] The docs site (#322): the Docs site workflow ran after the Release workflow and kept the artifact `reverie-docs-site-v1.4.0` (if it did not run, `gh workflow run docs-site.yml -f tag=v1.4.0`). Then, in the seabear.dev repository, `npm run deploy:reverie -- v1.4.0`, and https://reverie.seabear.dev shows the release's pages. The first deploy needs that repository's one-time setup. `bun scripts/docs/check.mjs --rvr "$(command -v rvr)"` against the released binary prints `all good`
 - [ ] The release notes (#321): `bun scripts/release-notes-check/v1.4.0.mjs "$(command -v rvr)"` against the released binary prints `0 failed`. Its seven checks that need 1.3.0 skip here; they ran before tagging, with `--old`, against the same commit. `gh release view v1.4.0` shows the notes above the generated list
-- [ ] In a project of your own, `rvr context` reads well: the handoff first, then the pinned namespaces, then one line an entry
+- [ ] In a project of your own, `rvr context` reads well: the handoff first, then the entries in the store's order, the pinned namespaces (`project.*`, `commands.*`, `conventions.*`) in full and one line for each other entry. Over the size budget, a pinned namespace is one line an entry too, and a line near the end says so
 - [ ] In a Claude Code session with `RVR_SESSION` unset, after one `rvr set`, `ls ~/.reverie/sessions` shows a file named for the session (#207). The script sets the variables Claude Code sets; this shows that it still sets them
 - [ ] In an app that uses the MCP server (Claude Desktop), `reverie_context` returns the same front page, and `reverie_reply` on an entry adds a reply that `rvr get` shows
 
