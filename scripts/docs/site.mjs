@@ -17,8 +17,8 @@
  * allows no script, no inline style and nothing from another origin. Verify
  * fails a built site that needs any of them, that links to a page or #anchor
  * it does not have, whose stylesheet names a file it does not have, that has a
- * page missing from the contents (docs/_data/contents.yml), or that still
- * holds Markdown.
+ * page missing from the contents (docs/_data/contents.yml), that shows a
+ * diagram's source or a mangled option name, or that still holds Markdown.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -104,6 +104,8 @@ export function verify(site) {
       [/<[^>]+\sstyle\s*=/i, 'a style attribute'],
       [/<(iframe|object|embed|form)\b/i, 'an embed or form'],
       [/\son[a-z]+\s*=/i, 'an event handler attribute'],
+      [/\blanguage-mermaid\b/, 'a Mermaid diagram, which needs a script: draw it as text'],
+      [/(^|[\s(>])–[a-z]/m, 'an option that lost a hyphen (–json for --json)'],
     ]) if (re.test(text)) problems.push(`${f}: ${what}`);
     if (f !== 'index.html' && !/<a\b[^>]*\saria-current="page"/.test(text)) problems.push(`${f}: not in the contents (docs/_data/contents.yml)`);
     for (const [, url] of text.matchAll(/\ssrc="([^"]*)"/g)) if (offOrigin(url)) problems.push(`${f}: loads ${url}`);
