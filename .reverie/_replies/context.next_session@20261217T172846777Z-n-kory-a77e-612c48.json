@@ -1,9 +1,0 @@
-{
-  "reply": "2026-12-17: THE 1.4.0 TRIAL WAS RUN WITH THE OWNER, NOTHING BLOCKS: [[project.v140Trial]] has what passed, findings T1 to T7 (none filed) and what was not tried (Claude Desktop). #361 (docs: T4's checklist line, T5) is open and green, for the owner to merge. This repo and Tabernacle are upgraded, local commits, not pushed; git's email here is now kory@seabear.dev, and the 98304 front-page override is unset. NEXT: the owner's word on filing T1, T2, T3, T4's order, T6 and T7, then the release commit. Its steps, and the later list, are in the post above this note: rvr get context.next_session. From here the handoff is a reply; 1.3.0 shows the post of 12-16 instead.",
-  "type": "note",
-  "meta": {
-    "created": 1797528526777,
-    "by": "kory-a77e",
-    "agent": "claude-code"
-  }
-}
