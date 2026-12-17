@@ -1,9 +1,0 @@
-{
-  "reply": "2026-12-17: v1.4.0 IS RELEASED (12e580f, checked on the published binary), ITS 13 ADVISORIES ARE PUBLISHED, AND THE DOCS ARE LIVE at reverie.seabear.dev (22 of 22 files as built, 222 internal links, none broken). #368, the advisories' records, is merged. LEFT, each on the owner's word: (1) the rest of seabear.dev #25: the docs link on /work/reverie/, the release note, its store's status of the docs site, and our notes that call seabear.dev/reverie the canonical address, which is a 404; (2) close the milestone; (3) the other machine to 1.4.0, then push Tabernacle, then the other 10 repos ([[project.v140Trial]]); (4) ~/.reverie's strays: delete them, do not import; (5) Claude Desktop, not tried. THEN 1.4.1: #362 first, and #352 (its reviews' older cases: this key's post at 3e4483c; not for a public comment while unfixed). In an agent shell npm is not on PATH: put the newest ~/.nvm/versions/node/*/bin first.",
-  "type": "note",
-  "meta": {
-    "created": 1797531972611,
-    "by": "kory-a77e",
-    "agent": "claude-code"
-  }
-}
