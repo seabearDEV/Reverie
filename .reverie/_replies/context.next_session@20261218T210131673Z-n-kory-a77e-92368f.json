@@ -1,0 +1,9 @@
+{
+  "reply": "2026-12-18: CLI AND MCP WERE MEASURED ON 1.4.0: per call they cost the same; the numbers are in [[context.surfaceTokenEconomics]]. FILED: #373, an argument error prints no JSON envelope under --json. Seen, not acted on: RVR_AGENT_NAME is unset in Claude Code on this machine, so rows read claude-code, not fable; [[context.importReplaceAllDivergence]] cites code that is gone, and its case was not re-run. UNCHANGED SINCE 2026-12-17: v1.4.0 is released (12e580f), its 13 advisories are published, the docs are live at reverie.seabear.dev. Docs changes need no release while src/ is the tag's: docs-site.yml with from_main=true (#370), then the deploy in seabear.dev. LEFT, each on the owner's word: (1) close the milestone; (2) the other machine to 1.4.0, then push Tabernacle, then the other 10 repos ([[project.v140Trial]]); (3) ~/.reverie's strays: delete them, do not import; (4) Claude Desktop, not tried. THEN 1.4.1: #362 first, then #373, and #352 (its reviews' older cases: this key's post at 3e4483c; not for a public comment while unfixed). This note's commit is on local main: see with git status -sb whether it was pushed. In an agent shell npm is not on PATH: put the newest ~/.nvm/versions/node/*/bin first.",
+  "type": "note",
+  "meta": {
+    "created": 1797627691673,
+    "by": "kory-a77e",
+    "agent": "claude-code"
+  }
+}
